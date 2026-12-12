@@ -54,21 +54,20 @@ class PlayerCachePlan {
 ///
 /// Small budgets stay in RAM to avoid flash wear; larger budgets move to a
 /// session-scoped disk cache directory with a free-space reserve so libmpv
-/// cannot exhaust native RAM or device storage. Forward and backward limits
-/// are split from the same total budget instead of doubling it.
+/// cannot exhaust native RAM or device storage. Both limits scale together
+/// when the full requested budget is unavailable.
 class PlayerCachePolicy {
   static const int bytesPerMB = 1024 * 1024;
   static const int minCacheMB = 1;
   static const int maxCacheMB = 8192;
   static const int memoryCacheThresholdMB = 256;
-  static const int maxBackBytes = 512 * bytesPerMB;
   static const int diskFreeReserveBytes = 1024 * bytesPerMB;
 
   static int clampMB(int requestedMB) =>
       requestedMB.clamp(minCacheMB, maxCacheMB);
 
-  static bool prefersDisk(int requestedMB) =>
-      clampMB(requestedMB) > memoryCacheThresholdMB;
+  static int totalMB(int forwardMB, int backMB) =>
+      clampMB(forwardMB) + clampMB(backMB);
 
   /// Conservative `PlayerConfiguration.bufferSize` used while constructing
   /// `Player`. Because `media_kit` assigns `bufferSize` to both
@@ -82,11 +81,12 @@ class PlayerCachePolicy {
 
   /// Resolves the effective RAM or disk cache plan.
   static PlayerCachePlan resolve({
-    required int requestedMB,
+    required int forwardMB,
+    required int backMB,
     String? cacheDirectory,
     int? availableDiskBytes,
   }) {
-    final clampedMB = clampMB(requestedMB);
+    final clampedMB = totalMB(forwardMB, backMB);
     final requestedBytes = clampedMB * bytesPerMB;
     final ramLimitBytes = memoryCacheThresholdMB * bytesPerMB;
 
@@ -116,7 +116,7 @@ class PlayerCachePolicy {
       }
     }
 
-    final backBytes = math.min((totalBytes * 0.25).round(), maxBackBytes);
+    final backBytes = (totalBytes * clampMB(backMB) / clampedMB).round();
     final forwardBytes = totalBytes - backBytes;
 
     return PlayerCachePlan(
@@ -194,10 +194,14 @@ class PlayerCacheStorage {
 
   /// Prepares a cache plan and, when disk caching is enabled, a dedicated
   /// writable directory for the playback session.
-  Future<PlayerCacheLease> prepare({required int requestedMB}) async {
-    if (!PlayerCachePolicy.prefersDisk(requestedMB)) {
+  Future<PlayerCacheLease> prepare({
+    required int forwardMB,
+    required int backMB,
+  }) async {
+    if (PlayerCachePolicy.totalMB(forwardMB, backMB) <=
+        PlayerCachePolicy.memoryCacheThresholdMB) {
       return PlayerCacheLease(
-        plan: PlayerCachePolicy.resolve(requestedMB: requestedMB),
+        plan: PlayerCachePolicy.resolve(forwardMB: forwardMB, backMB: backMB),
         directory: null,
         onRelease: () async {},
       );
@@ -206,7 +210,8 @@ class PlayerCacheStorage {
     final session = await _createSession();
     final sessionDir = session?.directory;
     final plan = PlayerCachePolicy.resolve(
-      requestedMB: requestedMB,
+      forwardMB: forwardMB,
+      backMB: backMB,
       cacheDirectory: sessionDir?.path,
       availableDiskBytes: session?.freeBytes,
     );
@@ -312,7 +317,8 @@ Future<void> applyPlayerCachePlan(
   PlayerCachePlan plan, {
   Future<void> Function(String name, String value)? setProperty,
 }) async {
-  final setter = setProperty ?? (player == null ? null : _nativePropertySetter(player));
+  final setter =
+      setProperty ?? (player == null ? null : _nativePropertySetter(player));
   if (setter == null) return;
   for (final entry in plan.toMpvProperties().entries) {
     await setter(entry.key, entry.value);

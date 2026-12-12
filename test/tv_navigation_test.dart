@@ -703,7 +703,14 @@ void main() {
       await _key(tester, LogicalKeyboardKey.arrowDown);
       expect(_hasFocus(_tvField('预读缓存上限')), isTrue);
       await _editWithRemote(tester, '预读缓存上限', '9000');
-      expect(app.value('playerCacheSizeMB'), 8192);
+      expect(app.value(forwardCacheSetting), 8192);
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      expect(_hasFocus(_tvField('回退缓存上限')), isTrue);
+      await _editWithRemote(tester, '回退缓存上限', '600');
+      await _key(tester, LogicalKeyboardKey.arrowUp);
+      expect(_hasFocus(_tvField('预读缓存上限')), isTrue);
+      expect(app.value(backCacheSetting), 600);
+      expect(app.value(tvBackCacheSetting), 32);
     },
   );
 

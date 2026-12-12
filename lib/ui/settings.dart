@@ -648,55 +648,40 @@ class _SettingsDetailState extends State<SettingsDetail> {
           television: TvMode.isTelevision(context),
         ))
           _defaultBitrates(app),
-        if (appleTv)
-          _SettingSection(context.tr('缓存'), [
-            for (final (key, label) in [
-              (tvForwardCacheSetting, context.tr('预读缓存上限')),
-              (tvBackCacheSetting, context.tr('回退缓存上限')),
-            ])
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: _SettingField(
-                  value: '${app.value(key).round()}',
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: label,
-                    suffixText: 'MiB',
-                    helperText: '1–8192 MiB',
-                  ),
-                  normalize: (v) =>
-                      '${(int.tryParse(v) ?? app.value(key).round()).clamp(1, 8192)}',
-                  onCommit: (v) => app.setSetting(key, int.parse(v)),
-                ),
-              ),
-            note(
-              context.tr(
-                '仅用于 MPV，下次播放生效。预读超过 192 MiB 或回退超过 64 MiB 时使用临时磁盘缓存，空间不足时自动缩小。',
-              ),
+        _SettingSection(context.tr('缓存'), [
+          for (final (key, label) in [
+            (
+              appleTv ? tvForwardCacheSetting : forwardCacheSetting,
+              context.tr('预读缓存上限'),
+            ),
+            (
+              appleTv ? tvBackCacheSetting : backCacheSetting,
+              context.tr('回退缓存上限'),
             ),
           ])
-        else
-          _SettingSection(context.tr('缓存'), [
             Padding(
               padding: const EdgeInsets.all(16),
               child: _SettingField(
-                value: '${app.value('playerCacheSizeMB').round()}',
+                value: '${app.value(key).round()}',
                 keyboardType: TextInputType.number,
                 decoration: InputDecoration(
-                  labelText: context.tr('预读缓存上限'),
-                  suffixText: 'MB',
-                  helperText: context.tr(
-                    '1–8192 MB，下次播放时生效；超过 256 MB 自动改用磁盘缓存（预留 1 GB 存储空间），关闭播放后清理',
-                  ),
-                  helperMaxLines: 3,
+                  labelText: label,
+                  suffixText: 'MiB',
+                  helperText: '1–8192 MiB',
                 ),
                 normalize: (v) =>
-                    '${(int.tryParse(v) ?? app.value('playerCacheSizeMB').round()).clamp(1, 8192)}',
-                onCommit: (v) =>
-                    app.setSetting('playerCacheSizeMB', int.parse(v)),
+                    '${(int.tryParse(v) ?? app.value(key).round()).clamp(1, 8192)}',
+                onCommit: (v) => app.setSetting(key, int.parse(v)),
               ),
             ),
-          ]),
+          note(
+            context.tr(
+              appleTv
+                  ? '仅用于 MPV，下次播放生效。预读超过 192 MiB 或回退超过 64 MiB 时使用临时磁盘缓存，空间不足时自动缩小。'
+                  : '下次播放生效。合计超过 256 MiB 时使用临时磁盘缓存，预留 1 GiB 空间。空间不足时按比例缩小。',
+            ),
+          ),
+        ]),
       ],
       'interface' => [
         _SettingSection(context.tr('播放控件'), [

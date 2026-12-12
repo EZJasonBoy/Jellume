@@ -91,7 +91,8 @@ class PlaybackSession extends ChangeNotifier {
   final _subtitleDirectories = <Directory>[];
   final serverSubtitleIndices = <String, int>{};
   final PlayerCacheStorage _cacheStorage;
-  late final int _requestedCacheMB;
+  late final int _forwardCacheMB;
+  late final int _backCacheMB;
   PlayerCacheLease? _cacheLease;
   PlaybackSession({
     required this.app,
@@ -105,12 +106,13 @@ class PlaybackSession extends ChangeNotifier {
     bool appleTv = false,
     AppleTvPlayer Function(PlayerConfiguration)? appleTvPlayerFactory,
   }) : _cacheStorage = cacheStorage ?? PlayerCacheStorage.instance {
-    _requestedCacheMB = PlayerCachePolicy.clampMB(
-      app.value('playerCacheSizeMB').round(),
-    );
+    _forwardCacheMB = app.value(forwardCacheSetting).round();
+    _backCacheMB = app.value(backCacheSetting).round();
     final configuration = PlayerConfiguration(
       title: item.localizedDisplayTitle(strings),
-      bufferSize: PlayerCachePolicy.initialBufferBytes(_requestedCacheMB),
+      bufferSize: PlayerCachePolicy.initialBufferBytes(
+        PlayerCachePolicy.totalMB(_forwardCacheMB, _backCacheMB),
+      ),
     );
     appleTvPlayer = appleTv
         ? (appleTvPlayerFactory?.call(configuration) ??

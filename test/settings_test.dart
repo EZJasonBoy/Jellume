@@ -1,13 +1,42 @@
 import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:jellume/core/models.dart';
+import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
+
 import 'support/fixture_api.dart';
 
 void main() {
+  test('legacy cache budgets migrate once locally and on restore', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'settings': jsonEncode({'playerCacheSizeMB': 4096}),
+    });
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    await app.load();
+    expect(app.value(forwardCacheSetting), 3584);
+    expect(app.value(backCacheSetting), 512);
+    await app.setSetting(backCacheSetting, 700);
+    await app.load();
+    expect(app.value(backCacheSetting), 700);
+    final legacy = planSettingsImport(app.settings, {'playerCacheSizeMB': 500});
+    expect(legacy.settings[forwardCacheSetting], 375);
+    expect(legacy.settings[backCacheSetting], 125);
+    final restored = planSettingsImport({}, exportSettings(app.settings));
+    expect(restored.settings[backCacheSetting], 700);
+    for (final key in [forwardCacheSetting, backCacheSetting]) {
+      for (final invalid in [0, 8193, 1.5]) {
+        expect(() => validateSettings({key: invalid}), throwsFormatException);
+      }
+    }
+  });
+
   testWidgets('restored custom gesture rates stay selected', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({
@@ -39,21 +68,32 @@ void main() {
     }
   });
 
-  testWidgets('damaged preferences recover independently of the connection list', (tester) async {
-    FlutterSecureStorage.setMockInitialValues({'servers':'{broken'});
-    SharedPreferences.setMockInitialValues({
-      'settings':'{broken',
-      'library/${fixtureServer.id}/${fixtureServer.userId}/view':'[broken',
-    });
-    final app = FixtureApp(await SharedPreferences.getInstance(),FixtureApi());
-    addTearDown(app.dispose);
-    await app.load();
-    expect(app.text('themeMode'),'system');
-    expect(app.libraryPreference(fixtureServer,'view'),isEmpty);
-    await app.setSetting('preferredSubtitleLanguage','unrecognized');
-    await tester.pumpWidget(AppScope(state:app,child: const MaterialApp(home: SettingsDetail(group:'subtitle'))));
-    expect(tester.takeException(),isNull);
-  });
+  testWidgets(
+    'damaged preferences recover independently of the connection list',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'servers': '{broken'});
+      SharedPreferences.setMockInitialValues({
+        'settings': '{broken',
+        'library/${fixtureServer.id}/${fixtureServer.userId}/view': '[broken',
+      });
+      final app = FixtureApp(
+        await SharedPreferences.getInstance(),
+        FixtureApi(),
+      );
+      addTearDown(app.dispose);
+      await app.load();
+      expect(app.text('themeMode'), 'system');
+      expect(app.libraryPreference(fixtureServer, 'view'), isEmpty);
+      await app.setSetting('preferredSubtitleLanguage', 'unrecognized');
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: SettingsDetail(group: 'subtitle')),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('legacy audio boost is removed from persistence and settings', (
     tester,
@@ -66,9 +106,8 @@ void main() {
     await app.load();
     expect(app.settings.containsKey('audioBoost'), false);
     expect(
-      jsonDecode(
-        app.preferences.getString('settings')!,
-      ).containsKey('audioBoost'),
+      jsonDecode(app.preferences.getString('settings')!)
+          .containsKey('audioBoost'),
       false,
     );
     expect(app.text('language'), 'en');
@@ -141,7 +180,7 @@ void main() {
           child: const MaterialApp(home: SettingsDetail(group: 'playback')),
         ),
       );
-      final field = find.byType(TextFormField);
+      final field = find.byType(TextFormField).first;
       await tester.scrollUntilVisible(
         field,
         250,
@@ -155,15 +194,17 @@ void main() {
       await tester.enterText(field, '9000');
       FocusManager.instance.primaryFocus!.unfocus();
       await tester.pumpAndSettle();
-      expect(app.value('playerCacheSizeMB'), 8192);
+      expect(app.value(forwardCacheSetting), 8192);
       expect(tester.widget<TextFormField>(field).controller!.text, '8192');
+      final back = find.byType(TextFormField).at(1);
+      await tester.ensureVisible(back);
+      await tester.enterText(back, '93');
       await tester.enterText(field, '256');
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
-      expect(
-        jsonDecode(app.preferences.getString('settings')!)['playerCacheSizeMB'],
-        256,
-      );
+      final saved = jsonDecode(app.preferences.getString('settings')!);
+      expect(saved[forwardCacheSetting], 256);
+      expect(saved[backCacheSetting], 93);
       expect(tester.takeException(), isNull);
       app.dispose();
     },

@@ -136,6 +136,8 @@ void main() {
     final app = AppState(await SharedPreferences.getInstance())
       ..settings = {
         ...AppState.defaults,
+        forwardCacheSetting: 91,
+        backCacheSetting: 43,
         defaultWifiBitrateSetting: 40000000,
         defaultCellularBitrateSetting: 5000000,
         'autoHideControlsSeconds': 0,
@@ -180,6 +182,17 @@ void main() {
       }
       expect(session().error, isNull, reason: session().diagnostics.join('\n'));
       expect(session().hasValidPosition, isTrue);
+      if (!appleTv) {
+        final native = session().player.platform as NativePlayer;
+        expect(
+          await native.getProperty('demuxer-max-bytes'),
+          '${91 * 1024 * 1024}',
+        );
+        expect(
+          await native.getProperty('demuxer-max-back-bytes'),
+          '${43 * 1024 * 1024}',
+        );
+      }
     }
 
     Future<void> start(

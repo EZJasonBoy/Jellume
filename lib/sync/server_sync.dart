@@ -18,6 +18,8 @@ const _intSettings = {
   'accentColor',
   'defaultModule',
   'playerCacheSizeMB',
+  forwardCacheSetting,
+  backCacheSetting,
   tvForwardCacheSetting,
   tvBackCacheSetting,
 };
@@ -28,6 +30,8 @@ const _settingRanges = <String, (num, num)>{
   'rewindSeconds': (1, 3600),
   'forwardSeconds': (1, 3600),
   'playerCacheSizeMB': (1, 8192),
+  forwardCacheSetting: (1, 8192),
+  backCacheSetting: (1, 8192),
   tvForwardCacheSetting: (1, 8192),
   tvBackCacheSetting: (1, 8192),
   'autoHideControlsSeconds': (0, 3600),
@@ -126,6 +130,7 @@ SettingsImportPlan planSettingsImport(Json local, Json? incoming) {
     return (settings: base, total: 0, changed: 0, included: false);
   }
   final validated = validateSettings(incoming);
+  migrateCacheSettings(validated);
   final merged = <String, dynamic>{...base, ...validated};
   var changed = 0;
   for (final key in defaultAppSettings.keys) {

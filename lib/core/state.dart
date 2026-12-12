@@ -109,8 +109,9 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (loadedSettings != null) {
+      final migratedCache = migrateCacheSettings(loadedSettings);
       settings = {...defaults, ...loadedSettings};
-      var migrated = settings.remove('audioBoost') != null;
+      var migrated = settings.remove('audioBoost') != null || migratedCache;
       if (settings['accentColor'] == 0xffff9f0a) {
         settings['accentColor'] = defaults['accentColor'];
         migrated = true;

@@ -283,7 +283,8 @@ extension _MobilePlayback on PlaybackSession {
       lease = current;
     } else {
       final prepared = await _cacheStorage.prepare(
-        requestedMB: _requestedCacheMB,
+        forwardMB: _forwardCacheMB,
+        backMB: _backCacheMB,
       );
       if (closed || generation != _generation) {
         await prepared.release();

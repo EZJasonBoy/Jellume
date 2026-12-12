@@ -7,6 +7,25 @@ typedef Json = Map<String, dynamic>;
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
 
+const forwardCacheSetting = 'playerForwardCacheMiB';
+const backCacheSetting = 'playerBackCacheMiB';
+
+// Older mobile versions split one budget, with at most 512 MiB for seeking back.
+bool migrateCacheSettings(Json values) {
+  final total = values['playerCacheSizeMB'];
+  if (values.containsKey(forwardCacheSetting) ||
+      values.containsKey(backCacheSetting) ||
+      total is! int ||
+      total < 1 ||
+      total > 8192) {
+    return false;
+  }
+  final back = (total / 4).round().clamp(1, 512);
+  values[forwardCacheSetting] = (total - back).clamp(1, 8192);
+  values[backCacheSetting] = back;
+  return true;
+}
+
 const tvForwardCacheSetting = 'tvForwardCacheMiB';
 const tvBackCacheSetting = 'tvBackCacheMiB';
 const tvForwardCacheDefault = 128;
@@ -34,6 +53,8 @@ const defaultAppSettings = <String, dynamic>{
   'rewindSeconds': 15,
   'forwardSeconds': 15,
   'playerCacheSizeMB': 150,
+  forwardCacheSetting: 128,
+  backCacheSetting: 32,
   tvForwardCacheSetting: tvForwardCacheDefault,
   tvBackCacheSetting: tvBackCacheDefault,
   defaultWifiBitrateSetting: 0,
