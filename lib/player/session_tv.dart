@@ -139,6 +139,8 @@ extension _TvPlayback on PlaybackSession {
             continue;
           }
           if (!current()) return;
+          await _restoreSubtitleDelay();
+          if (!current()) return;
           ready = true;
           _lastDuration = player.state.duration;
           loading = false;

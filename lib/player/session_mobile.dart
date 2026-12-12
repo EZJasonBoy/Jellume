@@ -177,6 +177,8 @@ extension _MobilePlayback on PlaybackSession {
       if (closed || generation != _generation) {
         return;
       }
+      await _restoreSubtitleDelay();
+      if (closed || generation != _generation) return;
       ready = true;
       loading = false;
       _audioPending = audioChoice == null;

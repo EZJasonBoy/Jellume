@@ -84,6 +84,24 @@ void main() {
         true,
       );
       await player.pause();
+      final directory = await Directory.systemTemp.createTemp('timing-test');
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/timing.srt');
+      await file.writeAsString(
+        '1\n00:00:00,000 --> 00:00:10,000\nNOW\n\n2\n00:00:10,000 --> 00:00:20,000\nLATER\n',
+      );
+      await player.setSubtitleTrack(SubtitleTrack.uri(file.uri.toString()));
+      await tester.pump();
+      expect(find.text('NOW'), findsOneWidget);
+      await player.setSubtitleDelay(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text('NOW'), findsNothing);
+      await player.setSubtitleDelay(const Duration(seconds: -10));
+      await tester.pump();
+      expect(find.text('LATER'), findsOneWidget);
+      await player.setSubtitleDelay(Duration.zero);
+      await tester.pump();
+      expect(find.text('NOW'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await player.stop();
     },
@@ -119,6 +137,9 @@ void main() {
       Media(url.toString(), start: const Duration(seconds: 2)),
       play: false,
     );
+    await player.setSubtitleDelay(const Duration(milliseconds: -100));
+    await player.setSubtitleDelay(const Duration(milliseconds: 100));
+    await player.setSubtitleDelay(Duration.zero);
     expect(cache!.storedBytes, greaterThan(0));
     expect(player.localAudioTracks.keys, containsAll([1, 2]));
     await player.setAudioTrack(player.localAudioTracks[1]!);

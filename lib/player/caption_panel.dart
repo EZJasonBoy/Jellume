@@ -256,10 +256,12 @@ class _CaptionPanelState extends State<CaptionPanel> {
 class CaptionOverlay extends StatelessWidget {
   final PlaybackSession session;
   final bool controls;
+  final bool adjustingTiming;
   const CaptionOverlay({
     super.key,
     required this.session,
     required this.controls,
+    required this.adjustingTiming,
   });
 
   @override
@@ -275,7 +277,7 @@ class CaptionOverlay extends StatelessWidget {
           final top = controls
               ? (tv ? 88.0 : 66.0).clamp(0.0, height * .27)
               : edge;
-          final bottom = controls
+          final bottom = controls && !adjustingTiming
               ? (tv ? 150.0 : 122.0).clamp(0.0, height * .40)
               : edge;
           return Padding(
@@ -285,7 +287,7 @@ class CaptionOverlay extends StatelessWidget {
               builder: (context, _) {
                 final tracks = session.captions?.tracks;
                 if (tracks == null) return const SizedBox.shrink();
-                final time = session.player.state.position.inMilliseconds;
+                final time = session.captionTimeMs;
                 return Stack(
                   fit: StackFit.expand,
                   children: [

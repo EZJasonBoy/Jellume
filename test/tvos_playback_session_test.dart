@@ -93,6 +93,14 @@ class _Player extends AppleTvPlayer {
   _Player(PlayerConfiguration configuration)
     : super(configuration: configuration);
   final starts = <({Duration? position, bool play})>[];
+  final delays = <Duration>[];
+  bool failDelay = false;
+  @override
+  Future<void> setSubtitleDelay(Duration delay) async {
+    if (failDelay) throw const FormatException();
+    delays.add(delay);
+  }
+
   bool failOpen = false;
   Duration? pausedPosition;
   List<AudioTrack> nativeTracks = [];
@@ -178,6 +186,50 @@ void main() {
     app.dispose();
   });
 
+  test('downloaded subtitles join local caption sources until stop', () async {
+    await session.open();
+    final bytes = Uint8List.fromList(
+      '1\n00:00:00,000 --> 00:00:02,000\nTest\n'.codeUnits,
+    );
+    await session.importSubtitle('Test', 'en', bytes);
+    final file = session.importedCaptions['Test']!;
+    expect(await file.readAsBytes(), bytes);
+    expect(player.state.track.subtitle.id, file.uri.toString());
+    expect(session.selectedServerSubtitle, isNull);
+    await session.stop();
+    expect(await file.exists(), isFalse);
+  });
+
+  test(
+    'timing changes serialize without seeking or accumulating rounding errors',
+    () async {
+      await session.open(position: const Duration(seconds: 2));
+      expect(session.subtitleDelayMs, 0);
+      await Future.wait([
+        session.adjustSubtitleDelay(100),
+        session.adjustSubtitleDelay(100),
+        session.adjustSubtitleDelay(-1000),
+      ]);
+      expect(player.delays.map((d) => d.inMilliseconds), [100, 200, -800]);
+      expect(session.captionTimeMs, 2800);
+      expect(player.state.position, const Duration(seconds: 2));
+      player.failDelay = true;
+      await expectLater(
+        session.adjustSubtitleDelay(1000),
+        throwsFormatException,
+      );
+      expect(session.subtitleDelayMs, -800);
+      player.failDelay = false;
+      await session.adjustSubtitleDelay(5000);
+      expect(session.captionTimeMs, -2200);
+      await session.adjustSubtitleDelay(null);
+      expect(session.captionTimeMs, 2000);
+      await session.stop();
+      await session.adjustSubtitleDelay(-100);
+      expect(player.delays.last, Duration.zero);
+    },
+  );
+
   test('handoff samples the position after pause completes', () async {
     await session.open(position: const Duration(seconds: 7));
     player.pausedPosition = const Duration(seconds: 32);
@@ -211,6 +263,7 @@ void main() {
     expect(session.error, isNull);
     await session.seek(const Duration(seconds: 37));
     await session.selectServerSubtitle(session.serverSubtitles.single);
+    await session.adjustSubtitleDelay(100);
     final local = player.state.track.subtitle.id;
     await player.pause();
     final oldFailure = player.onTerminalError!;
@@ -224,6 +277,7 @@ void main() {
       play: false,
     ));
     expect(player.state.track.subtitle.id, local);
+    expect(player.delays.map((value) => value.inMilliseconds), [100, 100]);
     expect(session.reportBody()['AudioStreamIndex'], 2);
     expect(session.reportBody()['SubtitleStreamIndex'], 8);
     oldFailure(null);

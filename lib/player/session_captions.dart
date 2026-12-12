@@ -103,7 +103,7 @@ extension SessionCaptions on PlaybackSession {
                 choice,
                 () => CaptionTrack(loaded[choice.source]!, choice.target),
               ),
-    ], () => player.state.position.inMilliseconds);
+    ], () => captionTimeMs);
     app.addListener(_checkCaptionAccount);
     captions!.addListener(_captionChanged);
     _notifyPlaybackChanged();

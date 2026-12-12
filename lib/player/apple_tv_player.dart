@@ -418,6 +418,19 @@ class AppleTvPlayer extends PlatformPlayer {
     trackController.add(state.track);
   }
 
+  Future<void> setSubtitleDelay(Duration delay) async {
+    if (_localId != null) {
+      await _localControl('sub-delay', delay.inMilliseconds / 1000);
+      return;
+    }
+    final controller = _controller;
+    if (controller == null) throw const Cancelled();
+    // video_player looks up position + offset. It reads the old offset
+    // while constructing the new value, so refresh paused captions too.
+    controller.setCaptionOffset(-delay);
+    if (!controller.value.isPlaying) controller.setCaptionOffset(-delay);
+  }
+
   @override
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     if (_localId != null) {

@@ -75,6 +75,7 @@ class PlaybackSession extends ChangeNotifier {
   String? playSessionId;
   int? bitrate;
   int _generation = 0;
+  int get mediaGeneration => _generation;
   TvPlaybackPlan? _tvPlan;
   MediaRelay? _originalRelay;
 
@@ -92,6 +93,51 @@ class PlaybackSession extends ChangeNotifier {
   Future<void>? _stopJob;
   RequestScope? _subtitleScope;
   int _subtitleGeneration = 0;
+  int _subtitleDelayMs = 0;
+  int get subtitleDelayMs => _subtitleDelayMs;
+  int get captionTimeMs =>
+      player.state.position.inMilliseconds - _subtitleDelayMs;
+  Future<void> _timingChanges = Future.value();
+
+  // Keep rapid remote presses in order. Positive delay shows cues later.
+  Future<void> adjustSubtitleDelay(int? deltaMs) {
+    final generation = _generation;
+    bool current() => !closed && ready && generation == _generation;
+    final change = _timingChanges.then((_) async {
+      if (!current()) return;
+      final next = deltaMs == null ? 0 : _subtitleDelayMs + deltaMs;
+      if (next == _subtitleDelayMs) return;
+      await _writeSubtitleDelay(next);
+      if (!current()) return;
+      _subtitleDelayMs = next;
+      progress.value++;
+      notifyListeners();
+    });
+    _timingChanges = change.catchError((Object _) {});
+    return change;
+  }
+
+  Future<void> _writeSubtitleDelay(int milliseconds) async {
+    final tv = appleTvPlayer;
+    if (tv != null) {
+      await tv.setSubtitleDelay(Duration(milliseconds: milliseconds));
+      return;
+    }
+    final backend = player.platform;
+    if (backend is! NativePlayer) throw const FormatException();
+    await backend.setProperty('sub-delay', (milliseconds / 1000).toString());
+  }
+
+  Future<void> _restoreSubtitleDelay() async {
+    if (_subtitleDelayMs == 0) return;
+    final generation = _generation;
+    try {
+      await _writeSubtitleDelay(_subtitleDelayMs);
+    } catch (_) {
+      if (!closed && generation == _generation) _subtitleDelayMs = 0;
+    }
+  }
+
   StreamSubscription<PlayerLog>? _audioErrors;
   String? _mobileAudioChoice;
   int _audioChoiceRevision = 0;
@@ -596,17 +642,45 @@ class PlaybackSession extends ChangeNotifier {
               .firstOrNull;
     if (cached != null) return selectSubtitle(cached);
     if (appleTvPlayer != null) _tvPendingSubtitle = subtitle;
+    await _loadSubtitleFile(
+      subtitle.title,
+      subtitle.language,
+      (work) => app.api(server).subtitleBytes(subtitle.uri, work),
+      serverTrack: subtitle,
+    );
+  }
+
+  Future<void> importSubtitle(
+    String title,
+    String language,
+    Uint8List bytes,
+  ) async {
+    if (closed || !ready) return;
+    resetCaptions();
+    _subtitlePending = false;
+    _tvPendingSubtitle = null;
+    await _loadSubtitleFile(title, language, (_) async => bytes);
+  }
+
+  Future<void> _loadSubtitleFile(
+    String name,
+    String language,
+    Future<Uint8List> Function(RequestScope) read, {
+    ServerSubtitle? serverTrack,
+  }) async {
+    final account = app.active;
     _subtitleScope?.cancel();
     final work = _subtitleScope = RequestScope();
     final generation = ++_subtitleGeneration;
     final mediaGeneration = _generation;
     bool current() =>
         !closed &&
+        account == app.active &&
         generation == _subtitleGeneration &&
         mediaGeneration == _generation &&
         !work.cancelled;
     try {
-      final bytes = await app.api(server).subtitleBytes(subtitle.uri, work);
+      final bytes = await read(work);
       if (!current()) return;
       if (bytes.isEmpty) throw const FormatException('字幕文件为空');
       // Preserve the server's bytes so mpv can detect BOMs/encodings and ASS
@@ -623,16 +697,16 @@ class PlaybackSession extends ChangeNotifier {
       await file.writeAsBytes(bytes, flush: true);
       if (!current()) return;
       final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
-      final title = subtitle.title.isEmpty
-          ? 'Subtitle ${subtitle.index ?? ''}'
-          : subtitle.title;
+      final title = name.isEmpty
+          ? 'Subtitle ${serverTrack?.index ?? ''}'
+          : name;
       await _subtitleVisibility.hide();
       if (!current()) return;
       await player.setSubtitleTrack(
         SubtitleTrack.uri(
           file.uri.toString(),
           title: title,
-          language: subtitle.language,
+          language: language,
         ),
       );
       if (!current()) return;
@@ -644,15 +718,16 @@ class PlaybackSession extends ChangeNotifier {
             .where((t) => !previous.contains(t.id) && t.title == title)
             .firstOrNull;
         if (added != null) {
-          selectedServerSubtitle = subtitle.index;
+          if (serverTrack == null) importedCaptions[title] = file;
+          selectedServerSubtitle = serverTrack?.index;
           if (appleTvPlayer != null) _tvSubtitle = added;
-          if (subtitle.index != null) {
-            serverSubtitleIndices[added.id] = subtitle.index!;
+          if (serverTrack?.index != null) {
+            serverSubtitleIndices[added.id] = serverTrack!.index!;
           }
-          if (app.flag('rememberSubtitle') && subtitle.preference != null) {
+          if (app.flag('rememberSubtitle') && serverTrack?.preference != null) {
             await app.preferences.setString(
               'subtitle/${server.id}/${source?['Id']}',
-              subtitle.preference!,
+              serverTrack!.preference!,
             );
           }
           if (current()) notifyListeners();
@@ -791,6 +866,7 @@ class PlaybackSession extends ChangeNotifier {
       }
       await _opening;
       await _cacheSpeedMonitor.stop();
+      await _timingChanges;
       await _subtitleVisibility.stop();
       if (appleTvPlayer != null) await _retireTvRoute();
       await player.dispose();

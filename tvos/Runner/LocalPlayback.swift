@@ -113,7 +113,7 @@ private final class LocalDecoder {
                 "language": string("\(path)/lang") ?? "", "codec": string("\(path)/codec") ?? "",
                 "ffIndex": Int(number("\(path)/ff-index"))]
       }
-    case "pause", "speed", "volume", "aid", "sid", "panscan":
+    case "pause", "speed", "volume", "aid", "sid", "sub-delay", "panscan":
       guard let value = value as? String, mpv_set_property_string(handle, method, value) >= 0 else {
         throw LocalPlaybackError()
       }

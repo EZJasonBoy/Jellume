@@ -29,6 +29,7 @@ extension _PlayerPageView on _PlayerPageState {
   Widget _buildPlayer(BuildContext context) {
     final s = session;
     final state = s?.player.state;
+    final adjustingTiming = s != null && identical(s, _timingSession);
     final compact = playbackWindow.compact;
     final localControls = !compact && casting == null;
     final touchControls =
@@ -75,6 +76,7 @@ extension _PlayerPageView on _PlayerPageState {
                     CaptionOverlay(
                       session: s,
                       controls: localControls && controls,
+                      adjustingTiming: adjustingTiming,
                     ),
                   if (localControls &&
                       s.app.flag('danmakuEnabled') &&
@@ -218,6 +220,7 @@ extension _PlayerPageView on _PlayerPageState {
                     ),
                   if (localControls && controls && !switching)
                     PlaybackControlsArea(
+                      hidden: adjustingTiming,
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: Padding(

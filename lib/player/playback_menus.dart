@@ -7,19 +7,29 @@ import 'package:media_kit/media_kit.dart';
 
 import '../core/api.dart';
 import '../core/models.dart';
+import '../core/xunlei_subtitles.dart';
 import '../core/playback_quality.dart';
 import '../l10n/strings.dart';
 import '../ui/components.dart';
 import 'caption_panel.dart';
 import 'session.dart';
+import 'subtitle_search.dart';
+import 'subtitle_timing.dart';
 
 class PlaybackMenus {
   final BuildContext context;
   final PlaybackSession session;
   final Future<void> Function(String, List<Widget>, [BuildContext?]) menu;
   final bool Function() isCurrent;
+  final Future<void> Function(BuildContext) openTiming;
   MediaItem get item => session.item;
-  PlaybackMenus(this.context, this.session, this.menu, this.isCurrent);
+  PlaybackMenus(
+    this.context,
+    this.session,
+    this.menu,
+    this.isCurrent,
+    this.openTiming,
+  );
   void speeds([BuildContext? trigger]) => menu(context.tr('播放速度'), [
     for (final rate in [.5, .75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0])
       ListTile(
@@ -86,6 +96,57 @@ class PlaybackMenus {
                     : () => menu(context.tr('AI 字幕翻译'), [
                         CaptionPanel(session: s),
                       ], sheetContext),
+              ),
+              Builder(
+                builder: (trigger) => ListTile(
+                  leading: const Icon(CupertinoIcons.search),
+                  title: Text(context.tr('搜索字幕')),
+                  onTap: subtitleLoading
+                      ? null
+                      : () async {
+                          final account = s.app.active;
+                          final generation = s.mediaGeneration;
+                          bool current() =>
+                              isCurrent() &&
+                              !s.closed &&
+                              s.ready &&
+                              s.app.active == account &&
+                              generation == s.mediaGeneration;
+                          SubtitleDownload? selected;
+                          await menu(context.tr('搜索字幕'), [
+                            SubtitleSearch(
+                              initialQuery: subtitleQuery(item),
+                              isCurrent: current,
+                              onSelected: (result) => selected = result,
+                            ),
+                          ], trigger);
+                          final file = selected;
+                          if (file == null ||
+                              !sheetContext.mounted ||
+                              !current() ||
+                              ModalRoute.isCurrentOf(sheetContext) != true) {
+                            return;
+                          }
+                          await chooseSubtitle(
+                            sheetContext,
+                            updateSheet,
+                            s,
+                            () => s.importSubtitle(
+                              file.title,
+                              file.language,
+                              file.bytes,
+                            ),
+                          );
+                        },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.timer_outlined),
+                title: Text(context.tr('字幕时间轴校准')),
+                subtitle: Text(subtitleTimingLabel(context, s.subtitleDelayMs)),
+                onTap: subtitleLoading || !s.ready
+                    ? null
+                    : () => openTiming(sheetContext),
               ),
               if (subtitleLoading) const LinearProgressIndicator(),
               if (subtitleError != null)

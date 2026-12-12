@@ -13,6 +13,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/player/session.dart';
+import 'package:jellume/player/subtitle_search.dart';
+import 'package:jellume/player/subtitle_timing.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/components.dart';
 
@@ -229,7 +231,7 @@ void main() {
         );
       }
 
-      Future<void> select(String title, {String label = '服务器外挂字幕'}) async {
+      Future<void> select(String title, {String? label = '服务器外挂字幕'}) async {
         await wait(() => find.byType(SheetHeader).evaluate().isEmpty);
         page().subtitles();
         final row = find.byWidgetPredicate(
@@ -237,8 +239,9 @@ void main() {
               w is ListTile &&
               w.title is Text &&
               (w.title as Text).data == title &&
-              w.subtitle is Text &&
-              (w.subtitle as Text).data == label,
+              (label == null
+                  ? w.subtitle == null
+                  : w.subtitle is Text && (w.subtitle as Text).data == label),
         );
         // Video can keep scheduling frames after the sheet has finished opening.
         await wait(
@@ -261,6 +264,70 @@ void main() {
         ),
       );
       expect(session().reportBody()['SubtitleStreamIndex'], 2);
+      // Supply an offline result at the network boundary of the nested sheet.
+      await select('搜索字幕', label: null);
+      final search = find.byType(SubtitleSearch);
+      await wait(
+        () =>
+            search.evaluate().isNotEmpty &&
+            ModalRoute.of(tester.element(search))?.animation?.isCompleted ==
+                true,
+      );
+      tester.widget<SubtitleSearch>(search).onSelected((
+        title: 'Demo ASS',
+        language: 'en',
+        bytes: prepareOnlineSubtitle((
+          bytes: utf8.encode(ass.replaceFirst('SYNTHETIC', 'DOWNLOADED')),
+          appleTv: false,
+        )),
+      ));
+      Navigator.of(tester.element(search)).pop();
+      await wait(
+        () =>
+            !page().menuOpen &&
+            session().importedCaptions.containsKey('Demo ASS'),
+      );
+      await wait(
+        () => session().player.state.subtitle.join().contains('DOWNLOADED ASS'),
+      );
+      expect(session().selectedServerSubtitle, isNull);
+      await session().player.pause();
+      await select('字幕时间轴校准', label: '0.0 秒');
+      await wait(() => find.byType(SubtitleTimingPanel).evaluate().isNotEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(PlaybackTransportControls), findsNothing);
+      final backend = session().player.platform as NativePlayer;
+      final paused = session().player.state.position;
+      await tester.tap(find.text('+0.1 秒'));
+      await wait(() => session().subtitleDelayMs == 100);
+      expect(
+        double.parse(await backend.getProperty('sub-delay')),
+        closeTo(.1, .001),
+      );
+      await tester.tap(find.text('−1 秒'));
+      await wait(() => session().subtitleDelayMs == -900);
+      expect(
+        double.parse(await backend.getProperty('sub-delay')),
+        closeTo(-.9, .001),
+      );
+      await wait(() => find.textContaining('提前 0.9 秒').evaluate().isNotEmpty);
+      await tester.pump(const Duration(milliseconds: 200));
+      await binding.takeScreenshot('subtitle-native-timing');
+      await session().adjustSubtitleDelay(65000);
+      await wait(() => session().player.state.subtitle.join().isEmpty);
+      await tester.tap(find.text('归零'));
+      await wait(() => session().subtitleDelayMs == 0);
+      expect(double.parse(await backend.getProperty('sub-delay')), 0);
+      await wait(
+        () => session().player.state.subtitle.join().contains('DOWNLOADED ASS'),
+      );
+      expect(session().player.state.position, paused);
+      await tester.tap(find.byTooltip('完成'));
+      await wait(() => find.byType(SubtitleTimingPanel).evaluate().isEmpty);
+      Navigator.of(tester.element(find.byType(PlayerPage))).pop();
+      await wait(() => find.byType(SheetHeader).evaluate().isEmpty);
+      expect(find.byType(PlaybackTransportControls), findsOneWidget);
+      await session().player.play();
       await session().selectSubtitle(SubtitleTrack.no());
       await select('English - SUBRIP', label: '内嵌字幕');
       await wait(
@@ -355,6 +422,14 @@ void main() {
         );
       }
       await binding.takeScreenshot('subtitle-native-dual');
+      await session().adjustSubtitleDelay(65000);
+      await tester.pump();
+      expect(captionText, findsNothing);
+      expect(find.text('合成译文'), findsNothing);
+      await session().adjustSubtitleDelay(null);
+      await tester.pump();
+      expect(captionText, findsOneWidget);
+      expect(find.text('合成译文'), findsOneWidget);
       await select('Server ASS');
       await wait(
         () => session().selectedServerSubtitle == 3 && page().menuOpen == false,

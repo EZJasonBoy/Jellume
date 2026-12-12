@@ -32,6 +32,7 @@ import 'transport_controls.dart';
 import 'playback_fullscreen.dart';
 import 'playback_window.dart';
 import 'playback_menus.dart';
+import 'subtitle_timing.dart';
 import 'status_overlay.dart';
 import 'player_page_menu_sheet.dart';
 
@@ -477,6 +478,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
+  PlaybackSession? _timingSession;
   PlaybackMenus? _menus;
   PlaybackMenus get menus {
     final current = session!;
@@ -486,6 +488,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         current,
         menu,
         () => mounted && !exiting && !switching && identical(session, current),
+        (trigger) async {
+          if (!mounted || session != current || _timingSession != null) return;
+          setState(() => _timingSession = current);
+          try {
+            await showSubtitleTiming(trigger, current);
+          } finally {
+            if (mounted) setState(() => _timingSession = null);
+          }
+        },
       );
     }
     return _menus!;

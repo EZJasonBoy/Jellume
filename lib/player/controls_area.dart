@@ -8,17 +8,24 @@ import '../ui/tv_mode.dart';
 
 /// Keeps the transport panel in one pane while the video uses the entire view.
 class PlaybackControlsArea extends StatelessWidget {
-  const PlaybackControlsArea({super.key, required this.child});
+  const PlaybackControlsArea({
+    super.key,
+    required this.child,
+    this.hidden = false,
+  });
 
   final Widget child;
+  final bool hidden;
 
   @override
   Widget build(BuildContext context) {
+    // Keep transport focus nodes attached while a timing dialog covers the menu.
+    final content = Offstage(offstage: hidden, child: child);
     final foldInsets = _foldInsets(context);
     if (foldInsets != EdgeInsets.zero ||
         TvMode.isTelevision(context) ||
         MediaQuery.orientationOf(context) != Orientation.landscape) {
-      return SafeArea(minimum: foldInsets, child: child);
+      return SafeArea(minimum: foldInsets, child: content);
     }
 
     final padding = MediaQuery.paddingOf(context);
@@ -26,7 +33,7 @@ class PlaybackControlsArea extends StatelessWidget {
       minimum: EdgeInsets.symmetric(
         horizontal: math.max(padding.left, padding.right),
       ),
-      child: child,
+      child: content,
     );
   }
 

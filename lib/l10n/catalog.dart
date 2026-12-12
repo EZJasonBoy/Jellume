@@ -1,6 +1,16 @@
 // Application copy keyed by the Simplified Chinese source template.
 // Columns: English, Traditional Chinese, Japanese. Keep placeholders identical.
 const messageCatalog = <String, List<String>>{
+  '字幕时间轴校准': ['Subtitle timing', '字幕時間軸校準', '字幕のタイミング'],
+  '提前 {0} 秒': ['Earlier by {0} s', '提前 {0} 秒', '{0} 秒早める'],
+  '延后 {0} 秒': ['Later by {0} s', '延後 {0} 秒', '{0} 秒遅らせる'],
+  '归零': ['Reset', '歸零', 'リセット'],
+  '无法调整字幕时间，请重试': ['Could not adjust subtitle timing. Try again.', '無法調整字幕時間，請重試', '字幕のタイミングを調整できません。もう一度お試しください'],
+  '搜索字幕': ['Search subtitles','搜尋字幕','字幕を検索'],
+  '片名或剧名与季集号': ['Title or series and episode','片名或劇名與季集號','作品名またはシリーズ名と話数'],
+  '搜索时会将关键词发送给第三方，字幕仅本次播放使用。': ['Search terms are sent to a third party. Subtitles are temporary.', '搜尋時會將關鍵字傳送給第三方，字幕僅本次播放使用。', '検索語は第三者に送信されます。字幕は今回の再生にのみ使用します。'],
+  '未找到字幕，请换用中文或英文片名，或加上季集号': ['No subtitles found. Try a Chinese or English title, or add the season and episode.','找不到字幕，請換用中文或英文片名，或加上季集號','字幕が見つかりません。中国語・英語のタイトルかシーズンと話数をお試しください'],
+  '字幕请求失败，请重试或更换版本': ['Subtitle request failed. Retry or select another release.', '字幕請求失敗，請重試或更換版本', '字幕の取得に失敗しました。再試行するか別のバージョンを選んでください'],
   "AI 配置": ["AI settings", "AI 設定", "AI 設定"],
   "API 服务": ["API services", "API 服務", "API サービス"],
   "添加服务": ["Add service", "新增服務", "サービスを追加"],
