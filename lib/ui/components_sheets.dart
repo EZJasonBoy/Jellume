@@ -139,6 +139,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
                       ? panelSheen(dialog, 18, selected: true)
                       : const BoxDecoration(),
                   child: ListTile(
+                    autofocus: TvMode.of(dialog) && index == 0,
                     selected: selected,
                     selectedColor: Theme.of(dialog).colorScheme.primary,
                     title: Text(entry.value),

@@ -25,6 +25,7 @@ import 'queue.dart';
 import 'battery.dart';
 import 'brightness.dart';
 import 'controls_area.dart';
+import 'caption_panel.dart';
 import 'volume.dart';
 import 'gesture_surface.dart';
 import 'transport_controls.dart';
@@ -199,6 +200,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         casting == null &&
         !switching &&
         !exiting;
+    s?.captions?.setPaused(!active || playbackWindow.shouldPause);
     if (s != null && !s.closed && playbackWindow.shouldPause) {
       if (s.player.state.playing) s.player.pause();
     }

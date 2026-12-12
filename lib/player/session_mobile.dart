@@ -17,6 +17,8 @@ extension _MobilePlayback on PlaybackSession {
     );
     _mobileScope.cancel();
     final work = _mobileScope = RequestScope();
+    resetCaptions();
+    importedCaptions.clear();
     final generation = ++_generation;
     return _opening = _opening.then((_) async {
       if (closed || generation != _generation) return;

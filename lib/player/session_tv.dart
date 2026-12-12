@@ -17,6 +17,8 @@ extension _TvPlayback on PlaybackSession {
     Object? terminalCause,
   }) {
     if (closed) return Future.value();
+    resetCaptions();
+    importedCaptions.clear();
     final generation = ++_generation;
     appleTvPlayer?.cancelOpening();
     _tvScope?.cancel();

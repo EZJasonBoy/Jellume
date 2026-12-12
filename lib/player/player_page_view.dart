@@ -71,6 +71,11 @@ extension _PlayerPageView on _PlayerPageState {
                       pauseUponEnteringBackgroundMode: false,
                       fit: fit,
                     ),
+                  if (casting == null && s.captions != null)
+                    CaptionOverlay(
+                      session: s,
+                      controls: localControls && controls,
+                    ),
                   if (localControls &&
                       s.app.flag('danmakuEnabled') &&
                       comments.isNotEmpty)

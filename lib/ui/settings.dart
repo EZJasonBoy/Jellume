@@ -12,6 +12,7 @@ import '../core/playback_quality.dart';
 import '../core/state.dart';
 import '../player/playback_fullscreen.dart';
 import 'components.dart';
+import 'ai_settings.dart';
 import 'artwork_cache_settings.dart';
 import 'theme.dart';
 import 'settings_material.dart';
@@ -35,6 +36,7 @@ const _sections = [
     'audio': ('音频', CupertinoIcons.speaker_2),
     'subtitle': ('字幕', CupertinoIcons.captions_bubble),
     'danmaku': ('弹幕', CupertinoIcons.text_bubble),
+    'ai': ('AI 配置', CupertinoIcons.sparkles),
   },
 ];
 final settingGroups = Map<String, (String, IconData)>.unmodifiable({
@@ -219,7 +221,7 @@ class SettingsPage extends StatelessWidget {
     BuildContext context,
     MapEntry<String, (String, IconData)> entry,
   ) => ListTile(
-    minTileHeight: 54,
+    minTileHeight: 50,
     contentPadding: const EdgeInsets.symmetric(horizontal: 18),
     leading: Icon(
       entry.value.$2,
@@ -491,6 +493,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
   Widget build(BuildContext context) {
     final app = AppScope.select(context, (s) => s.settings)!;
     if (!_available(context, widget.group)) return const SizedBox.shrink();
+    if (widget.group == 'ai') return AiSettingsPage(app: app);
     final appleTv = TvMode.isAppleTv(context);
     final touch = _supportsTouchControls(context);
     final List<_SettingSection> sections = switch (widget.group) {

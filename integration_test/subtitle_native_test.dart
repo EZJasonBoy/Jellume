@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'support/static_media.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,11 +8,15 @@ import 'package:integration_test/integration_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/ai_service.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/player/session.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/components.dart';
+
+import 'support/static_media.dart';
 
 // Dedicated simulator only. Video comes from tool/fixture_server.cjs;
 // subtitle endpoints below require header authentication, not query tokens.
@@ -25,16 +28,22 @@ void main() {
       MediaKit.ensureInitialized();
       final host = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final requests = <HttpRequest>[];
+      final aiRequests = <HttpRequest>[];
+      String? dialogue;
       var fail = true;
       final slowArrived = Completer<void>(), releaseSlow = Completer<void>();
       const srt = '1\n00:00:00,000 --> 00:01:00,000\nSYNTHETIC SRT CAPTION\n';
       const ass =
           '[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour\nStyle: Default,Arial,24,&H00FFFFFF\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:01:00.00,Default,SYNTHETIC ASS CAPTION\n';
+      const fixturePort = int.fromEnvironment(
+        'JELLUME_FIXTURE_PORT',
+        defaultValue: 5277,
+      );
       final source = <String, dynamic>{
         'Id': 'subtitle-source',
         'SupportsDirectPlay': true,
         'DirectStreamUrl':
-            'http://127.0.0.1:5277/proxy/Videos/subtitle-test/stream',
+            'http://127.0.0.1:$fixturePort/proxy/Videos/subtitle-test/stream',
         'RequiredHttpHeaders': {'X-Media-Only': 'synthetic-media-header'},
         'MediaStreams': [
           {
@@ -89,7 +98,23 @@ void main() {
       };
       host.listen((request) async {
         final route = request.uri.path;
-        if (route.endsWith('/PlaybackInfo')) {
+        if (route == '/v1/chat/completions') {
+          final payload = jsonDecode(await utf8.decoder.bind(request).join());
+          aiRequests.add(request);
+          dialogue = payload['messages'].last['content'] as String;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content': jsonEncode({'0': '合成译文'}),
+                  },
+                },
+              ],
+            }),
+          );
+        } else if (route.endsWith('/PlaybackInfo')) {
           await request.drain<void>();
           request.response.headers.contentType = ContentType.json;
           request.response.write(
@@ -99,7 +124,10 @@ void main() {
             }),
           );
         } else if (route.endsWith('/stream')) {
-          await serveStaticFixture(request, Uri.parse(source['DirectStreamUrl'] as String));
+          await serveStaticFixture(
+            request,
+            Uri.parse(source['DirectStreamUrl'] as String),
+          );
         } else if (route.contains('/Subtitles/') ||
             route.contains('/captions/')) {
           requests.add(request);
@@ -278,6 +306,55 @@ void main() {
       );
       await tester.pump();
       await binding.takeScreenshot('subtitle-native-srt');
+      FlutterSecureStorage.setMockInitialValues({});
+      await AiSettings(app).save([
+        AiService(
+          'Fixture',
+          'http://127.0.0.1:${host.port}/v1',
+          '',
+          'test-model',
+        ),
+      ]);
+      page().subtitles();
+      final entry = find.text('AI 字幕翻译');
+      await wait(
+        () =>
+            entry.evaluate().isNotEmpty &&
+            ModalRoute.of(tester.element(entry))?.animation?.isCompleted ==
+                true,
+      );
+      await tester.tap(entry);
+      final apply = find.widgetWithText(TextButton, '应用');
+      await wait(
+        () =>
+            apply.evaluate().isNotEmpty &&
+            tester.widget<TextButton>(apply).onPressed != null &&
+            ModalRoute.of(tester.element(apply))?.animation?.isCompleted ==
+                true,
+      );
+      await tester.ensureVisible(apply);
+      await tester.tap(apply);
+      await wait(() => find.byType(SheetHeader).evaluate().length == 1);
+      Navigator.of(tester.element(find.byType(PlayerPage))).pop();
+      await wait(() => find.byType(SheetHeader).evaluate().isEmpty);
+      await wait(() => find.text('合成译文').evaluate().isNotEmpty);
+      expect(aiRequests, hasLength(1));
+      expect(aiRequests.single.headers.value('x-emby-token'), isNull);
+      expect(aiRequests.single.headers.value('x-media-only'), isNull);
+      expect(dialogue, contains('SYNTHETIC SRT CAPTION'));
+      expect(captionText, findsOneWidget);
+      expect(
+        tester.getCenter(find.text('合成译文')).dy,
+        lessThan(tester.getCenter(captionText).dy),
+      );
+      final transport = find.byType(PlaybackTransportControls);
+      if (transport.evaluate().isNotEmpty) {
+        expect(
+          tester.getBottomLeft(captionText).dy,
+          lessThan(tester.getTopLeft(transport).dy),
+        );
+      }
+      await binding.takeScreenshot('subtitle-native-dual');
       await select('Server ASS');
       await wait(
         () => session().selectedServerSubtitle == 3 && page().menuOpen == false,

@@ -578,6 +578,7 @@ class MediaApi {
     Json source, {
     String rule = 'sameFolderSameName',
     bool includeEmbedded = false,
+    bool extractEmbedded = false,
     Set<String>? supportedFormats,
   }) {
     const formats = {
@@ -595,7 +596,9 @@ class MediaApi {
       final isExternal = stream['IsExternal'];
       if (stream['Type'] != 'Subtitle' ||
           (isExternal == false && !includeEmbedded) ||
-          (isExternal != true && delivery.isEmpty) ||
+          (isExternal != true &&
+              delivery.isEmpty &&
+              !(extractEmbedded && isExternal == false)) ||
           (isExternal == true &&
               !matchesExternalSubtitleRule(
                 string(source['Path']),

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../core/ai_service.dart';
 import '../core/api.dart';
 import '../l10n/strings.dart';
 import '../core/models.dart';
@@ -20,16 +22,24 @@ import 'media_relay.dart';
 import 'native_subtitle.dart';
 import 'playback_reporter.dart';
 import 'player_cache.dart';
+import 'translated_subtitles.dart';
 import 'tv_disk_cache.dart';
 
 part 'session_mobile.dart';
 part 'session_tv.dart';
+part 'session_captions.dart';
 
 class _DecoderFailure extends FormatException {
   const _DecoderFailure() : super('视频解码或媒体连接失败，请重试或更换媒体版本');
 }
 
 class PlaybackSession extends ChangeNotifier {
+  CaptionTranslation? captions;
+  List<CaptionChoice> captionChoices = [];
+  final Map<String, File> importedCaptions = {};
+  RequestScope? _captionLoad;
+  AiService? _captionService;
+  TranslationCache? _captionCache;
   final ValueNotifier<int> progress = ValueNotifier(0);
   late final CacheSpeedMonitor _cacheSpeedMonitor;
   late final NativeSubtitleVisibility _subtitleVisibility;
@@ -207,6 +217,20 @@ class PlaybackSession extends ChangeNotifier {
         });
       }),
     );
+  }
+
+  void _checkCaptionAccount() {
+    final current = app.active;
+    if (current?.id != server.id ||
+        current?.userId != server.userId ||
+        current?.address != server.address) {
+      resetCaptions();
+      if (!closed) notifyListeners();
+    }
+  }
+
+  void _captionChanged() {
+    if (!closed) notifyListeners();
   }
 
   void _notifyPlaybackChanged() => notifyListeners();
@@ -519,7 +543,11 @@ class PlaybackSession extends ChangeNotifier {
     if (!closed) notifyListeners();
   }
 
-  Future<void> selectSubtitle(SubtitleTrack track) async {
+  Future<void> selectSubtitle(
+    SubtitleTrack track, {
+    bool overlay = false,
+  }) async {
+    if (!overlay) resetCaptions();
     if (closed || !ready) return;
     _subtitlePending = false;
     _subtitleScope?.cancel();
@@ -539,7 +567,7 @@ class PlaybackSession extends ChangeNotifier {
             ? _streamIndex('Subtitle', track.id)
             : null);
     if (appleTvPlayer != null) _tvSubtitle = track;
-    if (app.flag('rememberSubtitle') && !track.data && !track.uri) {
+    if (!overlay && app.flag('rememberSubtitle') && !track.data && !track.uri) {
       await app.preferences.setString(
         'subtitle/${server.id}/${source?['Id']}',
         selectedServerSubtitle == null
@@ -551,6 +579,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<void> selectServerSubtitle(ServerSubtitle subtitle) async {
+    resetCaptions();
     if (closed || !ready) return;
     _subtitlePending = false;
     final cached = subtitle.index == null
@@ -726,6 +755,7 @@ class PlaybackSession extends ChangeNotifier {
     final wasReady = ready;
     final body = reportBody();
     closed = true;
+    resetCaptions();
     scope.cancel();
     _originalRelay?.close();
     _subtitleScope?.cancel();
@@ -779,8 +809,10 @@ class PlaybackSession extends ChangeNotifier {
     final reporter = _reporter;
     _reporter = null;
     if (reporter == null && !encoded) return Future.value();
-    return (reporter ?? PlaybackReporter(app.api(server)))
-        .finish(body, encoded: encoded);
+    return (reporter ?? PlaybackReporter(app.api(server))).finish(
+      body,
+      encoded: encoded,
+    );
   }
 
   @override

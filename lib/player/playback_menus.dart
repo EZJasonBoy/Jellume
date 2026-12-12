@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +10,7 @@ import '../core/models.dart';
 import '../core/playback_quality.dart';
 import '../l10n/strings.dart';
 import '../ui/components.dart';
+import 'caption_panel.dart';
 import 'session.dart';
 
 class PlaybackMenus {
@@ -70,6 +73,20 @@ class PlaybackMenus {
           listenable: s,
           builder: (context, _) => Column(
             children: [
+              ListTile(
+                leading: const Icon(Icons.translate),
+                title: Text(context.tr('AI 字幕翻译')),
+                subtitle: Text(
+                  s.captions == null
+                      ? context.tr('主字幕与副字幕')
+                      : captionStatus(context, s.captions!),
+                ),
+                onTap: subtitleLoading
+                    ? null
+                    : () => menu(context.tr('AI 字幕翻译'), [
+                        CaptionPanel(session: s),
+                      ], sheetContext),
+              ),
               if (subtitleLoading) const LinearProgressIndicator(),
               if (subtitleError != null)
                 Padding(
@@ -106,7 +123,9 @@ class PlaybackMenus {
                           : track.language == null
                           ? null
                           : Text(track.language!),
-                      trailing: s.player.state.track.subtitle.id == track.id
+                      trailing:
+                          s.captions == null &&
+                              s.player.state.track.subtitle.id == track.id
                           ? const Icon(CupertinoIcons.checkmark)
                           : null,
                       onTap: subtitleLoading
@@ -164,6 +183,7 @@ class PlaybackMenus {
                           }
                           final picked = file.files.single;
                           if (picked.path == null) return;
+                          s.importedCaptions[picked.name] = File(picked.path!);
                           await chooseSubtitle(
                             sheetContext,
                             updateSheet,

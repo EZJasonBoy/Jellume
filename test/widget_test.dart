@@ -29,7 +29,7 @@ void main() {
       tester
           .widgetList<SettingsGroup>(find.byType(SettingsGroup))
           .map((group) => group.children.length),
-      [2, 3, 4],
+      [2, 3, 5],
     );
     expect(
       tester.getBottomLeft(find.text('Jellume')).dy,

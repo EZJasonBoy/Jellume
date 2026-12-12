@@ -1,0 +1,326 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:media_kit/media_kit.dart' show SubtitleTrack;
+import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../core/ai_service.dart';
+import '../core/api.dart';
+import '../l10n/strings.dart';
+import '../ui/ai_settings.dart';
+import '../ui/components.dart';
+import '../ui/tv_mode.dart';
+import 'controls_area.dart';
+import 'session.dart';
+import 'translated_subtitles.dart';
+
+String captionStatus(BuildContext context, CaptionTranslation job) {
+  if (job.total == 0) return context.tr('原文字幕');
+  return context.tr(job.failed ? '翻译失败，已完成 {0}/{1}' : '已翻译 {0}/{1}', [
+    job.done,
+    job.total,
+  ]);
+}
+
+class CaptionPanel extends StatefulWidget {
+  final PlaybackSession session;
+  const CaptionPanel({super.key, required this.session});
+  @override
+  State<CaptionPanel> createState() => _CaptionPanelState();
+}
+
+class _CaptionPanelState extends State<CaptionPanel> {
+  PlaybackSession get s => widget.session;
+  late final store = AiSettings(s.app);
+  late final Object? source;
+  late final options = <int, String>{
+    -1: context.tr('关闭字幕'),
+    for (final (i, t) in s.textSources.indexed)
+      i: '${i + 1} · ${t.title.isEmpty ? t.language : t.title}',
+    for (final (i, name) in s.importedCaptions.keys.indexed)
+      i + s.textSources.length: name,
+  };
+  late final selected = <int>[];
+  final targets = <String?>[];
+  AiService? service;
+  RequestScope? work;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    source = s.source;
+    final index =
+        s.selectedServerSubtitle ??
+        s.embeddedSubtitleStream(s.player.state.track.subtitle)?['Index'];
+    final current = index == null
+        ? -1
+        : s.textSources.indexWhere((t) => t.index == index);
+    final initial = current >= 0
+        ? current
+        : s.importedCaptions.isNotEmpty
+        ? s.textSources.length
+        : 0;
+    for (int i = 0; i < 2; i++) {
+      final choice = s.captionChoices.elementAtOrNull(i);
+      selected.add(choice?.source ?? initial);
+      targets.add(choice == null && i == 1 ? store.target : choice?.target);
+    }
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final services = await store.load();
+      if (mounted) setState(() => service = services.firstOrNull);
+    } catch (_) {
+      if (mounted) setState(() => error = '无法读取服务配置');
+    }
+  }
+
+  @override
+  void dispose() {
+    work?.cancel();
+    super.dispose();
+  }
+
+  Future<void> apply() async {
+    final request = work = RequestScope();
+    setState(() => error = null);
+    try {
+      if (s.source != source) throw const Cancelled();
+      final choices = [
+        for (int i = 0; i < 2; i++)
+          (source: selected[i], target: selected[i] < 0 ? null : targets[i]),
+      ];
+      if (choices.every((v) => v.source < 0)) {
+        await s.selectSubtitle(SubtitleTrack.no());
+      } else {
+        await s.applyCaptions(
+          choices,
+          choices.any((v) => v.target != null) ? service : null,
+          request,
+        );
+      }
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context);
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = '无法读取文本字幕，请更换字幕源后重试');
+    } finally {
+      if (mounted) setState(() => work = null);
+    }
+  }
+
+  Future<void> export(BuildContext anchor, CaptionTrack track) async {
+    final box = anchor.findRenderObject() as RenderBox;
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              Uint8List.fromList(utf8.encode(track.srt)),
+              mimeType: 'application/x-subrip',
+            ),
+          ],
+          fileNameOverrides: ['Jellume-${track.target}.srt'],
+          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => error = '导出失败');
+    }
+  }
+
+  Widget track(int i) {
+    final target = targets[i];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: Text(
+            context.tr(i == 0 ? '显示为主字幕' : '显示为副字幕'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
+        GlassPicker<int>(
+          title: context.tr('源字幕'),
+          options: options,
+          value: selected[i],
+          onChanged: (v) => setState(() => selected[i] = v),
+        ),
+        if (selected[i] >= 0) ...[
+          SwitchListTile(
+            title: Text(context.tr('AI 翻译')),
+            value: target != null,
+            onChanged: (v) =>
+                setState(() => targets[i] = v ? store.target : null),
+          ),
+          if (target != null)
+            GlassPicker<String>(
+              title: context.tr('目标语言'),
+              options: {for (final lang in translationLanguages) lang: lang},
+              value: target,
+              onChanged: (v) => setState(() => targets[i] = v),
+            ),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: s,
+    builder: (context, _) {
+      final job = s.captions;
+      final ai = [0, 1].any((i) => selected[i] >= 0 && targets[i] != null);
+      return PopScope(
+        onPopInvokedWithResult: (popped, _) {
+          if (popped) work?.cancel();
+        },
+        child: AbsorbPointer(
+          absorbing: work != null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (options.length == 1)
+                ListTile(title: Text(context.tr('没有可提取的文本字幕')))
+              else ...[
+                track(0),
+                const Divider(),
+                track(1),
+                if (ai)
+                  ListTile(
+                    title: Text(context.tr('AI 配置')),
+                    subtitle: Text(
+                      service == null
+                          ? context.tr('添加服务')
+                          : '${service!.name} · ${service!.model}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: work != null
+                        ? null
+                        : () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) => AiSettingsPage(app: s.app),
+                              ),
+                            );
+                            if (mounted) await load();
+                          },
+                  ),
+                if (ai)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(context.tr('应用后会把整条字幕分批发送给所选服务，可能产生费用。')),
+                  ),
+                if (error != null) ListTile(title: Text(context.tr(error!))),
+                if (work != null) const LinearProgressIndicator(),
+                TextButton(
+                  onPressed: work != null || ai && service == null
+                      ? null
+                      : apply,
+                  child: Text(context.tr('应用')),
+                ),
+              ],
+              if (job != null) ...[
+                ListTile(
+                  title: Text(captionStatus(context, job)),
+                  onTap: job.failed && !job.busy ? s.retryCaptions : null,
+                  trailing: job.failed ? Text(context.tr('重试')) : null,
+                ),
+                if (!TvMode.isTelevision(context))
+                  for (final (i, t) in job.tracks.indexed)
+                    if (t != null &&
+                        t.target != null &&
+                        t.translated.length == t.lines.length)
+                      Builder(
+                        builder: (anchor) => TextButton(
+                          onPressed: () => export(anchor, t),
+                          child: Text(
+                            context.tr(i == 0 ? '导出主字幕 SRT' : '导出副字幕 SRT'),
+                          ),
+                        ),
+                      ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class CaptionOverlay extends StatelessWidget {
+  final PlaybackSession session;
+  final bool controls;
+  const CaptionOverlay({
+    super.key,
+    required this.session,
+    required this.controls,
+  });
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: PlaybackControlsArea(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final height = box.maxHeight;
+          final tv = TvMode.isTelevision(context);
+          final size = (box.biggest.shortestSide * .051).clamp(15.0, 42.0);
+          final edge = height * .05;
+          // Leave space for both the title bar and the expanded transport panel.
+          final top = controls
+              ? (tv ? 88.0 : 66.0).clamp(0.0, height * .27)
+              : edge;
+          final bottom = controls
+              ? (tv ? 150.0 : 122.0).clamp(0.0, height * .40)
+              : edge;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(12, top, 12, bottom),
+            child: ListenableBuilder(
+              listenable: session.progress,
+              builder: (context, _) {
+                final tracks = session.captions?.tracks;
+                if (tracks == null) return const SizedBox.shrink();
+                final time = session.player.state.position.inMilliseconds;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    for (final (i, track) in tracks.indexed)
+                      if (track != null)
+                        Align(
+                          alignment: i == 0
+                              ? Alignment.bottomCenter
+                              : Alignment.topCenter,
+                          child: Text(
+                            track.at(time),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: size,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              height: 1.2,
+                              shadows: const [
+                                Shadow(color: Colors.black, blurRadius: 4),
+                                Shadow(
+                                  color: Colors.black,
+                                  offset: Offset(1, 2),
+                                  blurRadius: 2,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                  ],
+                );
+              },
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}

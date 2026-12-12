@@ -49,6 +49,17 @@ Jellume 是免费的 iOS 和 Android 客户端，用 Flutter 开发，通过 med
 
 Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD 音轨可以解码为 PCM。自动选轨时，如果 TrueHD 解码失败，播放器会尝试同语言的兼容音轨。如果手动选择的音轨无法解码，播放器会提示更换音轨，或手动选择固定码率。PCM 输出的声道数取决于设备，Atmos 对象渲染和原始码流直通需要单独验证。
 
+### AI 字幕翻译
+
+在「设置 → AI 配置」添加兼容 OpenAI Chat Completions 的服务，填写包含版本路径的基础地址、密钥和模型。可以获取模型列表或手动填写模型。测试连接会发送一条示例字幕。远程服务需要 HTTPS，只有本机回环地址允许不带密钥使用 HTTP。
+
+播放时打开「字幕 → AI 字幕翻译」，分别选择下方主字幕和上方副字幕的来源、翻译开关和目标语言。点「应用」后，播放器按原时间轴显示字幕，优先翻译播放位置附近的内容，再分批处理整条字幕。启用翻译会把字幕文本、编号和相邻原文发送给所选服务，可能产生费用。未完成或失败的部分显示原文。选择普通字幕或关闭字幕可结束翻译。
+
+支持可通过服务器提取或已导入的 UTF-8 文本字幕（SRT、WebVTT、ASS、SSA）。双字幕模式只显示文本，不保留特效和排版。图片字幕、烧录字幕和无字幕音轨不支持翻译。手机和平板可在翻译完成后导出 SRT。译文不会写回服务器，也不会随 DLNA 投屏发送。
+
+服务配置和密钥保存在平台安全存储，默认目标语言保存在本机偏好设置。译文以明文保存在应用缓存目录，系统可能回收，用户也可以在「AI 配置」清除。AI 配置、目标语言和翻译缓存均不参与云端备份。
+[Gemini polish unavailable]
+
 ### DLNA 投屏
 
 DLNA 投屏发送只在 Android 和 iOS 移动端提供。
@@ -63,7 +74,7 @@ DLNA 投屏只发送选中的原片，电视需要支持原片的封装格式和
 
 ### 连接同步与隐私
 
-在「设置 → 通用 → 云端备份」中，可以手动备份或恢复服务器连接和全部应用设置，包括通用、列表、播放、播放界面、手势、视频、音频、字幕和弹幕设置。iPhone 和 iPad 默认使用 iCloud，也可以改用 Google Drive 或 WebDAV。Apple TV 支持 iCloud 和 WebDAV，会保留之前选中的备份位置。Android 默认使用 Google Drive，也可以改用 WebDAV。iPhone、iPad 和 Apple TV 使用同一 Apple 账号和加密口令时，可以从同一份 iCloud 备份恢复。跨 Apple 和 Android 设备可以使用 WebDAV。恢复不含应用设置的旧备份时，只会合并服务器连接，并保留本机设置。
+在「设置 → 通用 → 云端备份」中，可以手动备份或恢复服务器连接和可同步的应用设置，包括通用、列表、播放、播放界面、手势、视频、音频、字幕和弹幕设置。iPhone 和 iPad 默认使用 iCloud，也可以改用 Google Drive 或 WebDAV。Apple TV 支持 iCloud 和 WebDAV，会保留之前选中的备份位置。Android 默认使用 Google Drive，也可以改用 WebDAV。iPhone、iPad 和 Apple TV 使用同一 Apple 账号和加密口令时，可以从同一份 iCloud 备份恢复。跨 Apple 和 Android 设备可以使用 WebDAV。恢复不含应用设置的旧备份时，只会合并服务器连接，并保留本机设置。
 
 iCloud 会把加密快照保存在用户的 CloudKit 私有数据库中，用记录版本检查并发更新。Google Drive 使用应用专属的隐藏目录 `appDataFolder`，每次手动备份都会新增一份快照。恢复时可以按时间选择，多台设备同时上传的快照也能分别找回。WebDAV 使用与桌面客户端兼容的 `myjellyfinclient-servers-v1.json` 文件，并通过强 ETag 条件写入防止并发覆盖。各存储位置共用 PBKDF2-SHA256（600,000 次迭代）和 AES-256-GCM 密文格式。
 
