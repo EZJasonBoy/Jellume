@@ -82,7 +82,18 @@ extension _PlayerPageView on _PlayerPageState {
                     ListenableBuilder(
                       listenable: s.progress,
                       builder: (_, _) => DanmakuLayer(
+                        key: ObjectKey(s),
                         comments: comments,
+                        interpolationRate:
+                            s.appleTvPlayer != null &&
+                                s.ready &&
+                                !switching &&
+                                !exiting &&
+                                s.player.state.playing &&
+                                !s.player.state.buffering &&
+                                !s.player.state.completed
+                            ? s.player.state.rate
+                            : 0,
                         time:
                             s.player.state.position.inMilliseconds / 1000 +
                             s.app.value('danmakuOffset'),

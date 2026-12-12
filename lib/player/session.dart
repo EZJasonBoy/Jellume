@@ -174,6 +174,13 @@ class PlaybackSession extends ChangeNotifier {
         if (!closed) notifyListeners();
       }),
     );
+    if (appleTvPlayer != null) {
+      subscriptions.add(
+        player.stream.rate.listen((_) {
+          if (!closed) progress.value++;
+        }),
+      );
+    }
     subscriptions.add(
       player.stream.buffer.listen((_) {
         if (!closed) progress.value++;

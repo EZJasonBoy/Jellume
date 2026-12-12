@@ -3,6 +3,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart';
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
@@ -21,7 +23,9 @@ Future<List<DanmakuComment>> parseBoundedDanmaku(String input) =>
     Isolate.run(() => _parseDanmaku(input));
 
 Future<List<DanmakuComment>> parseDanmakuFile(Uint8List bytes) {
-  if (bytes.length > 16 * 1024 * 1024) throw const FormatException('弹幕文件不能超过 16 MB');
+  if (bytes.length > 16 * 1024 * 1024) {
+    throw const FormatException('弹幕文件不能超过 16 MB');
+  }
   return Isolate.run(() => _parseDanmaku(utf8.decode(bytes)));
 }
 
@@ -199,7 +203,10 @@ class DanmakuService {
 class DanmakuLayer extends StatefulWidget {
   final List<DanmakuComment> comments;
   final double time, duration, fontSize, area, opacity;
+  // Zero keeps the layer driven directly by media position events.
+  final double interpolationRate;
   const DanmakuLayer({
+    this.interpolationRate = 0,
     super.key,
     required this.comments,
     required this.time,
@@ -212,18 +219,88 @@ class DanmakuLayer extends StatefulWidget {
   State<DanmakuLayer> createState() => _DanmakuLayerState();
 }
 
-class _DanmakuLayerState extends State<DanmakuLayer> {
+class _DanmakuLayerState extends State<DanmakuLayer>
+    with SingleTickerProviderStateMixin {
+  final displayTime = ValueNotifier<double>(0);
+  late final _ticker = createTicker(_tick);
+  Duration _sampleAt = Duration.zero;
+  double _anchor = 0;
+  double _correction = 0;
+
+  // Allow one missed 250 ms mpv poll, then freeze until a new sample.
+  static const _limit = Duration(milliseconds: 500);
+
+  void _tick(Duration _) {
+    final elapsed = SchedulerBinding.instance.currentFrameTimeStamp - _sampleAt;
+    final seconds =
+        elapsed.inMicroseconds.clamp(0, _limit.inMicroseconds) / 1e6;
+    displayTime.value =
+        _anchor +
+        seconds * widget.interpolationRate +
+        _correction * (1 - seconds / .25).clamp(0.0, 1.0);
+    if (elapsed >= _limit) _ticker.stop();
+  }
+
+  void _sync(DanmakuLayer? old) {
+    final rate = widget.interpolationRate;
+    final sameTrack = identical(old?.comments, widget.comments);
+    final continuing = sameTrack && old != null && old.interpolationRate > 0;
+    // Buffer notifications can rebuild the layer without advancing playback.
+    if (sameTrack &&
+        old != null &&
+        old.time == widget.time &&
+        old.interpolationRate == rate) {
+      return;
+    }
+    _sampleAt = SchedulerBinding.instance.currentFrameTimeStamp;
+    _correction = 0;
+    if (rate <= 0) {
+      if (_ticker.isActive) _ticker.stop();
+      if (!continuing || old.time != widget.time) {
+        displayTime.value = widget.time;
+      }
+      return;
+    }
+    // Absorb small frame quantization errors over the next poll. Seek
+    // discontinuities and track changes must take effect immediately.
+    _anchor = sameTrack && old?.time == widget.time
+        ? displayTime.value
+        : widget.time;
+    final error = displayTime.value - _anchor;
+    // A decoder can report the seek target before it has decoded a frame.
+    // Hold that target until playback actually advances.
+    if (continuing && (widget.time < old.time || error.abs() > .5 * rate)) {
+      if (_ticker.isActive) _ticker.stop();
+      displayTime.value = widget.time;
+      return;
+    }
+    if (continuing && _ticker.isActive && error.abs() < .1 * rate) {
+      _correction = error;
+    }
+    displayTime.value = _anchor + _correction;
+    if (!_ticker.isActive) _ticker.start();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(null);
+  }
+
   final textCache = DanmakuTextCache();
   final schedule = DanmakuSchedule();
 
   @override
   void didUpdateWidget(DanmakuLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _sync(oldWidget);
     if (!identical(oldWidget.comments, widget.comments)) textCache.clear();
   }
 
   @override
   void dispose() {
+    _ticker.dispose();
+    displayTime.dispose();
     textCache.clear();
     super.dispose();
   }
@@ -241,7 +318,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
           child: CustomPaint(
             painter: _DanmakuPainter(
               widget.comments,
-              widget.time,
+              displayTime,
               widget.duration,
               widget.fontSize,
               widget.area,
@@ -354,12 +431,13 @@ class DanmakuSchedule {
 
 class _DanmakuPainter extends CustomPainter {
   final List<DanmakuComment> comments;
-  final double time, duration, fontSize, area, opacity, pixelRatio;
+  final ValueListenable<double> displayTime;
+  final double duration, fontSize, area, opacity, pixelRatio;
   final DanmakuTextCache textCache;
   final DanmakuSchedule schedule;
   _DanmakuPainter(
     this.comments,
-    this.time,
+    this.displayTime,
     this.duration,
     this.fontSize,
     this.area,
@@ -367,10 +445,11 @@ class _DanmakuPainter extends CustomPainter {
     this.pixelRatio,
     this.textCache,
     this.schedule,
-  );
+  ) : super(repaint: displayTime);
   @override
   void paint(Canvas canvas, Size size) {
     if (duration <= 0 || size.isEmpty) return;
+    final time = displayTime.value;
     textCache.beginFrame();
     final laneHeight = fontSize * 1.5;
     final lanes = (size.height * area / laneHeight).floor().clamp(1, 40);
@@ -406,7 +485,7 @@ class _DanmakuPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DanmakuPainter old) =>
-      old.time != time ||
+      old.displayTime != displayTime ||
       old.comments != comments ||
       old.duration != duration ||
       old.fontSize != fontSize ||

@@ -362,7 +362,14 @@ class AppleTvPlayer extends PlatformPlayer {
   @override
   Future<void> pause() async {
     playbackRequested = false;
-    if (_localId != null) return _localControl('pause', 'yes');
+    final id = _localId;
+    if (id != null) {
+      await _localControl('pause', 'yes');
+      // Publish the paused position before the overlay can extrapolate
+      // another polling interval past it.
+      if (_localId == id && !playbackRequested) await _readLocalState(id);
+      return;
+    }
     await _controller?.pause();
   }
 

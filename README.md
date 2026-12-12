@@ -143,6 +143,9 @@ Apple TV 使用 AVPlayer 播放兼容的 MP4、M4V 和 MOV。遇到 MKV、不兼
 
 1.9.2 修复了 Apple TV 本地播放 MKV 时，简体中文 SubRip 字幕显示为方块的问题。tvOS 播放器现在随包附带 Noto Sans SC 字体和 SIL Open Font License 1.1，用于在设备上绘制字幕。已在第 3 代 Apple TV 4K 上用合成样片验证了内嵌字幕、切换到外挂 SRT 和关闭字幕。[字体来源](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/SubsetOTF/SC)
 
+1.12.1 修复了 Apple TV 上滚动弹幕移动不连贯的问题。弹幕按屏幕刷新节奏绘制，用播放器进度校准位置。连续 500 毫秒没有新进度时，弹幕会停止移动。在第 3 代 Apple TV 4K 上，用本地解码的 4K HEVC 合成 MKV 和 150 条弹幕测试，正常播放时弹幕层从每秒约 4 次绘制提高到 59.94 次，1.5 倍速下也达到每秒 59.94 次。这里测量的是弹幕层的绘制频率，实际 HDMI 输出帧率和长时间播放表现仍待验证。
+[Gemini polish unavailable]
+
 **如何复核 tvOS 播放**
 
 运行 `flutter test test/tvos_playback_test.dart test/tvos_playback_session_test.dart` 可以检查原画与固定码率协商、音轨选择、字幕恢复、会话清理和取消。原生测试使用 FFmpeg、ffprobe、Node.js 和专用的 tvOS 模拟器。先在一个终端里运行以下命令：

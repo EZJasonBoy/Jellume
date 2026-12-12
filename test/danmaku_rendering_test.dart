@@ -9,6 +9,70 @@ import 'package:jellume/player/danmaku.dart';
 import 'package:jellume/player/danmaku_text_cache.dart';
 
 void main() {
+  testWidgets('interpolates only while running and bounds stale samples', (
+    tester,
+  ) async {
+    const comments = [DanmakuComment(0, 1, 0xffffff, 'test')];
+    Future<void> sample(double time, double rate) => tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(),
+        child: DanmakuLayer(
+          comments: comments,
+          time: time,
+          interpolationRate: rate,
+          duration: 8,
+          fontSize: 20,
+          area: 1,
+          opacity: 1,
+        ),
+      ),
+    );
+    double displayed() {
+      final dynamic state = tester.state(find.byType(DanmakuLayer));
+      return state.displayTime.value as double;
+    }
+
+    await sample(1, 1);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(displayed(), closeTo(1.1, .001));
+    await sample(1, 2);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(displayed(), closeTo(1.3, .001));
+
+    // Pause or buffering can arrive before the next position event.
+    await sample(1, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(displayed(), closeTo(1.3, .001));
+    expect(tester.hasRunningAnimations, isFalse);
+    await sample(7, 0);
+    expect(displayed(), 7);
+    await sample(7, 1);
+    await tester.pump(const Duration(milliseconds: 250));
+    await sample(7.22, 1);
+    expect(displayed(), closeTo(7.25, .001));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(displayed(), closeTo(7.47, .001));
+
+    await sample(2, 1);
+    expect(displayed(), 2);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(displayed(), 2);
+    await sample(2.1, 1);
+    await tester.pump(const Duration(milliseconds: 300));
+    await sample(2.1, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(displayed(), 2.6);
+    expect(tester.hasRunningAnimations, isFalse);
+    await sample(12, 1);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(displayed(), 12);
+    await sample(12.1, 1);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(displayed(), closeTo(12.15, .001));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
   test('single lane keeps the third comment across 2D and backward seeks', () {
     for (final mode in [5, 4, 1, 6]) {
       final comments = [
