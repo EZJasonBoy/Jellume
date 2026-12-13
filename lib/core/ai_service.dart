@@ -24,34 +24,90 @@ const translationLanguages = [
 class AiSettings {
   final AppState app;
   AiSettings(this.app);
-  static const _key = 'subtitle.ai.services.v1';
-  String get target =>
-      app.preferences.getString('subtitle.ai.target') ??
-      translationLanguages.first;
-  Future<bool> setTarget(String value) =>
-      app.preferences.setString('subtitle.ai.target', value);
-  // The first entry is the selected service. Save the whole list in one write.
+  String get target => app.aiTarget ?? translationLanguages.first;
+  Future<bool> setTarget(String value) => app.saveAiTarget(value);
+
+  // The first entry is the selected service.
   Future<List<AiService>> load() async {
-    final data = await app.secure.read(key: _key);
-    if (data == null) return [];
-    return [
-      for (final v in jsonDecode(data) as List)
-        AiService(v['name'], v['url'], v['key'], v['model']),
-    ];
+    final data = await app.readAiServices();
+    return data == null ? [] : AiBackup.parseServices(jsonDecode(data));
   }
 
-  Future<void> save(List<AiService> services) => app.secure.write(
-    key: _key,
-    value: jsonEncode([
-      for (final s in services)
-        {'name': s.name, 'url': s.url, 'key': s.key, 'model': s.model},
-    ]),
-  );
+  Future<void> save(List<AiService> services) =>
+      app.saveAiServices(jsonEncode(services));
+
+  Future<AiBackup> snapshot() async {
+    try {
+      return AiBackup(await load(), target);
+    } catch (_) {
+      throw const FormatException('无法读取 AI 配置');
+    }
+  }
+}
+
+class AiBackup {
+  final List<AiService> services;
+  final String target;
+
+  AiBackup(List<AiService> services, this.target)
+    : services = List.unmodifiable(services) {
+    if (!translationLanguages.contains(target)) {
+      throw const FormatException('AI 配置无效');
+    }
+  }
+
+  factory AiBackup.fromJson(Object? data) {
+    if (data is! Map || data['target'] is! String) {
+      throw const FormatException('AI 配置无效');
+    }
+    return AiBackup(parseServices(data['services']), data['target']);
+  }
+
+  static List<AiService> parseServices(Object? data) {
+    if (data is! List) throw const FormatException('AI 配置无效');
+    return data.map(AiService.fromJson).toList();
+  }
+
+  Map<String, dynamic> toJson() => {'services': services, 'target': target};
 }
 
 class AiService {
   final String name, url, key, model;
   const AiService(this.name, this.url, this.key, this.model);
+
+  factory AiService.fromJson(Object? data) {
+    const invalid = FormatException('AI 配置无效');
+    if (data is! Map) throw invalid;
+    String field(String name) {
+      final value = data[name];
+      if (value is! String ||
+          (name != 'key' && value.trim().isEmpty) ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)) {
+        throw invalid;
+      }
+      return value;
+    }
+
+    final service = AiService(
+      field('name'),
+      field('url'),
+      field('key'),
+      field('model'),
+    );
+    try {
+      service.endpoint('models');
+    } catch (_) {
+      throw invalid;
+    }
+    return service;
+  }
+
+  Map<String, String> toJson() => {
+    'name': name,
+    'url': url,
+    'key': key,
+    'model': model,
+  };
 
   Uri endpoint(String path) {
     if (!url.contains('://')) throw const FormatException('请填写完整的服务地址');

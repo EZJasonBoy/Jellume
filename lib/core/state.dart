@@ -204,6 +204,49 @@ class AppState extends ChangeNotifier {
     throw PersistenceError('设置保存失败');
   }
 
+  static const _aiServicesKey = 'subtitle.ai.services.v1';
+  static const _aiTargetKey = 'subtitle.ai.target';
+  String? get aiTarget => preferences.get(_aiTargetKey) as String?;
+
+  Future<String?> readAiServices() async {
+    String? result;
+    await _enqueue(() async {
+      result = await secure.read(key: _aiServicesKey);
+    });
+    return result;
+  }
+
+  Future<void> saveAiServices(String data) => _enqueue(() async {
+    await secure.write(key: _aiServicesKey, value: data);
+    settingsRevision++;
+  });
+
+  Future<bool> saveAiTarget(String value) async {
+    try {
+      await _enqueue(() async {
+        await _writeAiTarget(value);
+        settingsRevision++;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _writeAiTarget(String? target) async {
+    if (aiTarget == target) return;
+    try {
+      final ok = target == null
+          ? await preferences.remove(_aiTargetKey)
+          : await preferences.setString(_aiTargetKey, target);
+      if (ok) return;
+    } catch (_) {
+      // Reload the preference cache on failure.
+    }
+    await preferences.reload();
+    throw PersistenceError('设置保存失败');
+  }
+
   Future<void> _recover() async {
     if (_storageUnavailable) {
       throw PersistenceError('无法读取安全存储，请解锁设备后重启应用');
@@ -213,6 +256,13 @@ class AppState extends ChangeNotifier {
     try {
       final previous = jsonDecode(pending) as Json;
       await secure.write(key: 'servers', value: previous['servers'] as String);
+      if (previous.containsKey('aiServices')) {
+        await secure.write(
+          key: _aiServicesKey,
+          value: previous['aiServices'] as String?,
+        );
+        await _writeAiTarget(previous['aiTarget'] as String?);
+      }
       await _writeSettings(previous['settings'] as Json);
       await secure.delete(key: _rollbackKey);
       _pendingRollback = null;
@@ -242,6 +292,7 @@ class AppState extends ChangeNotifier {
   Future<void> restoreBackup(
     List<Server> nextServers, {
     Json? nextSettings,
+    ({String services, String target})? nextAi,
     int? expectedRevision,
     int? expectedSettingsRevision,
   }) {
@@ -255,35 +306,45 @@ class AppState extends ChangeNotifier {
       if (revision != baseRevision) {
         throw const FormatException('本机服务器列表已改变，请重新预览');
       }
-      if (settingsSnapshot != null &&
+      if ((settingsSnapshot != null || nextAi != null) &&
           settingsRevision != baseSettingsRevision) {
         throw const FormatException('本机设置已改变，请重新预览');
       }
-      if (settingsSnapshot == null) {
+      if (settingsSnapshot == null && nextAi == null) {
         await _persistServers(serverSnapshot);
         return;
       }
       // Only secure storage may hold the previous account credentials.
-      // Removing the undo record commits both writes.
-      final undo = jsonEncode({
-        'servers': _encodeServers(servers),
-        'settings': settings,
-      });
+      // Removing the undo record commits all writes.
       try {
+        final undo = jsonEncode({
+          'servers': _encodeServers(servers),
+          'settings': settings,
+          if (nextAi != null) ...{
+            'aiServices': await secure.read(key: _aiServicesKey),
+            'aiTarget': aiTarget,
+          },
+        });
         await secure.write(key: _rollbackKey, value: undo);
         _pendingRollback = undo;
         await secure.write(
           key: 'servers',
           value: _encodeServers(serverSnapshot),
         );
-        await _writeSettings(settingsSnapshot);
+        if (nextAi != null) {
+          await secure.write(key: _aiServicesKey, value: nextAi.services);
+          await _writeAiTarget(nextAi.target);
+        }
+        if (settingsSnapshot != null) await _writeSettings(settingsSnapshot);
         await secure.delete(key: _rollbackKey);
         _pendingRollback = null;
       } catch (_) {
         await _recover();
         throw PersistenceError('备份保存失败');
       }
-      _applySettings({...settingsSnapshot});
+      _applySettings(
+        settingsSnapshot == null ? settings : {...settingsSnapshot},
+      );
       _applyServers(serverSnapshot);
     });
   }

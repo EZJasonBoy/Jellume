@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
+import '../core/ai_service.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
@@ -48,7 +49,8 @@ const _settingRanges = <String, (num, num)>{
 class SyncSnapshot {
   final List<Server> servers;
   final Json? settings;
-  const SyncSnapshot({required this.servers, this.settings});
+  final AiBackup? ai;
+  const SyncSnapshot({required this.servers, this.settings, this.ai});
 }
 
 Json validateSettings(Object? value) {
@@ -216,14 +218,16 @@ Future<String> encryptSnapshot(
   List<Server> servers,
   String passphrase, {
   Json? settings,
+  AiBackup? ai,
 }) => Isolate.run(
-  () => _encryptSnapshot(servers, passphrase, settings: settings),
+  () => _encryptSnapshot(servers, passphrase, settings: settings, ai: ai),
 );
 
 Future<String> _encryptSnapshot(
   List<Server> servers,
   String passphrase, {
   Json? settings,
+  AiBackup? ai,
 }) async {
   validateServers(servers.map((s) => s.toJson()).toList());
   final validatedSettings = settings == null
@@ -235,6 +239,7 @@ Future<String> _encryptSnapshot(
       'version': 1,
       'servers': servers.map((s) => s.toJson()).toList(),
       'settings': ?validatedSettings,
+      'ai': ?ai,
     }),
   );
   if (payload.length > syncLimit ~/ 2) throw const FormatException('同步配置过大');
@@ -302,7 +307,11 @@ Future<SyncSnapshot> _decryptSnapshot(String input, String passphrase) async {
   final servers = validateServers(payload['servers']);
   final rawSettings = payload['settings'];
   final settings = rawSettings == null ? null : validateSettings(rawSettings);
-  return SyncSnapshot(servers: servers, settings: settings);
+  return SyncSnapshot(
+    servers: servers,
+    settings: settings,
+    ai: payload.containsKey('ai') ? AiBackup.fromJson(payload['ai']) : null,
+  );
 }
 
 typedef ImportPlan = ({

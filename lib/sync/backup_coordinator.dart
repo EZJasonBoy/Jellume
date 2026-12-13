@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../core/ai_service.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/state.dart';
@@ -31,15 +34,19 @@ class BackupCoordinator {
         : await decryptSnapshot(remote, passphrase);
     _store.check();
     if (upload) {
+      final ai = await AiSettings(_app).snapshot();
+      _checkRevision(true);
       return UploadPreview(
         _local,
         exportSettings(_settings),
         incoming.servers.length,
+        ai,
       );
     }
     return RestorePreview(
       planImport(_local, incoming.servers),
       planSettingsImport(_settings, incoming.settings),
+      incoming.ai,
     );
   }
 
@@ -63,6 +70,7 @@ class BackupCoordinator {
       preview.servers,
       passphrase,
       settings: preview.settings,
+      ai: preview.ai,
     );
     _checkRevision(true);
     saving();
@@ -76,16 +84,20 @@ class BackupCoordinator {
   ) async {
     final plan = preview.plan;
     final settings = preview.settings;
-    _checkRevision(settings.included);
+    final ai = preview.ai;
+    _checkRevision(settings.included || ai != null);
     final failures = await checkRestoredSessions(
       plan.servers.take(plan.added + plan.updated),
       scope,
     );
-    _checkRevision(settings.included);
+    _checkRevision(settings.included || ai != null);
     scope.check();
     saving();
     await _app.restoreBackup(
       plan.servers,
+      nextAi: ai == null
+          ? null
+          : (services: jsonEncode(ai.services), target: ai.target),
       nextSettings: settings.included ? settings.settings : null,
       expectedRevision: _revision,
       expectedSettingsRevision: _settingsRevision,
@@ -96,10 +108,13 @@ class BackupCoordinator {
 
 sealed class BackupPreview {
   List<Server> get servers;
+  AiBackup? get ai;
 }
 
 final class UploadPreview extends BackupPreview {
-  UploadPreview(this.servers, this.settings, this.remoteCount);
+  UploadPreview(this.servers, this.settings, this.remoteCount, this.ai);
+  @override
+  final AiBackup ai;
   @override
   final List<Server> servers;
   final Json settings;
@@ -107,7 +122,9 @@ final class UploadPreview extends BackupPreview {
 }
 
 final class RestorePreview extends BackupPreview {
-  RestorePreview(this.plan, this.settings);
+  RestorePreview(this.plan, this.settings, this.ai);
+  @override
+  final AiBackup? ai;
   final ImportPlan plan;
   final SettingsImportPlan settings;
   @override

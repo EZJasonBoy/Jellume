@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
@@ -21,7 +22,12 @@ class _Preferences implements SharedPreferences {
 
   @override
   Future<bool> setString(String key, String value) =>
-      write?.call(value) ?? base.setString(key, value);
+      key == 'settings' && write != null
+      ? write!(value)
+      : base.setString(key, value);
+
+  @override
+  Future<bool> remove(String key) => base.remove(key);
 
   @override
   Object? get(String key) => base.get(key);
@@ -41,11 +47,13 @@ class _UnavailableStorage implements FlutterSecureStorage {
 
 class _Store extends BackupStore {
   _Store(this.body);
-  final String body;
+  String? body;
   @override
   Future<String?> read() async => body;
   @override
-  Future<void> write(String encrypted) async => fail('Unexpected upload');
+  Future<void> write(String encrypted) async {
+    body = encrypted;
+  }
 }
 
 void main() {
@@ -226,4 +234,95 @@ void main() {
       );
     },
   );
+
+  const key = 'synthetic-ai-secret';
+  const service = AiService('Example', 'https://example.test/v1', key, 'model');
+  const secret = 'synthetic-passphrase';
+
+  test('AI backup preserves order, credentials and target, rejecting stale restores', () async {
+    final app = create();
+    final ai = AiSettings(app);
+    await ai.save([
+      service,
+      const AiService('Local', 'http://localhost/v1', '', 'local'),
+    ]);
+    await ai.setTarget('English');
+    final store = _Store(null);
+    final upload = BackupCoordinator(app, store);
+    final outgoing = await upload.preview(true, secret) as UploadPreview;
+    await upload.upload(outgoing, secret, () {});
+    expect(store.body, isNot(contains(key)));
+    await ai.save([]);
+    await ai.setTarget('日本語');
+    final stale = BackupCoordinator(app, store);
+    final old = await stale.preview(false, secret) as RestorePreview;
+    await ai.setTarget('Deutsch');
+    await expectLater(
+      stale.restore(old, RequestScope(), () => fail('stale')),
+      throwsFormatException,
+    );
+    final restore = BackupCoordinator(app, store);
+    final incoming = await restore.preview(false, secret) as RestorePreview;
+    await restore.restore(incoming, RequestScope(), () {});
+    final result = await ai.load();
+    expect(result.map((v) => v.name), ['Example', 'Local']);
+    expect(result.first.key, key);
+    expect(result.first.url, service.url);
+    expect(result.first.model, service.model);
+    expect(ai.target, 'English');
+    expect(prefs.get('settings'), isNot(contains(key)));
+  });
+
+  test('old backups retain AI settings', () async {
+    final app = create();
+    final ai = AiSettings(app);
+    await ai.save([service]);
+    await ai.setTarget('English');
+    final restore = BackupCoordinator(
+      app,
+      _Store(await encryptSnapshot([], secret, settings: {})),
+    );
+    final preview = await restore.preview(false, secret) as RestorePreview;
+    expect(preview.ai, isNull);
+    await restore.restore(preview, RequestScope(), () {});
+    expect((await ai.load()).single.key, key);
+    expect(ai.target, 'English');
+  });
+
+  test('failed restore rolls AI settings back with the other writes', () async {
+    final app = create();
+    final ai = AiSettings(app);
+    await ai.save([service]);
+    prefs.write = (_) async {
+      prefs.write = null;
+      return false;
+    };
+    await expectLater(
+      app.restoreBackup(
+        [fixtureServer],
+        nextSettings: {},
+        nextAi: (services: '[]', target: 'English'),
+      ),
+      throwsStateError,
+    );
+    expect((await ai.load()).single.key, key);
+    expect(app.aiTarget, isNull);
+    expect(app.servers, isEmpty);
+  });
+
+  test('invalid AI backups reject unsafe endpoints and unknown languages', () {
+    expect(
+      () => AiBackup.fromJson({
+        'services': [
+          {...service.toJson(), 'url': 'http://example.test'},
+        ],
+        'target': 'English',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => AiBackup.fromJson({'services': [], 'target': 'unknown'}),
+      throwsFormatException,
+    );
+  });
 }

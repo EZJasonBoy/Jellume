@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/sync/cloud_backup.dart';
 import 'package:jellume/sync/server_sync.dart';
@@ -131,6 +132,9 @@ void main() {
         () => encryptSnapshot(
           [],
           secret,
+          ai: AiBackup(const [
+            AiService('Test', 'https://example.test/v1', 'test-key', 'model'),
+          ], 'English'),
           settings: {...exportSettings(app.settings), 'playerCacheSizeMB': 512},
         ),
       );
@@ -185,6 +189,9 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(find.text('确认恢复？'), findsOneWidget);
+      expect(find.textContaining('1 个 AI 服务'), findsOneWidget);
+      expect(find.textContaining('test-key'), findsNothing);
+      expect(AiSettings(app).target, isNot('English'));
       expect(app.value('playerCacheSizeMB'), isNot(512));
       expect(
         hasFocus(
@@ -200,6 +207,8 @@ void main() {
       await press(tester, LogicalKeyboardKey.enter);
       expect(preview, findsNothing);
       expect(find.text('服务器连接和设置已恢复'), findsOneWidget);
+      expect(AiSettings(app).target, 'English');
+      expect((await AiSettings(app).load()).single.key, 'test-key');
       expect(app.value('playerCacheSizeMB'), 512);
       expect(hasFocus(restore), isTrue);
       await tester.binding.handlePopRoute();

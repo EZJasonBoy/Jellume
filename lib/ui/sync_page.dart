@@ -201,6 +201,18 @@ class _SyncPageState extends State<SyncPage> {
                         preview.settings.changed,
                       ]),
               ),
+              const SizedBox(height: 6),
+              Text(
+                preview is UploadPreview
+                    ? context.tr('将加密备份 {0} 个 AI 服务、密钥和目标语言。', [
+                        preview.ai.services.length,
+                      ])
+                    : preview.ai == null
+                    ? context.tr('此备份不含 AI 配置，将保留本机 AI 配置。')
+                    : context.tr('将用备份中的 {0} 个 AI 服务及其密钥替换本机列表，并恢复目标语言。', [
+                        preview.ai!.services.length,
+                      ]),
+              ),
               const SizedBox(height: 14),
               ...(preview.servers.map(
                 (s) => Padding(
@@ -258,7 +270,8 @@ class _SyncPageState extends State<SyncPage> {
             failures.isEmpty ? StatusKind.success : StatusKind.info,
             upload
                 ? '加密配置已上传'
-                : preview is RestorePreview && preview.settings.included
+                : preview is RestorePreview &&
+                      (preview.settings.included || preview.ai != null)
                 ? '服务器连接和设置已恢复'
                 : '服务器连接已恢复',
           ),
