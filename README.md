@@ -10,8 +10,11 @@
 
 <p align="center">
   <a href="https://github.com/eater-altria/Jellume/releases/latest"><strong>下载 Android APK</strong></a> ·
-  <a href="https://play.google.com/apps/internaltest/4701543897320422666">Google Play 内部测试</a> ·
   <a href="https://testflight.apple.com/join/mhN9Z3Xh">加入 TestFlight 测试</a>
+</p>
+
+<p align="center">
+  先<a href="https://groups.google.com/g/jellume-test">加入 Jellume 测试群组</a>，再<a href="https://play.google.com/apps/testing/app.altriayu.jellume.play">前往 Google Play 下载测试版</a>。
 </p>
 
 <p align="center">
