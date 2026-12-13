@@ -50,6 +50,7 @@ const defaultAppSettings = <String, dynamic>{
   'showResolution': false,
   'simplifyResolution': true,
   'resumeFromLastPosition': true,
+  'smartContinuation': true,
   'rewindSeconds': 15,
   'forwardSeconds': 15,
   'playerCacheSizeMB': 150,
@@ -62,6 +63,7 @@ const defaultAppSettings = <String, dynamic>{
   'autoHideControlsSeconds': 3,
   'autoFullscreenOnPlay': false,
   'showSkipButtons': false,
+  'skipSegmentButton': false,
   'showSwitchMediaButton': true,
   'showScreenshotButton': true,
   'swipeSeekSecondsPerScreen': 120,
@@ -269,15 +271,19 @@ class MediaItem {
   String get displayTitle => localizedDisplayTitle(AppStrings.source);
   String localizedDisplayTitle(AppStrings strings) {
     if (!isEpisode) return localizedName(strings);
-    final code = [
-      if (seasonNumber != null) 'S${seasonNumber.toString().padLeft(2, '0')}',
-      if (episodeNumber != null) 'E${episodeNumber.toString().padLeft(2, '0')}',
-    ].join();
     return [
       if (seriesName.isNotEmpty) seriesName,
-      [if (code.isNotEmpty) code, localizedName(strings)].join(' '),
+      [
+        if (episodeCode.isNotEmpty) episodeCode,
+        localizedName(strings),
+      ].join(' '),
     ].join(' · ');
   }
+
+  String get episodeCode => [
+    if (seasonNumber != null) 'S${seasonNumber.toString().padLeft(2, '0')}',
+    if (episodeNumber != null) 'E${episodeNumber.toString().padLeft(2, '0')}',
+  ].join();
 
   String get subtitle => localizedSubtitle(AppStrings.source);
   String localizedSubtitle(AppStrings strings) => [

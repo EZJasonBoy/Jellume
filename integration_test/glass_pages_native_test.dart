@@ -67,6 +67,10 @@ class _GlassFixtureApi extends FixtureApi {
   ], 2);
 
   @override
+  Future<MediaPage> queueEpisodes(String id, int offset, RequestScope scope) async =>
+      MediaPage([], 0);
+
+  @override
   Future<MediaPage> episodes(
     String id,
     String? season,
@@ -155,11 +159,23 @@ void main() {
     await tester.tap(find.widgetWithText(MediaCard, 'Alpha'));
     await capture('detail-back');
     expect(find.byType(DetailPage), findsOneWidget);
-    await tester.tap(find.byTooltip('收藏'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('取消收藏'), findsOneWidget);
-    expect(find.byType(BottomSheet), findsNothing);
-    expect(app.fixture.calls.where((c) => c.kind == 'favorite').single.params['value'], isTrue);
+    final more = find.byTooltip('更多操作');
+    final backRect = tester.getRect(find.byType(GlassBackButton));
+    expect(tester.getRect(more).center.dy, closeTo(backRect.center.dy, .5));
+    expect(find.byTooltip('收藏'), findsNothing);
+    for (final label in ['收藏', '取消收藏']) {
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final action = find.widgetWithText(ListTile, label);
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+    }
+    expect(
+      app.fixture.calls.where((c) => c.kind == 'favorite').map((c) => c.params['value']),
+      [true, false],
+    );
     await tester.tap(find.byType(GlassBackButton));
     await tester.pumpAndSettle();
     expect(find.byType(DetailPage), findsNothing);

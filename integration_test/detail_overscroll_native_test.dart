@@ -19,6 +19,7 @@ final _movie = MediaItem({
   'Id': 'glass-example',
   'Name': '合成影片',
   'Type': 'Movie',
+  'UserData': {'PlaybackPositionTicks': 200000000},
   'Overview': '这一段合成简介用于检查滚动时的页面背景。' * 60,
 });
 
@@ -45,6 +46,7 @@ void main() {
         _MovieApi(),
       );
       app.settings['themeMode'] = 'light';
+      app.settings['resumeFromLastPosition'] = true;
       addTearDown(app.dispose);
       await tester.pumpWidget(JellumeApp(app: app));
       await tester.pumpAndSettle();
@@ -82,8 +84,8 @@ void main() {
       sample(String name) async {
         final title = tester.getRect(find.byType(SelectableText).first);
         final actionRects = [
-          tester.getRect(find.widgetWithText(FilledButton, '播放')),
-          tester.getRect(find.byTooltip('收藏')),
+          tester.getRect(find.widgetWithText(FilledButton, '继续 00:20')),
+          tester.getRect(find.widgetWithText(FilledButton, '从头观看')),
           tester.getRect(find.byTooltip('更多操作')),
         ];
         final size = tester.view.physicalSize / tester.view.devicePixelRatio;
@@ -147,6 +149,12 @@ void main() {
         }
       }
 
+      final more = find.byTooltip('更多操作');
+      final toolbarRect = tester.getRect(more);
+      expect(
+        toolbarRect.center.dy,
+        closeTo(tester.getCenter(find.byType(GlassBackButton)).dy, .5),
+      );
       final actions = find.byType(GlassNavigationGroup);
       final viewWidth =
           tester.view.physicalSize.width / tester.view.devicePixelRatio;
@@ -220,7 +228,15 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.pumpAndSettle();
       expect(actions, findsNothing);
-      expect(find.byTooltip('收藏'), findsOneWidget);
+      expect(tester.getRect(more), toolbarRect);
+      expect(find.byTooltip('收藏'), findsNothing);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final favorite = find.widgetWithText(ListTile, '收藏');
+      await tester.ensureVisible(favorite);
+      await tester.tap(favorite);
+      await tester.pumpAndSettle();
+      expect(app.current(fixtureServer, _movie).favorite, isTrue);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

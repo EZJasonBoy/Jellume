@@ -1,7 +1,5 @@
 part of 'session.dart';
 
-typedef CaptionChoice = ({int source, String? target});
-
 extension SessionCaptions on PlaybackSession {
   List<ServerSubtitle> get textSources => app
       .api(server)
@@ -38,9 +36,11 @@ extension SessionCaptions on PlaybackSession {
   Future<void> applyCaptions(
     List<CaptionChoice> choices,
     AiService? service,
-    RequestScope work,
-  ) async {
-    if (!ready || closed) throw const Cancelled();
+    RequestScope work, {
+    bool restoring = false,
+    bool authorizeSeason = false,
+  }) async {
+    if (!ready || !_sameAccount) throw const Cancelled();
     if (choices.length != 2 ||
         service == null && choices.any((choice) => choice.target != null)) {
       throw const FormatException();
@@ -57,6 +57,7 @@ extension SessionCaptions on PlaybackSession {
       if (closed ||
           !ready ||
           generation != _generation ||
+          !_sameAccount ||
           app.active != account) {
         throw const Cancelled();
       }
@@ -91,6 +92,7 @@ extension SessionCaptions on PlaybackSession {
     check();
     _captionLoad = null;
     resetCaptions();
+    _tvSubtitle = null;
     captionChoices = choices;
     _captionService = service;
     _captionCache = cache;
@@ -107,6 +109,19 @@ extension SessionCaptions on PlaybackSession {
     app.addListener(_checkCaptionAccount);
     captions!.addListener(_captionChanged);
     _notifyPlaybackChanged();
+    if (!restoring && remembersSeasonSubtitles) {
+      await _series!.saveCaptions(
+        choices,
+        sources.map(_serverFeatures).toList(),
+        service,
+        authorize: authorizeSeason,
+      );
+      if (!_sameAccount ||
+          generation != _generation ||
+          captionChoices != choices) {
+        return;
+      }
+    }
     retryCaptions();
   }
 }

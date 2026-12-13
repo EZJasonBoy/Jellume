@@ -21,6 +21,7 @@ import 'core/top_shelf.dart';
 import 'l10n/strings.dart';
 import 'player/hardware_decoding.dart';
 import 'player/player_cache.dart';
+import 'player/progress_recovery.dart';
 import 'player/tv_disk_cache.dart';
 import 'ui/components.dart';
 import 'ui/distribution_gate.dart';
@@ -111,6 +112,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
     _darkTheme = createAppTheme(Color(_accentColor), Brightness.dark);
     _themeMode = appThemeMode(app.text('themeMode'));
     _language = app.text('language');
+    ProgressRecovery(app).attach();
     app.addListener(_updateTheme);
     _reportWriteFailure();
   }
@@ -119,7 +121,9 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
   void didUpdateWidget(JellumeApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.app, app)) return;
+    ProgressRecovery(oldWidget.app).detach();
     oldWidget.app.removeListener(_updateTheme);
+    ProgressRecovery(app).attach();
     app.addListener(_updateTheme);
     _reportWriteFailure();
     _refreshTheme();
@@ -151,6 +155,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    ProgressRecovery(app).setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(ArtworkCache.instance.flush().catchError((Object _) {}));
@@ -159,6 +164,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    ProgressRecovery(app).detach();
     observer.dispose();
     app.removeListener(_updateTheme);
     WidgetsBinding.instance.removeObserver(this);

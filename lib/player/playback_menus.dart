@@ -38,7 +38,11 @@ class PlaybackMenus {
             ? const Icon(CupertinoIcons.checkmark)
             : null,
         onTap: () {
-          session.player.setRate(rate);
+          session.selectRate(rate).catchError((Object error) {
+            if (context.mounted && isCurrent()) {
+              toast(context, readableError(error, context.strings));
+            }
+          });
           Navigator.pop(context);
         },
       ),

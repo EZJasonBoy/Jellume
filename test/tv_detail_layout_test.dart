@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+import 'support/player_route.dart';
 
 class _DetailApi extends FixtureApi {
   _DetailApi(this.detail);
@@ -22,6 +23,13 @@ class _DetailApi extends FixtureApi {
     for (final season in ['Autumn', 'Winter'])
       MediaItem({'Id': season, 'Name': season, 'Type': 'Season'}),
   ], 2);
+
+  @override
+  Future<MediaPage> queueEpisodes(
+    String id,
+    int offset,
+    RequestScope scope,
+  ) async => MediaPage([], 0);
 
   @override
   Future<MediaPage> episodes(
@@ -102,6 +110,70 @@ Future<void> _press(WidgetTester tester, LogicalKeyboardKey key) async {
 
 void main() {
   for (final appleTv in [false, true]) {
+    testWidgets('TV restart returns focus to its trigger (appleTv=$appleTv)', (
+      tester,
+    ) async {
+      final api = _DetailApi(
+        MediaItem({
+          ...media('Film').data,
+          'UserData': {'PlaybackPositionTicks': 200000000},
+        }),
+      );
+      await _open(tester, api, appleTv: appleTv);
+      final restart = find.widgetWithText(FilledButton, '从头观看');
+      expect(_focused(find.widgetWithText(FilledButton, '继续 00:20')), isTrue);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expect(_focused(restart), isTrue);
+      final context = tester.element(restart);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      final page = popPlayerRoute(context);
+      expect(page.restart, isTrue);
+      expect(page.item.positionTicks, 200000000);
+      await tester.pumpAndSettle();
+      expect(_focused(restart), isTrue);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      void checkActions(String favorite) {
+        final height = tester.getSize(restart).height;
+        for (final label in ['继续 00:20', '从头观看', favorite]) {
+          final action = find.widgetWithText(GlassActionButton, label);
+          expect(tester.getSize(action).height, height);
+          expect(
+            (tester.widget<GlassActionButton>(action).icon as Icon).size,
+            17,
+          );
+        }
+        expect(
+          _focused(find.widgetWithText(GlassActionButton, favorite)),
+          isTrue,
+        );
+      }
+
+      checkActions('收藏');
+      await _press(tester, LogicalKeyboardKey.select);
+      checkActions('取消收藏');
+      await _press(tester, LogicalKeyboardKey.select);
+      checkActions('收藏');
+      expect(
+        api.calls
+            .where((c) => c.kind == 'favorite')
+            .map((c) => c.params['value']),
+        [true, false],
+      );
+      await _press(tester, LogicalKeyboardKey.arrowLeft);
+      expect(_focused(restart), isTrue);
+      final trigger = tester.element(restart);
+      final app = AppScope.read(trigger);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      app.updateUserData(fixtureServer, api.detail, {
+        'Played': true,
+        'PlaybackPositionTicks': 0,
+      });
+      popPlayerRoute(trigger);
+      await tester.pumpAndSettle();
+      expect(restart, findsNothing);
+      expect(_focused(find.widgetWithText(FilledButton, '播放')), isTrue);
+    });
+
     testWidgets('TV film layout and remote actions (appleTv=$appleTv)', (
       tester,
     ) async {
@@ -147,9 +219,9 @@ void main() {
       expect(_focused(play), isTrue);
 
       await _press(tester, LogicalKeyboardKey.arrowRight);
-      expect(_focused(find.widgetWithText(OutlinedButton, '收藏')), isTrue);
+      expect(_focused(find.widgetWithText(GlassActionButton, '收藏')), isTrue);
       await _press(tester, LogicalKeyboardKey.select);
-      expect(_focused(find.widgetWithText(OutlinedButton, '取消收藏')), isTrue);
+      expect(_focused(find.widgetWithText(GlassActionButton, '取消收藏')), isTrue);
       expect(api.calls.where((call) => call.kind == 'favorite'), hasLength(1));
       final more = find.byWidgetPredicate(
         (w) => w is IconButton && w.tooltip == '更多操作',
@@ -162,7 +234,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(_focused(more), isTrue);
       await _press(tester, LogicalKeyboardKey.arrowLeft);
-      expect(_focused(find.widgetWithText(OutlinedButton, '取消收藏')), isTrue);
+      expect(_focused(find.widgetWithText(GlassActionButton, '取消收藏')), isTrue);
       expect(tester.takeException(), isNull);
     });
   }

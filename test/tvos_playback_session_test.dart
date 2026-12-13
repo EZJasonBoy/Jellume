@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/ai_service.dart';
+import 'package:jellume/core/series_preferences.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/apple_tv_player.dart';
 import 'package:jellume/player/session.dart';
@@ -11,6 +14,18 @@ import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+
+class _App extends FixtureApp {
+  _App(super.preferences, super.fixture);
+
+  final credentials = Completer<String?>();
+  int serviceReads = 0;
+  @override
+  Future<String?> readAiServices() {
+    serviceReads++;
+    return credentials.future;
+  }
+}
 
 class _Api extends FixtureApi {
   final events = <({String path, Json values})>[];
@@ -84,9 +99,14 @@ class _Api extends FixtureApi {
     return '';
   }
 
+  int subtitleRequests = 0;
   @override
-  Future<Uint8List> subtitleBytes(Uri address, RequestScope scope) async =>
-      Uint8List.fromList([1]);
+  Future<Uint8List> subtitleBytes(Uri address, RequestScope scope) async {
+    subtitleRequests++;
+    return Uint8List.fromList(
+      '1\n00:00:00,000 --> 00:00:02,000\nTest\n'.codeUnits,
+    );
+  }
 }
 
 class _Player extends AppleTvPlayer {
@@ -120,6 +140,7 @@ class _Player extends AppleTvPlayer {
     localAudioTracks.addAll({
       2: AudioTrack('1', 'English', 'eng'),
       7: AudioTrack('2', 'Japanese', 'jpn'),
+      19: AudioTrack('2', 'Japanese', 'jpn'),
     });
     playbackRequested = play;
     state = PlayerState(
@@ -163,11 +184,11 @@ void main() {
   late _Api api;
   late _Player player;
   late PlaybackSession session;
-  late FixtureApp app;
+  late _App app;
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     api = _Api();
-    app = FixtureApp(await SharedPreferences.getInstance(), api);
+    app = _App(await SharedPreferences.getInstance(), api);
     app.settings['rememberSubtitle'] = false;
     session = PlaybackSession(
       app: app,
@@ -185,6 +206,131 @@ void main() {
     session.dispose();
     app.dispose();
   });
+
+  Future<void> episode(String id) async {
+    await session.stop();
+    session.dispose();
+    api.source['Id'] = id;
+    app.settings['rememberSubtitle'] = true;
+    session = PlaybackSession(
+      app: app,
+      server: fixtureServer,
+      item: MediaItem({
+        'Type': 'Episode',
+        'Id': id,
+        'SeriesId': 'series',
+        'ParentIndexNumber': 1,
+        'MediaSources': [api.source],
+      }),
+      appleTv: true,
+      appleTvPlayerFactory: (config) => player = _Player(config),
+    );
+    player.nativeTracks = [
+      AudioTrack('av:0', 'English', 'en'),
+      AudioTrack('av:1', 'Japanese', 'ja'),
+    ];
+    await session.open();
+    expect(session.error, isNull);
+  }
+
+  test('episode playback remaps server indexes and applies only explicitly saved delay', () async {
+    final streams = api.source['MediaStreams'] as List;
+    streams.add({
+      'Type': 'Audio',
+      'Index': 7,
+      'Language': 'jpn',
+      'Codec': 'aac',
+    });
+    await episode('one');
+    await session.selectAudio(session.audioTracks.last);
+    await session.selectRate(1.25);
+    await session.selectServerSubtitle(session.serverSubtitles.single);
+    await session.adjustSubtitleDelay(500);
+    streams.last['Index'] = 19;
+    streams[2]['Index'] = 20;
+    await episode('two');
+    expect(session.audioTrackId, 'server:19');
+    expect(player.state.rate, 1.25);
+    expect(session.selectedServerSubtitle, 20);
+    expect(session.subtitleDelayMs, 0);
+    await session.adjustSubtitleDelay(-100);
+    await session.saveSeasonDelay();
+    await episode('three');
+    expect(player.delays.single.inMilliseconds, -100);
+    app.servers = [];
+    await session.selectRate(2);
+    await expectLater(session.saveSeasonDelay(), throwsA(isA<Cancelled>()));
+    expect(
+      SeriesPreferences.forItem(
+        app.preferences,
+        fixtureServer,
+        session.item,
+      )!.rate,
+      1.25,
+    );
+  });
+
+  test('restores text overlays and does not automatically fetch an unauthorized translation', () async {
+    await episode('one');
+    await session.applyCaptions(
+      const [(source: 0, target: null), (source: -1, target: null)],
+      null,
+      RequestScope(),
+    );
+    await episode('two');
+    for (var i = 0; i < 100 && session.captions == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(session.captionChoices.first.source, 0);
+    expect(api.subtitleRequests, 2);
+    final prefs = SeriesPreferences.forItem(
+      app.preferences,
+      fixtureServer,
+      session.item,
+    )!;
+    await prefs.saveCaptions(
+      const [(source: 0, target: 'English'), (source: -1, target: null)],
+      [TrackFeatures('eng', 'English')],
+      const AiService('AI', 'https://ai.invalid', 'test', 'test'),
+      authorize: false,
+    );
+    await episode('three');
+    expect(session.savedCaptions!.choices.first.target, 'English');
+    expect(app.serviceReads, 0);
+    expect(session.captions, isNull);
+    expect(api.subtitleRequests, 2);
+  });
+
+  test(
+    'late service lookup cannot start translation after an account switch',
+    () async {
+      await episode('one');
+      const service = AiService(
+        'AI',
+        'https://ai.invalid',
+        'synthetic',
+        'model',
+      );
+      final prefs = SeriesPreferences.forItem(
+        app.preferences,
+        fixtureServer,
+        session.item,
+      )!;
+      await prefs.saveCaptions(
+        const [(source: 0, target: 'English'), (source: -1, target: null)],
+        [TrackFeatures('eng', 'English')],
+        service,
+        authorize: true,
+      );
+      await episode('two');
+      expect(app.serviceReads, 1);
+      app.servers = [];
+      app.credentials.complete(jsonEncode([service]));
+      await drain();
+      expect(api.subtitleRequests, 0);
+      expect(session.captions, isNull);
+    },
+  );
 
   test('downloaded subtitles join local caption sources until stop', () async {
     await session.open();

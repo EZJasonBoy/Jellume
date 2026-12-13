@@ -43,6 +43,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
   HomeController? controller;
+  int? _historyRevision;
   @override
   bool get pageEnabled => widget.active;
   List<MediaItem> get libraries => controller?.libraries ?? [];
@@ -52,10 +53,29 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (controller != null || widget.server == null) return;
+    final server = widget.server;
+    if (server == null) return;
+    final app = AppScope.select(
+      context,
+      (s) => (s.active, s.historyRevision(server)),
+    )!;
+    final revision = app.historyRevision(server);
+    final changed = _historyRevision != revision;
+    _historyRevision = revision;
+    if (controller != null) {
+      if (changed && app.active == server) {
+        for (final key in ['resume', 'next']) {
+          final pager = rows[key];
+          if (pager == null) continue;
+          if (pager.refreshing) pager.cancel();
+          unawaited(pager.load(refresh: true));
+        }
+      }
+      return;
+    }
     final preload = widget.topShelf != null && !isPageActive;
     final home = controller = HomeController(
-      AppScope.select(context, (s) => s.active)!.api(widget.server!),
+      app.api(server),
       active: isPageActive || preload,
     )..addListener(update);
     unawaited(
@@ -90,7 +110,12 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
     }
     final app = AppScope.select(
       context,
-      (s) => (s.active, s.revision, s.flag('showPreviewImage')),
+      (s) => (
+        s.active,
+        s.revision,
+        s.historyRevision(server),
+        s.flag('showPreviewImage'),
+      ),
     )!;
     final api = app.api(server);
     final heroes = controller?.heroes ?? <MediaItem>[];

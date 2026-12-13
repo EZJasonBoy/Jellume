@@ -12,10 +12,12 @@ class PlaybackControlsArea extends StatelessWidget {
     super.key,
     required this.child,
     this.hidden = false,
+    this.avoidAndroidFold = false,
   });
 
   final Widget child;
   final bool hidden;
+  final bool avoidAndroidFold;
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +41,9 @@ class PlaybackControlsArea extends StatelessWidget {
 
   EdgeInsets _foldInsets(BuildContext context) {
     if (kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.iOS ||
+        (defaultTargetPlatform != TargetPlatform.iOS &&
+            !(avoidAndroidFold &&
+                defaultTargetPlatform == TargetPlatform.android)) ||
         TvMode.isTelevision(context)) {
       return EdgeInsets.zero;
     }
@@ -81,4 +85,34 @@ class PlaybackControlsArea extends StatelessWidget {
       window.bottom - pane.bottom,
     );
   }
+}
+
+class PlaybackBottomControls extends StatelessWidget {
+  const PlaybackBottomControls({
+    super.key,
+    required this.padding,
+    required this.skip,
+    required this.visible,
+    required this.child,
+  });
+  final EdgeInsets padding;
+  final Widget? skip;
+  final bool visible;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: padding,
+    child: SizedBox(
+      width: double.infinity,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (skip != null) Flexible(child: skip!),
+          if (visible) child,
+        ],
+      ),
+    ),
+  );
 }

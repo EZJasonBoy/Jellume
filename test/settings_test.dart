@@ -182,7 +182,7 @@ void main() {
       );
       final field = find.byType(TextFormField).first;
       await tester.scrollUntilVisible(
-        field,
+        find.text('缓存'),
         250,
         scrollable: find
             .descendant(
@@ -191,6 +191,7 @@ void main() {
             )
             .first,
       );
+      await tester.ensureVisible(field);
       await tester.enterText(field, '9000');
       FocusManager.instance.primaryFocus!.unfocus();
       await tester.pumpAndSettle();

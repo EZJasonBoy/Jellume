@@ -93,6 +93,12 @@ extension _MobilePlayback on PlaybackSession {
         ...playbackQualityOptions(maxBitrate),
         'UserId': server.userId,
         'MediaSourceId': ?selectedId,
+        if (maxBitrate != null)
+          'AudioStreamIndex': ?_preferredAudioIndex(
+            item.sources
+                .where((s) => selectedId == null || s['Id'] == selectedId)
+                .firstOrNull,
+          ),
         'SubtitleStreamIndex': -1,
       };
       final result = object(
@@ -177,6 +183,8 @@ extension _MobilePlayback on PlaybackSession {
       if (closed || generation != _generation) {
         return;
       }
+      await _restoreRate();
+      if (closed || generation != _generation) return;
       await _restoreSubtitleDelay();
       if (closed || generation != _generation) return;
       ready = true;

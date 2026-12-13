@@ -95,6 +95,7 @@ class GlassNavigationButton extends StatelessWidget {
 class GlassActionButton extends StatelessWidget {
   final Widget label;
   final Widget? icon;
+  final EdgeInsetsGeometry? padding;
   final VoidCallback? onPressed;
   final FocusNode? focusNode;
   final bool autofocus;
@@ -104,6 +105,7 @@ class GlassActionButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
+    this.padding,
     this.focusNode,
     this.autofocus = false,
   });
@@ -123,6 +125,7 @@ class GlassActionButton extends StatelessWidget {
               backgroundColor: Colors.transparent,
               foregroundColor: glassControlForeground(theme.colorScheme),
               minimumSize: const Size(0, GlassNavigationButton.diameter),
+              padding: padding,
             ).copyWith(
               overlayColor: TvMode.of(context)
                   ? WidgetStateProperty.resolveWith(

@@ -9,6 +9,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../l10n/strings.dart';
 import '../core/api.dart';
+import '../core/skip_segments.dart';
+import '../core/continuation.dart';
 import '../core/state.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
@@ -21,7 +23,9 @@ import 'danmaku.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
 import 'session.dart';
+import 'segment_button.dart';
 import 'queue.dart';
+import 'next_episode_card.dart';
 import 'battery.dart';
 import 'brightness.dart';
 import 'controls_area.dart';
@@ -79,6 +83,52 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   int openMenus = 0;
   bool switching = false, gestureDragging = false;
   Timer? hide;
+  final _segmentFocus = FocusNode(debugLabel: 'Skip segment');
+  bool _stopAfterEpisode = false, _dismissedNext = false;
+  bool _foreground = true;
+
+  MediaItem? get _upNext {
+    final s = session;
+    if (s == null ||
+        !s.player.state.completed ||
+        !_canControlPlayback ||
+        _dismissedNext ||
+        _stopAfterEpisode ||
+        _timingSession != null ||
+        !_foreground ||
+        menuOpen ||
+        playbackWindow.shouldPause ||
+        playbackWindow.compact ||
+        !s.app.flag('smartContinuation') ||
+        s.app.active != widget.server ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return null;
+    }
+    return nextEpisode(queue!.items, item);
+  }
+
+  void _dismissNext() {
+    setState(() {
+      _dismissedNext = true;
+      controls = true;
+    });
+    if (_tv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || exiting) return;
+        // The transport row remounts during layout after cancellation.
+        if (_tvTransportFocus.parent != null &&
+            _tvTransportFocus.canRequestFocus) {
+          _tvTransportFocus.requestFocus();
+        } else {
+          _tvScreenFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _setStopAfterEpisode(bool value) =>
+      setState(() => _stopAfterEpisode = value);
+
   final _tvScreenFocus = FocusNode(debugLabel: 'TV playback');
   final _tvTransportFocus = FocusNode(debugLabel: 'TV play/pause');
   bool _tv = false, _appleTv = false;
@@ -136,6 +186,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : base;
     }
 
+    AppScope.select(context, (s) => (s.active, s.flag('smartContinuation')));
     if (session != null) return;
     _tv = television;
     _appleTv = TvMode.isAppleTv(context);
@@ -176,6 +227,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   void update() {
+    if (session?.player.state.completed == false) _dismissedNext = false;
     syncPlaybackWindow();
     if (mounted) setState(() {});
   }
@@ -270,6 +322,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    setState(() => _foreground = state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       if (session != null && !exiting) unawaited(_fullscreen.refresh());
     } else {
@@ -318,7 +371,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   KeyEventResult _handleTvKey(FocusNode node, KeyEvent event) {
+    if (_upNext != null) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (_segmentFocus.hasFocus && key == LogicalKeyboardKey.arrowDown) {
+      if (event is KeyDownEvent) {
+        (controls ? _tvTransportFocus : _tvScreenFocus).requestFocus();
+      }
+      return KeyEventResult.handled;
+    }
     final mediaKey =
         key == LogicalKeyboardKey.mediaPlayPause ||
         key == LogicalKeyboardKey.mediaPlay ||
@@ -348,6 +408,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
 
+    if (key == LogicalKeyboardKey.arrowUp && _segmentFocus.parent != null) {
+      _segmentFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
     final s = session!;
     if (mediaKey || select) {
       if (event is KeyDownEvent) {
@@ -695,6 +759,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _switchTo(MediaItem target) async {
     final old = session;
     if (target.id == item.id || old == null || switching || exiting) return;
+    if (old.app.active != widget.server) return;
     final rate = _rateBeforeHold ?? old.player.state.rate;
     setState(() {
       switching = true;
@@ -708,6 +773,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           ? await app.api(widget.server).item(target.id, old.scope)
           : target;
       if (!mounted || exiting) return;
+      if (app.active != widget.server) return await exit();
       final targetItem = app.current(widget.server, full);
       final replacement = PlaybackSession(
         app: app,
@@ -726,11 +792,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         replacement.dispose();
         return;
       }
+      if (app.active != widget.server) {
+        replacement.dispose();
+        return await exit();
+      }
       danmakuGeneration++;
       danmakuScope.cancel();
       danmakuService.close();
       old.removeListener(update);
       setState(() {
+        _stopAfterEpisode = false;
+        _dismissedNext = false;
         item = targetItem;
         drag = null;
         gestureDragging = false;
@@ -750,6 +822,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         old.dispose();
       }
       if (!mounted || exiting) return;
+      if (app.active != widget.server) return await exit();
       setState(() => switching = false);
       queue!.select(item);
       replacement.open(
@@ -788,6 +861,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     hide?.cancel();
+    _segmentFocus.dispose();
     _tvScreenFocus.dispose();
     _tvTransportFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);

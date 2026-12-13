@@ -78,42 +78,123 @@ class _DetailHeaderLayout extends StatelessWidget {
   }
 }
 
-// Keep the original independent surfaces if the Wrap needs a second row,
-// accessibility changes the material, or the play label needs more height.
-bool _fitsGlassActionRow(BuildContext context, double width, String label) {
+Widget _mobileResumeActions(
+  BuildContext context, {
+  required double width,
+  required String label,
+  required String semantics,
+  required String restart,
+  required VoidCallback? onResume,
+  required VoidCallback? onRestart,
+}) {
   final theme = Theme.of(context);
   final scaler = MediaQuery.textScalerOf(context);
-  if (TvMode.usesLightweightRendering(context) ||
-      theme.platform != TargetPlatform.android ||
-      Glass.navigationQuality != liquid.GlassQuality.premium ||
-      MediaQuery.highContrastOf(context) ||
-      MediaQuery.boldTextOf(context) ||
-      scaler.scale(14) != 14) {
-    return false;
+  final style =
+      theme.filledButtonTheme.style?.textStyle?.resolve({}) ??
+      theme.textTheme.labelLarge;
+  double measure(String text) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      locale: Localizations.localeOf(context),
+      maxLines: 1,
+    )..layout();
+    final result = painter.width.ceilToDouble();
+    painter.dispose();
+    return result;
   }
+
+  final playWidth = measure(label);
+  final restartWidth = measure(restart);
+  final available = width - 10;
+  final spare = available - playWidth - restartWidth;
+  final iconSize = spare < 90 ? 14.0 : 17.0;
+  final padding = ((spare - 2 * (iconSize + 8)) / 4).clamp(6.0, 24.0);
+  final chrome = padding * 2 + iconSize + 8;
+  final largeText = scaler.scale(14) > 18;
+  Widget action(
+    String text,
+    String description,
+    IconData icon,
+    double textWidth,
+    VoidCallback? onPressed,
+  ) {
+    final content = Text(
+      text,
+      semanticsLabel: description,
+      textAlign: TextAlign.center,
+    );
+    return Expanded(
+      flex: (textWidth + chrome).round(),
+      child: GlassActionButton(
+        onPressed: onPressed,
+        padding: EdgeInsets.symmetric(horizontal: padding, vertical: 12),
+        icon: Icon(icon, size: iconSize),
+        label: largeText
+            ? content
+            : FittedBox(fit: BoxFit.scaleDown, child: content),
+      ),
+    );
+  }
+
+  final row = Row(
+    spacing: 10,
+    children: [
+      action(label, semantics, CupertinoIcons.play_fill, playWidth, onResume),
+      action(restart, restart, CupertinoIcons.restart, restartWidth, onRestart),
+    ],
+  );
+  return _canGroupDetailActions(context)
+      ? GlassNavigationGroup(dark: isDark(context), child: row)
+      : row;
+}
+
+bool _canGroupDetailActions(BuildContext context) =>
+    Theme.of(context).platform == TargetPlatform.android &&
+    Glass.navigationQuality == liquid.GlassQuality.premium &&
+    !TvMode.usesLightweightRendering(context) &&
+    !MediaQuery.highContrastOf(context) &&
+    !MediaQuery.boldTextOf(context) &&
+    MediaQuery.textScalerOf(context).scale(14) == 14;
+
+const _tvActionSpacing = 12.0;
+
+// Keep the original independent surfaces if the Wrap needs a second row,
+// accessibility changes the material, or the play label needs more height.
+bool _fitsGlassActionRow(
+  BuildContext context,
+  double width,
+  List<String> labels,
+) {
+  final theme = Theme.of(context);
+  final scaler = MediaQuery.textScalerOf(context);
+  if (!_canGroupDetailActions(context)) return false;
   final style = theme.filledButtonTheme.style;
   final padding = style?.padding
       ?.resolve({})
       ?.resolve(Directionality.of(context));
   if (padding == null) return false;
-  final text = TextPainter(
-    text: TextSpan(
-      text: label,
-      style: style?.textStyle?.resolve({}) ?? theme.textTheme.labelLarge,
-    ),
-    textDirection: Directionality.of(context),
-    textScaler: scaler,
-    locale: Localizations.localeOf(context),
-    maxLines: 1,
-  )..layout();
-  final textWidth = text.width.ceilToDouble();
-  final textHeight = text.height;
-  text.dispose();
   const diameter = GlassNavigationButton.diameter;
-  // The play button has a 17 pt icon, an 8 pt icon-label gap and the
-  // theme's horizontal padding. The two 48 pt buttons have 10 pt Wrap gaps.
-  return textHeight + padding.vertical <= diameter + 2 &&
-      width >= textWidth + padding.horizontal + 17 + 8 + 2 * (diameter + 10);
+  // Only More is circular. Every labeled button has a gap to its right.
+  var requiredWidth = diameter + labels.length * _tvActionSpacing;
+  for (final label in labels) {
+    final text = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: style?.textStyle?.resolve({}) ?? theme.textTheme.labelLarge,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      locale: Localizations.localeOf(context),
+      maxLines: 1,
+    )..layout();
+    requiredWidth += text.width.ceilToDouble() + padding.horizontal + 17 + 8;
+    final tooTall = text.height + padding.vertical > diameter + 2;
+    text.dispose();
+    if (tooTall) return false;
+  }
+  return width >= requiredWidth;
 }
 
 class _DetailBackdropScope extends InheritedWidget {

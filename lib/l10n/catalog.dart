@@ -1,6 +1,10 @@
 // Application copy keyed by the Simplified Chinese source template.
 // Columns: English, Traditional Chinese, Japanese. Keep placeholders identical.
 const messageCatalog = <String, List<String>>{
+  '应用到本季': ['Apply to this season', '套用至本季', 'このシーズンに適用'],
+  '已应用到本季': ['Applied to this season', '已套用至本季', 'このシーズンに適用しました'],
+  '允许本季自动翻译': ['Allow automatic translation for this season', '允許本季自動翻譯', 'このシーズンの自動翻訳を許可'],
+  '应用后，播放本季其他集时将自动发送匹配的字幕给该服务，可能产生费用。': ['After you apply, matching subtitles for other episodes in this season will be sent to this service automatically during playback. Charges may apply.', '套用後，播放本季其他集時將自動傳送符合的字幕給該服務，可能產生費用。', '適用すると、このシーズンの他のエピソードの再生時に一致する字幕がこのサービスに自動送信されます。料金が発生する場合があります。'],
   '字幕时间轴校准': ['Subtitle timing', '字幕時間軸校準', '字幕のタイミング'],
   '提前 {0} 秒': ['Earlier by {0} s', '提前 {0} 秒', '{0} 秒早める'],
   '延后 {0} 秒': ['Later by {0} s', '延後 {0} 秒', '{0} 秒遅らせる'],
@@ -408,6 +412,11 @@ const messageCatalog = <String, List<String>>{
   '切换服务器': ['Switch server', '切換伺服器', 'サーバーを切り替え'],
   '媒体库加载失败': ['Could not load libraries', '媒體庫載入失敗', 'ライブラリを読み込めませんでした'],
   '我的媒体': ['My media', '我的媒體', 'マイメディア'],
+  '智能续播与自动连播': ['Smart resume and autoplay', '智慧續播與自動連播', 'スマート再開と連続再生'],
+  '本次播完停止': ['Stop after this episode', '本次播完停止', 'このエピソードで停止'],
+  '下一集 · {0}': ['Up next · {0}', '下一集 · {0}', '次のエピソード · {0}'],
+  '{0} 秒后自动播放': ['Playing in {0} seconds', '{0} 秒後自動播放', '{0} 秒後に自動再生'],
+  '立即播放': ['Play now', '立即播放', '今すぐ再生'],
   '继续观看': ['Continue watching', '繼續觀看', '視聴を続ける'],
   '接下来': ['Up next', '接下來', '次のエピソード'],
   '最新{0}': ['Latest {0}', '最新{0}', '最新の{0}'],
@@ -575,6 +584,7 @@ const messageCatalog = <String, List<String>>{
   '播放': ['Play', '播放', '再生'],
   '更多操作': ['More actions', '更多操作', 'その他の操作'],
   '媒体操作': ['Media actions', '媒體操作', 'メディアの操作'],
+  '从头观看': ['Watch from start', '從頭觀看', '最初から見る'],
   '从头播放': ['Play from beginning', '從頭播放', '最初から再生'],
   '收藏与观看状态': ['Favorites and watch status', '收藏與觀看狀態', 'お気に入りと視聴状態'],
   '媒体版本': ['Media version', '媒體版本', 'メディアバージョン'],
@@ -688,6 +698,25 @@ const messageCatalog = <String, List<String>>{
   '自动隐藏控件': ['Auto-hide controls', '自動隱藏控制項', 'コントロールを自動で隠す'],
   '开始播放时横屏': ['Start playback in landscape', '開始播放時橫向顯示', '再生開始時に横向きにする'],
   '开始播放时全屏': ['Start playback in full screen', '開始播放時全螢幕', '再生開始時に全画面表示'],
+  '显示跳过片头片尾按钮': [
+    'Show intro and credits skip buttons',
+    '顯示跳過片頭片尾按鈕',
+    'オープニング・エンディングのスキップボタンを表示',
+  ],
+  '跳过片头': ['Skip intro', '跳過片頭', 'オープニングをスキップ'],
+  '跳过片尾': ['Skip credits', '跳過片尾', 'エンディングをスキップ'],
+  '本季片头片尾时长': [
+    'Intro and credits for this season',
+    '本季片頭片尾時長',
+    '今シーズンの冒頭と末尾の長さ',
+  ],
+  '片头 {0} 秒': ['Intro · {0} s', '片頭 {0} 秒', '冒頭 {0} 秒'],
+  '片尾 {0} 秒': ['Credits · {0} s', '片尾 {0} 秒', '末尾 {0} 秒'],
+  '仅在缺少标记和明确章节时使用，设为 0 秒停用。': [
+    'Used only without markers or named chapters. Set to 0 to disable.',
+    '僅在缺少標記和明確章節時使用，設為 0 秒停用。',
+    'マーカーや該当チャプターがない場合のみ使用。0 秒で無効。',
+  ],
   '显示快进快退按钮': ['Show rewind and forward buttons', '顯示快進快退按鈕', '早送り・巻き戻しボタンを表示'],
   '显示上一个 / 下一个视频按钮': [
     'Show previous / next video buttons',

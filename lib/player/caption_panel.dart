@@ -44,6 +44,8 @@ class _CaptionPanelState extends State<CaptionPanel> {
   late final selected = <int>[];
   final targets = <String?>[];
   AiService? service;
+  List<AiService> services = [];
+  bool authorizeSeason = false;
   RequestScope? work;
   String? error;
   @override
@@ -61,20 +63,34 @@ class _CaptionPanelState extends State<CaptionPanel> {
         : s.importedCaptions.isNotEmpty
         ? s.textSources.length
         : 0;
+    final preset = s.savedCaptions;
     for (int i = 0; i < 2; i++) {
-      final choice = s.captionChoices.elementAtOrNull(i);
+      final choice = s.captionChoices.elementAtOrNull(i) ?? preset?.choices[i];
       selected.add(choice?.source ?? initial);
       targets.add(choice == null && i == 1 ? store.target : choice?.target);
     }
-    load();
+    load(initial: true);
   }
 
-  Future<void> load() async {
+  Future<void> load({bool initial = false}) async {
     try {
-      final services = await store.load();
-      if (mounted) setState(() => service = services.firstOrNull);
+      final available = await store.load();
+      if (!mounted) return;
+      final preset = initial ? s.savedCaptions : null;
+      final remembered = preset?.service(available);
+      setState(() {
+        services = available;
+        service = remembered ?? available.firstOrNull;
+        authorizeSeason = remembered != null && preset!.authorized;
+      });
     } catch (_) {
-      if (mounted) setState(() => error = '无法读取服务配置');
+      if (!mounted) return;
+      setState(() {
+        error = '无法读取服务配置';
+        services = [];
+        service = null;
+        authorizeSeason = false;
+      });
     }
   }
 
@@ -100,6 +116,7 @@ class _CaptionPanelState extends State<CaptionPanel> {
           choices,
           choices.any((v) => v.target != null) ? service : null,
           request,
+          authorizeSeason: authorizeSeason,
         );
       }
       if (mounted && ModalRoute.isCurrentOf(context) == true) {
@@ -190,6 +207,19 @@ class _CaptionPanelState extends State<CaptionPanel> {
                 track(0),
                 const Divider(),
                 track(1),
+                if (ai && services.length > 1)
+                  GlassPicker<AiService>(
+                    title: context.tr('翻译服务'),
+                    options: {
+                      for (final entry in services)
+                        entry: '${entry.name} · ${entry.model}',
+                    },
+                    value: service,
+                    onChanged: (entry) => setState(() {
+                      service = entry;
+                      authorizeSeason = false;
+                    }),
+                  ),
                 if (ai)
                   ListTile(
                     title: Text(context.tr('AI 配置')),
@@ -215,6 +245,20 @@ class _CaptionPanelState extends State<CaptionPanel> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(context.tr('应用后会把整条字幕分批发送给所选服务，可能产生费用。')),
+                  ),
+                if (ai &&
+                    service != null &&
+                    s.remembersSeasonSubtitles &&
+                    selected.every((i) => i < s.textSources.length))
+                  SwitchListTile(
+                    title: Text(context.tr('允许本季自动翻译')),
+                    subtitle: Text(
+                      context.tr('应用后，播放本季其他集时将自动发送匹配的字幕给该服务，可能产生费用。'),
+                    ),
+                    value: authorizeSeason,
+                    onChanged: work == null
+                        ? (value) => setState(() => authorizeSeason = value)
+                        : null,
                   ),
                 if (error != null) ListTile(title: Text(context.tr(error!))),
                 if (work != null) const LinearProgressIndicator(),

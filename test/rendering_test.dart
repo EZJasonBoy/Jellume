@@ -15,6 +15,7 @@ import 'package:jellume/ui/home.dart';
 import 'package:jellume/ui/tv_mode.dart';
 
 import 'support/fixture_api.dart';
+import 'support/player_route.dart';
 
 class _SynopsisApi extends FixtureApi {
   final MediaItem movie;
@@ -45,6 +46,69 @@ class _SynopsisApi extends FixtureApi {
 }
 
 void main() {
+  testWidgets(
+    'narrow detail restarts the selected edition without resetting history',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 720);
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      SharedPreferences.setMockInitialValues({});
+      final api = _SynopsisApi(
+        MediaItem({
+          ...media('Film').data,
+          'UserData': {'PlaybackPositionTicks': 200000000},
+          'MediaSources': [
+            {'Id': 'first', 'Name': 'Edition A'},
+            {'Id': 'second', 'Name': 'Edition B'},
+          ],
+        }),
+      );
+      final app = FixtureApp(await SharedPreferences.getInstance(), api);
+      addTearDown(app.dispose);
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            home: DetailPage(server: fixtureServer, initial: api.movie),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final restart = find.widgetWithText(FilledButton, '从头观看');
+      expect(
+        tester.getCenter(restart).dy,
+        closeTo(
+          tester.getCenter(find.widgetWithText(FilledButton, '继续 00:20')).dy,
+          .01,
+        ),
+      );
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      expect(find.text('从头播放'), findsNothing);
+      expect(find.widgetWithText(ListTile, '收藏'), findsOneWidget);
+      expect(find.text('标记为已观看'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edition B').last);
+      await tester.pumpAndSettle();
+      await tester.tap(restart);
+      final page = popPlayerRoute(tester.element(restart));
+      expect(page.sourceId, 'second');
+      expect(page.restart, isTrue);
+      expect(app.current(fixtureServer, api.movie).positionTicks, 200000000);
+      await tester.pumpAndSettle();
+      await app.setSetting('resumeFromLastPosition', false);
+      await tester.pumpAndSettle();
+      expect(restart, findsNothing);
+      expect(find.widgetWithText(FilledButton, '播放'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'source summary keeps raw stream fields behind advanced details',
     (tester) async {
@@ -250,7 +314,56 @@ void main() {
   });
 
   testWidgets(
-    'landscape detail shows play and toggles favorite without opening a sheet',
+    'detail keeps both glass toolbar buttons inside the safe area while scrolling',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(369, 760);
+      tester.view.padding = const FakeViewPadding(top: 32, left: 8, right: 12);
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final api = _SynopsisApi(
+        MediaItem({...media('Film').data, 'Overview': 'Long synopsis. ' * 180}),
+      );
+      final app = FixtureApp(await SharedPreferences.getInstance(), api);
+      addTearDown(app.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(navigatorKey: navigator, home: const Scaffold()),
+        ),
+      );
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => DetailPage(server: fixtureServer, initial: api.movie),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final back = find.byType(GlassBackButton);
+      final more = find.byTooltip('更多操作');
+      final left = tester.getRect(back);
+      final right = tester.getRect(more);
+      expect(left, const Rect.fromLTWH(22, 38, 48, 48));
+      expect(right, const Rect.fromLTWH(295, 38, 48, 48));
+      expect(
+        find.ancestor(of: more, matching: find.byType(GlassNavigationButton)),
+        findsOneWidget,
+      );
+      expect(find.text('从头观看'), findsNothing);
+      await tester.tap(find.text('展开简介'));
+      await tester.pumpAndSettle();
+      final title = find.byType(SelectableText).first;
+      final start = tester.getTopLeft(title).dy;
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title).dy, lessThan(start));
+      expect(tester.getRect(back.hitTestable()), left);
+      expect(tester.getRect(more.hitTestable()), right);
+    },
+  );
+
+  testWidgets(
+    'landscape detail toggles favorite from More and retries a failed update',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(640, 320);
@@ -292,30 +405,36 @@ void main() {
         1.05 / (.05 + rating.computeLuminance()),
         greaterThanOrEqualTo(4.5),
       );
-      await tester.tap(find.byTooltip('收藏'));
-      await tester.pumpAndSettle();
+      Future<void> openMore() async {
+        await tester.tap(find.byTooltip('更多操作'));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> toggle(String label) async {
+        await openMore();
+        final action = find.widgetWithText(ListTile, label);
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.byTooltip('收藏'), findsNothing);
+      await toggle('收藏');
       expect(
         api.calls.where((c) => c.kind == 'favorite').single.params['value'],
         isTrue,
       );
       expect(app.current(fixtureServer, api.movie).favorite, isTrue);
       expect(find.byType(BottomSheet), findsNothing);
-      await tester.tap(find.byTooltip('取消收藏'));
-      await tester.pumpAndSettle();
+      await toggle('取消收藏');
       expect(app.current(fixtureServer, api.movie).favorite, isFalse);
       final pending = api.pendingFavorite = Completer<void>();
-      await tester.tap(find.byTooltip('收藏'));
+      await openMore();
+      final favorite = find.widgetWithText(ListTile, '收藏');
+      await tester.ensureVisible(favorite);
+      await tester.tap(favorite);
       await tester.pump();
-      expect(
-        tester
-            .widget<IconButton>(
-              find.byWidgetPredicate(
-                (w) => w is IconButton && w.tooltip == '收藏',
-              ),
-            )
-            .onPressed,
-        isNull,
-      );
+      expect(tester.widget<ListTile>(favorite).enabled, isFalse);
       pending.completeError(
         const FormatException('synthetic favorite failure'),
       );
@@ -323,14 +442,14 @@ void main() {
       expect(find.text('synthetic favorite failure'), findsOneWidget);
       expect(app.current(fixtureServer, api.movie).favorite, isFalse);
       api.pendingFavorite = null;
-      await tester.tap(find.byTooltip('收藏'));
+      await tester.tap(favorite);
       await tester.pumpAndSettle();
       expect(app.current(fixtureServer, api.movie).favorite, isTrue);
       await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
       expect(find.text('从头播放'), findsOneWidget);
       expect(find.text('标记为已观看'), findsOneWidget);
-      expect(find.text('收藏'), findsNothing);
+      expect(find.widgetWithText(ListTile, '取消收藏'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       tester.view.physicalSize = const Size(1200, 850);

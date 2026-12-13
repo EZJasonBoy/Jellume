@@ -9,6 +9,13 @@ import 'package:material_ui/material_ui.dart';
 class _Session extends ChangeNotifier implements PlaybackSession {
   @override
   int subtitleDelayMs = 0;
+  @override
+  bool get hasSeason => true;
+  int? saved;
+  @override
+  Future<void> saveSeasonDelay() async {
+    saved = subtitleDelayMs;
+  }
 
   @override
   Future<void> adjustSubtitleDelay(int? deltaMs) async {
@@ -78,10 +85,20 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.select);
         await tester.pumpAndSettle();
         expect(session.subtitleDelayMs, 0);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        expect(session.saved, 0);
       }
       await tester.tap(find.text('+5 秒'));
       await tester.pumpAndSettle();
       expect(find.textContaining('延后 5.0 秒'), findsOneWidget);
+      await tester.ensureVisible(find.text('应用到本季'));
+      await tester.tap(find.text('应用到本季'));
+      await tester.pumpAndSettle();
+      expect(session.saved, 5000);
+      await tester.ensureVisible(find.text('归零'));
       await tester.tap(find.text('归零'));
       await tester.pumpAndSettle();
       expect(session.subtitleDelayMs, 0);

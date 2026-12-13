@@ -1,6 +1,74 @@
 part of 'player_page.dart';
 
 extension _PlayerPageOptions on _PlayerPageState {
+  void _seasonDurations(PlaybackSession s, BuildContext trigger) {
+    final key = s.seasonKey!;
+    final seconds = {
+      for (final kind in SegmentKind.values)
+        kind.name: skipSeconds(s.app.settings, key, kind),
+    };
+    bool saving = false;
+    _presentMenu(
+      context.tr('本季片头片尾时长'),
+      StatefulBuilder(
+        builder: (sheet, refresh) => SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(sheet.tr('仅在缺少标记和明确章节时使用，设为 0 秒停用。')),
+              for (final kind in SegmentKind.values) ...[
+                Text(
+                  sheet.tr(
+                    kind == SegmentKind.intro ? '片头 {0} 秒' : '片尾 {0} 秒',
+                    [seconds[kind.name]!],
+                  ),
+                ),
+                tvSliderNavigation(
+                  sheet,
+                  Slider(
+                    max: 600,
+                    divisions: 600,
+                    value: seconds[kind.name]!.toDouble(),
+                    onChanged: (value) {
+                      if (!saving) {
+                        refresh(() => seconds[kind.name] = value.round());
+                      }
+                    },
+                  ),
+                ),
+              ],
+              FilledButton(
+                onPressed: () async {
+                  if (saving ||
+                      !mounted ||
+                      session != s ||
+                      s.closed ||
+                      s.app.active != s.server) {
+                    return;
+                  }
+                  saving = true;
+                  try {
+                    await s.app.setSetting(key, Map.of(seconds));
+                    if (sheet.mounted &&
+                        ModalRoute.of(sheet)?.isCurrent == true) {
+                      Navigator.pop(sheet);
+                    }
+                  } catch (_) {
+                    if (sheet.mounted) toast(sheet, sheet.tr('设置保存失败'));
+                  } finally {
+                    saving = false;
+                  }
+                },
+                child: Text(sheet.tr('保存')),
+              ),
+            ],
+          ),
+        ),
+      ),
+      trigger,
+    );
+  }
+
   void _tvEpisodes(BuildContext trigger) {
     final episodes = queue!.items;
     final playerRoute = ModalRoute.of(context);
@@ -76,6 +144,20 @@ extension _PlayerPageOptions on _PlayerPageState {
     final s = session!;
     final state = s.player.state;
     return [
+      if (item.isEpisode && s.app.flag('smartContinuation'))
+        ListTile(
+          leading: Icon(
+            _stopAfterEpisode
+                ? CupertinoIcons.checkmark_circle_fill
+                : CupertinoIcons.circle,
+          ),
+          title: Text(context.tr('本次播完停止')),
+          selected: _stopAfterEpisode,
+          onTap: () {
+            _setStopAfterEpisode(!_stopAfterEpisode);
+            Navigator.pop(context);
+          },
+        ),
       playbackSubmenu(
         CupertinoIcons.speedometer,
         context.tr('播放速度 · {0}×', [state.rate]),
@@ -108,6 +190,14 @@ extension _PlayerPageOptions on _PlayerPageState {
         context.tr('媒体版本与码率'),
         (trigger) => menus.versions(trigger),
       ),
+      if (s.app.flag('skipSegmentButton') &&
+          s.app.active == s.server &&
+          s.seasonKey != null)
+        playbackSubmenu(
+          CupertinoIcons.forward_end,
+          context.tr('本季片头片尾时长'),
+          (trigger) => _seasonDurations(s, trigger),
+        ),
       if (item.chapters.isNotEmpty)
         playbackSubmenu(
           CupertinoIcons.list_bullet,

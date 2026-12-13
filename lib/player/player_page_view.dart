@@ -26,8 +26,57 @@ extension _PlayerPageView on _PlayerPageState {
     );
   }
 
+  Widget _skipButton(PlaybackSession s) {
+    return FutureBuilder<List<Json>>(
+      key: ObjectKey(s),
+      future: s.skipMarkers,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData || s.closed || s.app.active != s.server) {
+          return const SizedBox.shrink();
+        }
+        final state = s.player.state;
+        return SegmentButton(
+          progress: s.progress,
+          position: () => s.player.state.position.inMilliseconds,
+          segments: resolveSegments(
+            s.item,
+            snapshot.data!,
+            state.duration.inMilliseconds,
+            intro: skipSeconds(s.app.settings, s.seasonKey, SegmentKind.intro),
+            outro: skipSeconds(s.app.settings, s.seasonKey, SegmentKind.outro),
+          ),
+          focusNode: _segmentFocus,
+          restoreFocus: () {
+            if (_tv) {
+              (controls ? _tvTransportFocus : _tvScreenFocus).requestFocus();
+            }
+          },
+          seek: (target) async {
+            if (_canControlPlayback &&
+                identical(s, session) &&
+                !s.player.state.completed &&
+                s.app.active == s.server &&
+                s.app.flag('skipSegmentButton') &&
+                !menuOpen) {
+              await s.seek(target);
+            }
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildPlayer(BuildContext context) {
     final s = session;
+    final app = AppScope.select(
+      context,
+      (app) => (app.active, app.settingsRevision),
+    );
+    final skipEnabled =
+        s != null &&
+        !s.player.state.completed &&
+        app?.active == s.server &&
+        app?.flag('skipSegmentButton') == true;
     final state = s?.player.state;
     final adjustingTiming = s != null && identical(s, _timingSession);
     final compact = playbackWindow.compact;
@@ -35,11 +84,16 @@ extension _PlayerPageView on _PlayerPageState {
     final touchControls =
         localControls && !_tv && !TvMode.isTelevision(context);
     final fit = !compact && fill ? BoxFit.cover : BoxFit.contain;
+    final next = _upNext;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
         if (popped) return;
-        if (_tv && controls && _canControlPlayback) {
+        if (next != null) {
+          _dismissNext();
+        } else if (_tv && !controls && _segmentFocus.hasFocus) {
+          _tvScreenFocus.requestFocus();
+        } else if (_tv && controls && _canControlPlayback) {
           _hideTvControls();
         } else {
           unawaited(exit());
@@ -218,13 +272,25 @@ extension _PlayerPageView on _PlayerPageState {
                       cacheSpeed: s.cacheSpeed,
                       battery: battery,
                     ),
-                  if (localControls && controls && !switching)
+                  if (localControls &&
+                      next == null &&
+                      (controls || skipEnabled) &&
+                      !switching)
                     PlaybackControlsArea(
                       hidden: adjustingTiming,
+                      avoidAndroidFold: skipEnabled,
                       child: Align(
                         alignment: Alignment.bottomCenter,
-                        child: Padding(
+                        child: PlaybackBottomControls(
                           padding: EdgeInsets.all(_tv ? 28 : 12),
+                          skip:
+                              skipEnabled &&
+                                  _canControlPlayback &&
+                                  !menuOpen &&
+                                  !adjustingTiming
+                              ? _skipButton(s)
+                              : null,
+                          visible: controls,
                           child: PlaybackGlass.controls(
                             radius: 26,
                             padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
@@ -493,6 +559,17 @@ extension _PlayerPageView on _PlayerPageState {
                           ),
                         ),
                       ),
+                    ),
+                  if (next != null)
+                    NextEpisodeCard(
+                      key: ValueKey((s, next.id)),
+                      next: next,
+                      onCancel: _dismissNext,
+                      onPlay: () {
+                        if (_upNext?.id != next.id) return;
+                        _dismissNext();
+                        unawaited(_switchTo(next));
+                      },
                     ),
                   if (casting case final tv?)
                     DlnaPlayback(

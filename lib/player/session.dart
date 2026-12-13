@@ -8,10 +8,13 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../core/ai_service.dart';
 import '../core/api.dart';
+import '../core/skip_segments.dart';
+import '../core/continuation.dart';
 import '../l10n/strings.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
+import '../core/series_preferences.dart';
 import '../core/subtitles.dart';
 import '../core/tvos_playback.dart';
 import '../core/truehd_audio.dart';
@@ -21,10 +24,14 @@ import 'hardware_decoding.dart';
 import 'media_relay.dart';
 import 'native_subtitle.dart';
 import 'playback_reporter.dart';
+import 'progress_recovery.dart';
 import 'player_cache.dart';
 import 'translated_subtitles.dart';
 import 'tv_disk_cache.dart';
 
+export '../core/series_preferences.dart' show CaptionChoice;
+
+part 'session_preferences.dart';
 part 'session_mobile.dart';
 part 'session_tv.dart';
 part 'session_captions.dart';
@@ -48,6 +55,10 @@ class PlaybackSession extends ChangeNotifier {
   final AppState app;
   final Server server;
   final MediaItem item;
+  late final String? seasonKey = seasonSkipKey(server, item);
+  late final Future<List<Json>> skipMarkers = app
+      .api(server)
+      .skipMarkers(item.id, scope);
   final String? requestedSource;
   final bool restart;
   late final Player player;
@@ -93,6 +104,22 @@ class PlaybackSession extends ChangeNotifier {
   Future<void>? _stopJob;
   RequestScope? _subtitleScope;
   int _subtitleGeneration = 0;
+  late final _series = SeriesPreferences.forItem(app.preferences, server, item);
+  bool get hasSeason => _preferences?.hasSeason == true;
+  bool get remembersSeasonSubtitles =>
+      hasSeason && app.flag('rememberSubtitle');
+
+  Future<void> saveSeasonDelay() async {
+    final generation = _generation;
+    await _timingChanges;
+    if (!ready || generation != _generation || !hasSeason) {
+      throw const Cancelled();
+    }
+    if (!await _series!.saveDelay(_subtitleDelayMs)) {
+      throw const FormatException();
+    }
+  }
+
   int _subtitleDelayMs = 0;
   int get subtitleDelayMs => _subtitleDelayMs;
   int get captionTimeMs =>
@@ -162,6 +189,7 @@ class PlaybackSession extends ChangeNotifier {
     bool appleTv = false,
     AppleTvPlayer Function(PlayerConfiguration)? appleTvPlayerFactory,
   }) : _cacheStorage = cacheStorage ?? PlayerCacheStorage.instance {
+    _subtitleDelayMs = _preferences?.delay ?? 0;
     _forwardCacheMB = app.value(forwardCacheSetting).round();
     _backCacheMB = app.value(backCacheSetting).round();
     final configuration = PlayerConfiguration(
@@ -205,8 +233,15 @@ class PlaybackSession extends ChangeNotifier {
       }),
     );
     subscriptions.add(
+      player.stream.duration.listen((_) {
+        if (!closed && app.flag('skipSegmentButton')) notifyListeners();
+      }),
+    );
+    subscriptions.add(
       player.stream.completed.listen((done) {
+        if (closed) return;
         if (done) reportProgress();
+        notifyListeners();
       }),
     );
     subscriptions.add(
@@ -273,10 +308,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _checkCaptionAccount() {
-    final current = app.active;
-    if (current?.id != server.id ||
-        current?.userId != server.userId ||
-        current?.address != server.address) {
+    if (!_sameAccount) {
       resetCaptions();
       if (!closed) notifyListeners();
     }
@@ -331,7 +363,10 @@ class PlaybackSession extends ChangeNotifier {
         );
 
   void _reportStarted() {
-    _reporter = PlaybackReporter(app.api(server))..start(reportBody);
+    _reporter = PlaybackReporter(
+      app.api(server),
+      recovery: ProgressRecovery(app),
+    )..start(reportBody);
   }
 
   Future<void> retry() => appleTvPlayer == null
@@ -344,7 +379,7 @@ class PlaybackSession extends ChangeNotifier {
       : open(sourceId: _tvRequestedSource, maxBitrate: _tvRequestedBitrate);
 
   Future<void> applyTrackPreferences() async {
-    if (closed || (!_audioPending && !_subtitlePending)) return;
+    if (!_sameAccount || (!_audioPending && !_subtitlePending)) return;
     final generation = _generation;
     final savedAudio = app.preferences.getString(
       'audio/${server.id}/${source?['Id']}',
@@ -360,7 +395,9 @@ class PlaybackSession extends ChangeNotifier {
     final pinnedAudio =
         _mobileAudioChoice ??
         (app.flag('rememberAudioTrack') ? savedAudio : null);
-    final chosenAudio = audio.where((t) => t.id == pinnedAudio).firstOrNull;
+    final chosenAudio =
+        audio.where((t) => t.id == pinnedAudio).firstOrNull ??
+        _preferredAudio?.match(audio, _audioFeatures);
     final languageAudio = audio
         .where(
           (t) => '${t.language} ${t.title}'.toLowerCase().contains(
@@ -377,6 +414,16 @@ class PlaybackSession extends ChangeNotifier {
       }
     }
     if (!_subtitlePending || generation != _generation || closed) return;
+    if (remembersSeasonSubtitles) {
+      try {
+        if (await _restoreSeasonSubtitles(subs)) return;
+      } catch (_) {
+        return;
+      }
+      if (!_subtitlePending || generation != _generation || !_sameAccount) {
+        return;
+      }
+    }
     if (appleTvPlayer != null && !_usesSourceTracks) {
       _subtitlePending = false;
       final language = app.text('preferredSubtitleLanguage');
@@ -402,7 +449,7 @@ class PlaybackSession extends ChangeNotifier {
                     .firstOrNull);
       if (selected != null) {
         try {
-          await selectServerSubtitle(selected);
+          await selectServerSubtitle(selected, restoring: true);
         } catch (_) {
           // A failed subtitle load leaves the video available.
         }
@@ -423,7 +470,7 @@ class PlaybackSession extends ChangeNotifier {
         _subtitlePending = false;
         // A subtitle failure must not turn otherwise working video into an error.
         try {
-          await selectServerSubtitle(delivered);
+          await selectServerSubtitle(delivered, restoring: true);
         } catch (_) {}
         return;
       }
@@ -552,6 +599,8 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> selectAudio(AudioTrack track) async {
     if (!ready || closed) return;
+    final revision = ++_audioChoiceRevision;
+    final original = source?['Id'];
     final key = 'audio/${server.id}/${source?['Id']}';
     if (appleTvPlayer != null && track.id.startsWith('server:')) {
       final index = int.parse(track.id.substring(7));
@@ -584,13 +633,21 @@ class PlaybackSession extends ChangeNotifier {
       }
       if (closed || !ready || _tvAudioIndex != index) return;
     } else {
-      _audioChoiceRevision++;
       error = null;
       _mobileAudioChoice = track.id;
       _audioPending = false;
       await player.setAudioTrack(track);
     }
+    if (!_sameAccount ||
+        revision != _audioChoiceRevision ||
+        source?['Id'] != original) {
+      return;
+    }
     if (app.flag('rememberAudioTrack')) {
+      await _preferences?.saveAudio(
+        track.id == 'auto' || track.id == 'no' ? null : _audioFeatures(track),
+      );
+      if (!_sameAccount || revision != _audioChoiceRevision) return;
       await app.preferences.setString(key, track.id);
     }
     if (!closed) notifyListeners();
@@ -599,6 +656,7 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> selectSubtitle(
     SubtitleTrack track, {
     bool overlay = false,
+    bool restoring = false,
   }) async {
     if (!overlay) resetCaptions();
     if (closed || !ready) return;
@@ -620,7 +678,18 @@ class PlaybackSession extends ChangeNotifier {
             ? _streamIndex('Subtitle', track.id)
             : null);
     if (appleTvPlayer != null) _tvSubtitle = track;
-    if (!overlay && app.flag('rememberSubtitle') && !track.data && !track.uri) {
+    if (!_sameAccount) return;
+    if (!overlay &&
+        !restoring &&
+        app.flag('rememberSubtitle') &&
+        !track.data &&
+        !track.uri) {
+      if (hasSeason) {
+        await _series!.saveSubtitle(
+          track.id == 'no' ? null : _nativeFeatures(track),
+        );
+        if (!_sameAccount || generation != _subtitleGeneration) return;
+      }
       await app.preferences.setString(
         'subtitle/${server.id}/${source?['Id']}',
         selectedServerSubtitle == null
@@ -628,10 +697,13 @@ class PlaybackSession extends ChangeNotifier {
             : 'server:$selectedServerSubtitle',
       );
     }
-    notifyListeners();
+    if (!closed) notifyListeners();
   }
 
-  Future<void> selectServerSubtitle(ServerSubtitle subtitle) async {
+  Future<void> selectServerSubtitle(
+    ServerSubtitle subtitle, {
+    bool restoring = false,
+  }) async {
     resetCaptions();
     if (closed || !ready) return;
     _subtitlePending = false;
@@ -640,13 +712,20 @@ class PlaybackSession extends ChangeNotifier {
         : player.state.tracks.subtitle
               .where((t) => serverSubtitleIndices[t.id] == subtitle.index)
               .firstOrNull;
-    if (cached != null) return selectSubtitle(cached);
+    if (cached != null) {
+      await selectSubtitle(cached, restoring: true);
+      if (!restoring && selectedServerSubtitle == subtitle.index) {
+        await _rememberServerSubtitle(subtitle);
+      }
+      return;
+    }
     if (appleTvPlayer != null) _tvPendingSubtitle = subtitle;
     await _loadSubtitleFile(
       subtitle.title,
       subtitle.language,
       (work) => app.api(server).subtitleBytes(subtitle.uri, work),
       serverTrack: subtitle,
+      restoring: restoring,
     );
   }
 
@@ -667,6 +746,7 @@ class PlaybackSession extends ChangeNotifier {
     String language,
     Future<Uint8List> Function(RequestScope) read, {
     ServerSubtitle? serverTrack,
+    bool restoring = false,
   }) async {
     final account = app.active;
     _subtitleScope?.cancel();
@@ -724,11 +804,8 @@ class PlaybackSession extends ChangeNotifier {
           if (serverTrack?.index != null) {
             serverSubtitleIndices[added.id] = serverTrack!.index!;
           }
-          if (app.flag('rememberSubtitle') && serverTrack?.preference != null) {
-            await app.preferences.setString(
-              'subtitle/${server.id}/${source?['Id']}',
-              serverTrack!.preference!,
-            );
+          if (!restoring && serverTrack != null) {
+            await _rememberServerSubtitle(serverTrack);
           }
           if (current()) notifyListeners();
           return;
@@ -848,16 +925,26 @@ class PlaybackSession extends ChangeNotifier {
     _tvScope?.cancel();
     _reporter?.pauseTimer();
     _errorTimer?.cancel();
-    if (hasValidPosition && (wasReady || appleTvPlayer != null)) {
+    final completed =
+        wasReady &&
+        _remotePaused == null &&
+        player.state.completed &&
+        error == null;
+    if (completed ||
+        (hasValidPosition && (wasReady || appleTvPlayer != null))) {
       final duration = player.state.duration > Duration.zero
           ? player.state.duration
           : _lastDuration;
-      app.updateUserData(server, item, {
-        'PlaybackPositionTicks': lastPosition.inMicroseconds * 10,
-        if (duration > Duration.zero)
-          'PlayedPercentage':
-              lastPosition.inMilliseconds / duration.inMilliseconds * 100,
-      });
+      app.updateUserData(
+        server,
+        item,
+        playbackHistoryPatch(
+          position: lastPosition,
+          duration: duration,
+          completed: completed,
+          watchedAt: DateTime.now(),
+        ),
+      );
     }
     try {
       await _audioErrors?.cancel();

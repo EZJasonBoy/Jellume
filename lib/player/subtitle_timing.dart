@@ -28,11 +28,31 @@ class SubtitleTimingPanel extends StatefulWidget {
 
 class _SubtitleTimingPanelState extends State<SubtitleTimingPanel> {
   bool failed = false;
+  bool saved = false;
+
+  Future<void> applySeason() async {
+    try {
+      await widget.session.saveSeasonDelay();
+      if (mounted) {
+        setState(() {
+          saved = true;
+          failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    }
+  }
 
   Future<void> adjust(int? milliseconds) async {
     try {
       await widget.session.adjustSubtitleDelay(milliseconds);
-      if (mounted && failed) setState(() => failed = false);
+      if (mounted && (failed || saved)) {
+        setState(() {
+          failed = false;
+          saved = false;
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => failed = true);
     }
@@ -112,6 +132,11 @@ class _SubtitleTimingPanelState extends State<SubtitleTimingPanel> {
                           ),
                       ],
                     ),
+                    if (session.hasSeason)
+                      TextButton(
+                        onPressed: applySeason,
+                        child: Text(context.tr(saved ? '已应用到本季' : '应用到本季')),
+                      ),
                   ],
                 ),
               ),

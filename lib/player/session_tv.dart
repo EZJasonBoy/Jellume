@@ -50,7 +50,8 @@ extension _TvPlayback on PlaybackSession {
         (sameSource ? _tvAudioIndex : null) ??
         (remembered?.startsWith('server:') == true
             ? int.tryParse(remembered!.substring(7))
-            : null);
+            : null) ??
+        _preferredAudioIndex(known);
     final subtitle = sameSource ? _tvSubtitle : null;
     final subIndex = sameSource ? selectedServerSubtitle : null;
     final pendingSub = sameSource ? _tvPendingSubtitle : null;
@@ -138,6 +139,8 @@ extension _TvPlayback on PlaybackSession {
             if (stage == null) rethrow;
             continue;
           }
+          if (!current()) return;
+          await _restoreRate();
           if (!current()) return;
           await _restoreSubtitleDelay();
           if (!current()) return;
@@ -267,7 +270,7 @@ extension _TvPlayback on PlaybackSession {
         .firstOrNull;
     if (replacement != null) {
       try {
-        await selectServerSubtitle(replacement);
+        await selectServerSubtitle(replacement, restoring: true);
         return;
       } catch (_) {
         if (!current()) return;

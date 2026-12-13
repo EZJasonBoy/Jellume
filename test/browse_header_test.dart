@@ -23,6 +23,17 @@ class _SeriesDetailFixtureApi extends FixtureApi {
       MediaPage(seasonList, seasonList.length);
 
   @override
+  Future<MediaPage> queueEpisodes(
+    String id,
+    int offset,
+    RequestScope scope,
+  ) async {
+    scope.check();
+    final items = episodeList.where((item) => item.seriesId == id);
+    return MediaPage(items.skip(offset).take(100).toList(), items.length);
+  }
+
+  @override
   Future<MediaPage> episodes(
     String id,
     String? season,

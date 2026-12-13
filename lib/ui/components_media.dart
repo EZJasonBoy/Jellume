@@ -444,6 +444,7 @@ Future<void> mediaActions(
   Server server,
   MediaItem item, {
   VoidCallback? onRestart,
+  bool showFavorite = true,
 }) async {
   final app = AppScope.of(context);
   await sheet(
@@ -454,6 +455,7 @@ Future<void> mediaActions(
         server: server,
         item: item,
         onRestart: onRestart,
+        showFavorite: showFavorite,
       ),
     ),
   );
@@ -464,11 +466,13 @@ class _MediaActions extends StatefulWidget {
   final Server server;
   final MediaItem item;
   final VoidCallback? onRestart;
+  final bool showFavorite;
   const _MediaActions({
     required this.app,
     required this.server,
     required this.item,
     this.onRestart,
+    required this.showFavorite,
   });
   @override
   State<_MediaActions> createState() => _MediaActionsState();
@@ -524,7 +528,7 @@ class _MediaActionsState extends State<_MediaActions> {
               restart();
             },
           ),
-        if (widget.onRestart == null)
+        if (widget.showFavorite)
           ListTile(
             enabled: !busy,
             leading: Icon(

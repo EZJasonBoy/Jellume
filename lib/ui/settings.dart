@@ -697,6 +697,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
       'playback' => [
         _SettingSection(context.tr('进度与跳转'), [
           toggle(app, 'resumeFromLastPosition', context.tr('从上次位置继续播放')),
+          toggle(app, 'smartContinuation', context.tr('智能续播与自动连播')),
           slider(
             app,
             'rewindSeconds',
@@ -773,6 +774,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
                 context.tr(device.data == true ? '开始播放时全屏' : '开始播放时横屏'),
               ),
             ),
+          toggle(app, 'skipSegmentButton', context.tr('显示跳过片头片尾按钮')),
           toggle(app, 'showSkipButtons', context.tr('显示快进快退按钮')),
           toggle(app, 'showSwitchMediaButton', context.tr('显示上一个 / 下一个视频按钮')),
           if (!appleTv)

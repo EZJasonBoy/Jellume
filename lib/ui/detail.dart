@@ -6,6 +6,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as liquid;
 
 import '../l10n/strings.dart';
 import '../core/api.dart';
+import '../core/continuation.dart';
 import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/presentation.dart';
@@ -31,6 +32,9 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage>
     with PageVisibility<DetailPage> {
   final _scroll = ScrollController();
+  final _playFocus = FocusNode(debugLabel: 'Detail play');
+  final _restartFocus = FocusNode(debugLabel: 'Detail restart');
+  RequestScope? _restoreAfterRefresh;
   late MediaItem media = widget.initial;
   RequestScope scope = RequestScope();
   bool detailsPending = false, similarPending = false;
@@ -43,6 +47,12 @@ class _DetailPageState extends State<DetailPage>
   Object? error, episodeError, similarError;
   List<MediaItem> seasons = [], episodes = [], similar = [];
   String? seasonId, sourceId;
+  List<MediaItem> _series = [];
+  MediaItem? _target;
+  ScrollController? _episodeScroll;
+  int? _historyRevision;
+  bool _locate = true;
+
   @override
   void visibilityChanged(bool active) {
     if (!active) {
@@ -55,7 +65,15 @@ class _DetailPageState extends State<DetailPage>
       load();
     } else {
       scope = RequestScope();
-      if (episodesLoading) loadEpisodes();
+      if (media.isSeries &&
+          seasonId != null &&
+          _historyRevision !=
+              AppScope.read(context).historyRevision(widget.server)) {
+        _locate = true;
+        loadEpisodes();
+      } else if (episodesLoading) {
+        loadEpisodes();
+      }
       if (similarPending) loadSimilar();
     }
   }
@@ -125,23 +143,78 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> loadEpisodes() async {
+    _restoreAfterRefresh = null;
     episodeScope.cancel();
     episodeScope = RequestScope();
     final work = episodeScope;
+    final app = AppScope.read(context);
+    if (app.active != widget.server) return;
+    final api = app.api(widget.server);
+    final smart = app.flag('smartContinuation');
+    _historyRevision = app.historyRevision(widget.server);
     setState(() {
+      _target = null;
+      episodes = [];
       episodesLoading = true;
       episodeError = null;
     });
     try {
-      final result = await AppScope.read(context)
-          .api(widget.server)
-          .episodes(media.id, seasonId, work);
+      MediaItem? preferred;
+      if (_locate && smart) {
+        try {
+          final all = await seriesEpisodes(api, media.id, work);
+          work.check();
+          if (!mounted || app.active != widget.server) return;
+          _series = all.where((e) => e.seriesId == media.id).toList();
+          preferred = continuationTarget(
+            _series.map((e) => app.current(widget.server, e)),
+          );
+        } catch (_) {
+          work.check();
+          _series = [];
+        }
+        if (!mounted || app.active != widget.server) return;
+        final candidate = preferred;
+        final season =
+            seasons
+                .where(
+                  (s) =>
+                      s.id == candidate?.data['SeasonId'] ||
+                      s.id == candidate?.parentId,
+                )
+                .firstOrNull ??
+            seasons
+                .where(
+                  (s) =>
+                      candidate != null &&
+                      s.episodeNumber == candidate.seasonNumber,
+                )
+                .firstOrNull ??
+            seasons.where((s) => (s.episodeNumber ?? 0) > 0).firstOrNull;
+        if (season != null) setState(() => seasonId = season.id);
+      }
+      final result = await api.episodes(media.id, seasonId, work);
       work.check();
-      if (mounted) {
+      if (mounted && app.active == widget.server) {
+        final current = result.items
+            .map((e) => app.current(widget.server, e))
+            .toList();
+        final selected =
+            current.where((e) => e.id == preferred?.id).firstOrNull ??
+            (smart ? continuationTarget(current) : null) ??
+            current.where((e) => !e.played).firstOrNull ??
+            current.firstOrNull;
+        _episodeScroll?.dispose();
+        _episodeScroll = null;
         setState(() {
+          _target = selected;
           episodes = result.items;
           episodesLoading = false;
         });
+        if (_restoreAfterRefresh == work) {
+          _restoreAfterRefresh = null;
+          _restoreRestartFocus(afterRefresh: true);
+        }
       }
     } catch (e) {
       if (mounted && !work.cancelled) {
@@ -153,22 +226,42 @@ class _DetailPageState extends State<DetailPage>
     }
   }
 
+  ({String label, String semantics}) _playLabel(
+    BuildContext context,
+    MediaItem? target,
+    bool resume,
+  ) {
+    final play = context.tr('播放');
+    if (!resume || target == null) {
+      final code = media.isSeries ? target?.episodeCode ?? '' : '';
+      final label = code.isEmpty ? play : '$play $code';
+      return (label: label, semantics: label);
+    }
+    final time = clockTime(Duration(microseconds: target.positionTicks ~/ 10));
+    final tv = TvMode.of(context);
+    if ((media.isSeries || (!tv && target.isEpisode)) &&
+        target.episodeCode.isNotEmpty) {
+      final label = '${target.episodeCode} · $time';
+      final semantics = '${context.tr('继续观看')} $label';
+      return (label: tv ? semantics : label, semantics: semantics);
+    }
+    final label = context.tr('继续 {0}', [time]);
+    return (label: label, semantics: label);
+  }
+
   Future<void> play({bool restart = false, MediaItem? item}) async {
     if (TvMode.of(context) && ModalRoute.of(context)?.isCurrent != true) return;
+    final app = AppScope.read(context);
+    if (app.active != widget.server) return;
     var target = item ?? media;
     if (target.isSeries) {
-      if (episodes.isEmpty) {
+      if (_target == null || episodesLoading) {
         toast(context, context.tr('请先选择一季并加载剧集'));
         return;
       }
-      final app = AppScope.read(context);
-      target =
-          episodes
-              .map((i) => app.current(widget.server, i))
-              .where((i) => !i.played)
-              .firstOrNull ??
-          episodes.first;
+      target = app.current(widget.server, _target!);
     }
+    final restoreRestart = restart && _restartFocus.hasFocus;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -177,11 +270,34 @@ class _DetailPageState extends State<DetailPage>
           item: target,
           sourceId: target.id == media.id ? sourceId : null,
           restart: restart,
-          queue: target.isEpisode ? episodes : const [],
+          queue:
+              target.isEpisode &&
+                  app.flag('smartContinuation') &&
+                  _series.any((e) => e.id == target.id)
+              ? _series
+              : episodes,
         ),
       ),
     );
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (restoreRestart) {
+      // A history refresh temporarily removes the series resume target.
+      if (episodesLoading) _restoreAfterRefresh = episodeScope;
+      _restoreRestartFocus();
+    }
+  }
+
+  void _restoreRestartFocus({bool afterRefresh = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (afterRefresh && !_playFocus.hasFocus) return;
+      if (_restartFocus.parent != null && _restartFocus.canRequestFocus) {
+        _restartFocus.requestFocus();
+      } else if (_playFocus.parent != null) {
+        _playFocus.requestFocus();
+      }
+    });
   }
 
   Future<void> toggleFavorite(MediaItem item) async {
@@ -204,7 +320,10 @@ class _DetailPageState extends State<DetailPage>
 
   @override
   void dispose() {
+    _playFocus.dispose();
+    _restartFocus.dispose();
     _scroll.dispose();
+    _episodeScroll?.dispose();
     favoriteRequest?.cancel();
     scope.cancel();
     episodeScope.cancel();
@@ -218,6 +337,7 @@ class _DetailPageState extends State<DetailPage>
       (s) => (
         s.itemPatch(widget.server, media),
         s.cardSettingsRevision,
+        s.flag('smartContinuation'),
         s.flag('resumeFromLastPosition'),
       ),
     )!;
@@ -237,6 +357,30 @@ class _DetailPageState extends State<DetailPage>
     final padding = MediaQuery.paddingOf(context);
     final size = MediaQuery.sizeOf(context);
     final tv = TvMode.of(context);
+    final target = !item.isSeries
+        ? item
+        : app.flag('smartContinuation')
+        ? _target
+        : null;
+    final resume =
+        app.flag('resumeFromLastPosition') && (target?.positionTicks ?? 0) > 0;
+    final playLabel = _playLabel(context, target, resume);
+    final restartLabel = resume ? context.tr('从头观看') : null;
+    final more = GlassNavigationButton(
+      child: Builder(
+        builder: (trigger) => IconButton(
+          tooltip: context.tr('更多操作'),
+          onPressed: () => mediaActions(
+            trigger,
+            widget.server,
+            item,
+            showFavorite: !tv,
+            onRestart: resume ? null : () => play(restart: true),
+          ),
+          icon: const Icon(CupertinoIcons.ellipsis),
+        ),
+      ),
+    );
     final appleTv = TvMode.isAppleTv(context);
     final episodeWidth = tv
         ? (size.width * .18).clamp(164.0, appleTv ? 320.0 : 288.0)
@@ -431,18 +575,26 @@ class _DetailPageState extends State<DetailPage>
                   const SizedBox(height: 20),
                   LayoutBuilder(
                     builder: (context, constraints) {
-                      final playLabel =
-                          !item.isSeries &&
-                              item.positionTicks > 0 &&
-                              app.flag('resumeFromLastPosition')
-                          ? context.tr('继续 {0}', [
-                              clockTime(
-                                Duration(
-                                  microseconds: item.positionTicks ~/ 10,
-                                ),
-                              ),
-                            ])
-                          : context.tr('播放');
+                      if (!tv && restartLabel != null) {
+                        return _mobileResumeActions(
+                          context,
+                          width: constraints.maxWidth,
+                          label: playLabel.label,
+                          semantics: playLabel.semantics,
+                          restart: restartLabel,
+                          onResume: loading ? null : () => play(),
+                          onRestart: loading ? null : () => play(restart: true),
+                        );
+                      }
+                      final playButton = GlassActionButton(
+                        key: tv ? ValueKey(loading) : null,
+                        autofocus: tv && !loading,
+                        focusNode: tv ? _playFocus : null,
+                        onPressed: loading ? null : () => play(),
+                        icon: const Icon(CupertinoIcons.play_fill, size: 17),
+                        label: Text(playLabel.label),
+                      );
+                      if (!tv) return playButton;
                       final favoriteLabel = item.favorite
                           ? context.tr('取消收藏')
                           : context.tr('收藏');
@@ -450,57 +602,39 @@ class _DetailPageState extends State<DetailPage>
                         item.favorite
                             ? CupertinoIcons.star_fill
                             : CupertinoIcons.star,
-                      );
-                      final playButton = GlassActionButton(
-                        key: tv ? ValueKey(loading) : null,
-                        autofocus: tv && !loading,
-                        onPressed: loading ? null : () => play(),
-                        icon: const Icon(CupertinoIcons.play_fill, size: 17),
-                        label: Text(playLabel),
+                        size: 17,
                       );
                       final controls = Wrap(
-                        spacing: tv ? 12 : 10,
+                        spacing: _tvActionSpacing,
                         runSpacing: 10,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           playButton,
-                          if (tv)
-                            OutlinedButton.icon(
-                              onPressed: () => toggleFavorite(item),
-                              icon: favoriteIcon,
-                              label: Text(favoriteLabel),
-                            )
-                          else
-                            GlassNavigationButton(
-                              child: IconButton(
-                                tooltip: favoriteLabel,
-                                onPressed: favoriteRequest == null
-                                    ? () => toggleFavorite(item)
-                                    : null,
-                                icon: favoriteIcon,
+                          if (restartLabel != null)
+                            GlassActionButton(
+                              focusNode: _restartFocus,
+                              onPressed: loading
+                                  ? null
+                                  : () => play(restart: true),
+                              icon: const Icon(
+                                CupertinoIcons.restart,
+                                size: 17,
                               ),
+                              label: Text(restartLabel),
                             ),
-                          GlassNavigationButton(
-                            child: Builder(
-                              builder: (trigger) => IconButton(
-                                tooltip: context.tr('更多操作'),
-                                onPressed: () => mediaActions(
-                                  trigger,
-                                  widget.server,
-                                  item,
-                                  onRestart: () => play(restart: true),
-                                ),
-                                icon: const Icon(CupertinoIcons.ellipsis),
-                              ),
-                            ),
+                          GlassActionButton(
+                            onPressed: () => toggleFavorite(item),
+                            icon: favoriteIcon,
+                            label: Text(favoriteLabel),
                           ),
+                          more,
                         ],
                       );
-                      if (!_fitsGlassActionRow(
-                        context,
-                        constraints.maxWidth,
-                        playLabel,
-                      )) {
+                      if (!_fitsGlassActionRow(context, constraints.maxWidth, [
+                        playLabel.label,
+                        ?restartLabel,
+                        favoriteLabel,
+                      ])) {
                         return controls;
                       }
                       return GlassNavigationGroup(
@@ -630,34 +764,44 @@ class _DetailPageState extends State<DetailPage>
                                   ),
                               },
                               onChanged: (id) {
+                                _locate = false;
                                 setState(() => seasonId = id);
                                 loadEpisodes();
                               },
                             ),
                           ),
                         ),
-                        TextButton(
-                          onPressed: episodes.isEmpty
-                              ? null
-                              : () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => BrowsePage(
-                                      server: widget.server,
-                                      title:
-                                          '${item.localizedName(context.strings)} · ${seasons.where((s) => s.id == seasonId).firstOrNull?.localizedName(context.strings) ?? context.tr('剧集')}',
-                                      backdrop: backdrop,
-                                      fetch: fullCollectionPages(
-                                        (scope) => api.episodes(
-                                          item.id,
-                                          seasonId,
-                                          scope,
+                        Flexible(
+                          flex: tv ? 0 : 1,
+                          child: Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: TextButton(
+                              onPressed: episodes.isEmpty
+                                  ? null
+                                  : () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => BrowsePage(
+                                          server: widget.server,
+                                          title:
+                                              '${item.localizedName(context.strings)} · ${seasons.where((s) => s.id == seasonId).firstOrNull?.localizedName(context.strings) ?? context.tr('剧集')}',
+                                          backdrop: backdrop,
+                                          fetch: fullCollectionPages(
+                                            (scope) => api.episodes(
+                                              item.id,
+                                              seasonId,
+                                              scope,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                          child: Text(context.tr('查看全部')),
+                              child: Text(
+                                context.tr('查看全部'),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -689,6 +833,17 @@ class _DetailPageState extends State<DetailPage>
                         ),
                         child: ListView.separated(
                           key: ValueKey(seasonId),
+                          controller: _episodeScroll ??= ScrollController(
+                            keepScrollOffset: false,
+                            initialScrollOffset: app.flag('smartContinuation')
+                                ? (episodeWidth + 12) *
+                                      episodes
+                                          .indexWhere(
+                                            (e) => e.id == _target?.id,
+                                          )
+                                          .clamp(0, episodes.length)
+                                : 0,
+                          ),
                           scrollCacheExtent: tv
                               ? const ScrollCacheExtent.viewport(.5)
                               : null,
@@ -877,7 +1032,9 @@ class _DetailPageState extends State<DetailPage>
                 enabled:
                     !TvMode.usesLightweightRendering(context) &&
                     Theme.of(context).platform == TargetPlatform.android,
-                child: const Row(children: [GlassBackButton(), Spacer()]),
+                child: Row(
+                  children: [const GlassBackButton(), const Spacer(), more],
+                ),
               ),
             ),
           ],
