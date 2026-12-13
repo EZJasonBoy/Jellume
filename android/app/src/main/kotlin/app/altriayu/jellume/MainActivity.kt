@@ -130,6 +130,22 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "isTelevision") {
                     result.success(isTelevision())
+                } else if (call.method == "appInfo") {
+                    @Suppress("DEPRECATION")
+                    val info = packageManager.getPackageInfo(packageName, 0)
+                    val build = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
+                    result.success(mapOf("version" to info.versionName, "build" to build.toString()))
+                } else if (call.method == "openDiscussion") {
+                    val link = android.net.Uri.parse("https://t.me/AltriaJellume")
+                    val opened = try {
+                        startActivity(Intent(Intent.ACTION_VIEW, link))
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        false
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    result.success(opened)
                 } else if (call.method == "getModel") {
                     result.success(Build.MODEL)
                 } else {

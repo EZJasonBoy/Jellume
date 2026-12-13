@@ -29,8 +29,11 @@ void main() {
       tester
           .widgetList<SettingsGroup>(find.byType(SettingsGroup))
           .map((group) => group.children.length),
-      [2, 3, 5],
+      [2, 3, 5, 1],
     );
+    await tester.ensureVisible(find.text('Jellume'));
+    await tester.pumpAndSettle();
+    expect(find.text('关于').hitTestable(), findsOneWidget);
     expect(
       tester.getBottomLeft(find.text('Jellume')).dy,
       lessThan(tester.getTopLeft(find.byType(TabBarGlass)).dy),

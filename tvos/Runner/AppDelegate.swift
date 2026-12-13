@@ -12,6 +12,21 @@ import video_player_tvos
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    let device = FlutterMethodChannel(name: "app.altriayu.jellume/device",
+                                      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    device.setMethodCallHandler { call, result in
+      switch call.method {
+      case "appInfo":
+        let info = Bundle.main.infoDictionary
+        result(["version": info?["CFBundleShortVersionString"] as? String ?? "—",
+                "build": info?["CFBundleVersion"] as? String ?? "—"])
+      case "openDiscussion":
+        let link = URL(string: "https://t.me/AltriaJellume")!
+        UIApplication.shared.open(link, options: [:]) { result($0) }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let storage = FlutterMethodChannel(name: "app.altriayu.jellume/storage",
                                        binaryMessenger: engineBridge.applicationRegistrar.messenger())

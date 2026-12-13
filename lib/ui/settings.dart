@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as liquid;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -38,6 +40,7 @@ const _sections = [
     'danmaku': ('弹幕', CupertinoIcons.text_bubble),
     'ai': ('AI 配置', CupertinoIcons.sparkles),
   },
+  {'about': ('关于', CupertinoIcons.info_circle)},
 ];
 final settingGroups = Map<String, (String, IconData)>.unmodifiable({
   for (final section in _sections) ...section,
@@ -327,6 +330,54 @@ class SettingsDetail extends StatefulWidget {
 }
 
 class _SettingsDetailState extends State<SettingsDetail> {
+  static const _device = MethodChannel('app.altriayu.jellume/device');
+  late final _appInfo = _device.invokeMapMethod<String, String>('appInfo');
+
+  Widget _infoRow(String label, String key) => FutureBuilder(
+    future: _appInfo,
+    builder: (context, snapshot) => ListTile(
+      title: Text(context.tr(label)),
+      subtitle: Text(snapshot.data?[key] ?? (snapshot.hasError ? '—' : '…')),
+    ),
+  );
+
+  Future<void> _joinDiscussion() async {
+    try {
+      if (await _device.invokeMethod<bool>('openDiscussion') == true) return;
+    } on MissingPluginException {
+      // Fall back to the QR code on platforms without a link handler.
+    } on PlatformException {
+      // The system could not launch the link.
+    }
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.tr('用手机扫码加入 Telegram 讨论组')),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset(
+              'assets/telegram.png',
+              width: 200,
+              filterQuality: FilterQuality.none,
+            ),
+            const SizedBox(height: 12),
+            const Text('@AltriaJellume'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.tr('关闭')),
+          ),
+        ],
+      ),
+    );
+  }
+
   late final _isDuo = PlaybackFullscreen.isDuoDevice();
 
   TextStyle? get rowStyle => Theme.of(context).textTheme.bodyLarge;
@@ -497,6 +548,22 @@ class _SettingsDetailState extends State<SettingsDetail> {
     final appleTv = TvMode.isAppleTv(context);
     final touch = _supportsTouchControls(context);
     final List<_SettingSection> sections = switch (widget.group) {
+      'about' => [
+        _SettingSection('Jellume', [
+          _infoRow('应用版本', 'version'),
+          _infoRow('构建号', 'build'),
+          ListTile(
+            title: Text(context.tr('开发者')),
+            subtitle: const Text('Altria Yu'),
+          ),
+          ListTile(
+            title: Text(context.tr('加入讨论组')),
+            subtitle: const Text('Telegram · @AltriaJellume'),
+            trailing: const Icon(CupertinoIcons.arrow_up_right_square),
+            onTap: _joinDiscussion,
+          ),
+        ]),
+      ],
       'general' => [
         _SettingSection(context.tr('个性化'), [
           choices(app, 'language', context.tr('语言'), [
