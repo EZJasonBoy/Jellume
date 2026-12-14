@@ -110,6 +110,35 @@ Future<void> _press(WidgetTester tester, LogicalKeyboardKey key) async {
 
 void main() {
   for (final appleTv in [false, true]) {
+    testWidgets('TV version picker restores focus (appleTv=$appleTv)', (
+      tester,
+    ) async {
+      final api = _DetailApi(
+        MediaItem({
+          ...media('Film').data,
+          'MediaSources': [
+            {'Id': 'one', 'Name': '1080p'},
+            {'Id': 'two', 'Name': '4K'},
+          ],
+        }),
+      );
+      await _open(tester, api, appleTv: appleTv);
+      final picker = find.byType(GlassPicker<String>);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expect(_focused(picker), isTrue);
+      await _press(tester, LogicalKeyboardKey.select);
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expect(_focused(find.widgetWithText(ListTile, '4K')), isTrue);
+      await _press(tester, LogicalKeyboardKey.select);
+      expect(_focused(picker), isTrue);
+      expect(tester.widget<GlassPicker<String>>(picker).value, 'two');
+      await _press(tester, LogicalKeyboardKey.select);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_focused(picker), isTrue);
+      expect(tester.widget<GlassPicker<String>>(picker).value, 'two');
+    });
+
     testWidgets('TV restart returns focus to its trigger (appleTv=$appleTv)', (
       tester,
     ) async {

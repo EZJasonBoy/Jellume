@@ -109,6 +109,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
   final T? value;
   final ValueChanged<T> onChanged;
   final bool showTitle;
+  final int? valueMaxLines;
   const GlassPicker({
     super.key,
     required this.title,
@@ -116,6 +117,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.showTitle = true,
+    this.valueMaxLines,
   });
 
   Future<void> open(BuildContext context) async {
@@ -185,6 +187,8 @@ class GlassPicker<T extends Object> extends StatelessWidget {
                 fit: showTitle ? FlexFit.tight : FlexFit.loose,
                 child: Text(
                   options[value] ?? title,
+                  maxLines: valueMaxLines,
+                  overflow: valueMaxLines == null ? null : TextOverflow.ellipsis,
                   textAlign: showTitle ? TextAlign.end : TextAlign.start,
                   style: TextStyle(
                     color: foreground,

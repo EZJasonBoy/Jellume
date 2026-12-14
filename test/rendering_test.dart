@@ -60,8 +60,8 @@ void main() {
           ...media('Film').data,
           'UserData': {'PlaybackPositionTicks': 200000000},
           'MediaSources': [
-            {'Id': 'first', 'Name': 'Edition A'},
-            {'Id': 'second', 'Name': 'Edition B'},
+            {'Id': 'first', 'Name': '1080p'},
+            {'Id': 'second', 'Name': '1080p', 'Size': 1073741824},
           ],
         }),
       );
@@ -91,9 +91,16 @@ void main() {
       expect(find.text('标记为已观看'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.tap(find.text('媒体版本'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Edition B').last);
+      expect(find.widgetWithText(SheetHeader, '媒体版本'), findsOneWidget);
+      expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, '1080p #1'))
+            .selected,
+        isTrue,
+      );
+      await tester.tap(find.widgetWithText(ListTile, '1080p #2 · 1.0 GB'));
       await tester.pumpAndSettle();
       await tester.tap(restart);
       final page = popPlayerRoute(tester.element(restart));

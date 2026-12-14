@@ -1,5 +1,29 @@
 part of 'detail.dart';
 
+Map<String, String> _sourceOptions(BuildContext context, List<Json> sources) {
+  String name(Json source) {
+    final title = string(source['Name']).trim();
+    final container = string(source['Container']).trim();
+    if (title.isNotEmpty) return title;
+    return container.isEmpty ? context.tr('媒体文件') : container;
+  }
+
+  final names = sources.map(name).toList();
+  final seen = <String>{};
+  final duplicates = names.where((title) => !seen.add(title)).toSet();
+  final options = <String, String>{};
+  for (final (index, source) in sources.indexed) {
+    final title = names[index];
+    options[string(source['Id'])] = duplicates.contains(title)
+        ? [
+            '$title #${index + 1}',
+            formatSize(number(source['Size'])),
+          ].where((part) => part.isNotEmpty).join(' · ')
+        : title;
+  }
+  return options;
+}
+
 class SourceInformation extends StatelessWidget {
   final Json source, fallback;
   final bool expanded;

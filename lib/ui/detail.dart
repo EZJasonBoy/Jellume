@@ -652,24 +652,17 @@ class _DetailPageState extends State<DetailPage>
                   if (item.sources.length > 1)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
-                      child: DropdownButtonFormField<String>(
-                        initialValue: sourceId,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: context.tr('媒体版本'),
+                      child: Glass(
+                        effect: GlassEffect.panel,
+                        radius: 22,
+                        padding: EdgeInsets.zero,
+                        child: GlassPicker<String>(
+                          title: context.tr('媒体版本'),
+                          value: sourceId,
+                          options: _sourceOptions(context, item.sources),
+                          valueMaxLines: 2,
+                          onChanged: (id) => setState(() => sourceId = id),
                         ),
-                        items: item.sources
-                            .map(
-                              (s) => DropdownMenuItem(
-                                value: string(s['Id']),
-                                child: Text(
-                                  string(s['Name'], string(s['Container'])),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) => setState(() => sourceId = v),
                       ),
                     ),
                   if (!tv && item.genres.isNotEmpty)
