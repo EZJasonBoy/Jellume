@@ -45,7 +45,11 @@ class _DetailPageState extends State<DetailPage>
       episodesLoading = false,
       overviewExpanded = false;
   Object? error, episodeError, similarError;
-  List<MediaItem> seasons = [], episodes = [], similar = [];
+  List<MediaItem> seasons = [], similar = [];
+  MediaPager? _episodePager;
+  List<MediaItem> get episodes => _episodePager?.items ?? const [];
+  bool _locating = false;
+  bool _browsingEpisodes = false;
   String? seasonId, sourceId;
   List<MediaItem> _series = [];
   MediaItem? _target;
@@ -58,6 +62,7 @@ class _DetailPageState extends State<DetailPage>
     if (!active) {
       scope.cancel();
       episodeScope.cancel();
+      _episodePager?.pause();
       return;
     }
     if (!initialized || detailsPending) {
@@ -71,8 +76,10 @@ class _DetailPageState extends State<DetailPage>
               AppScope.read(context).historyRevision(widget.server)) {
         _locate = true;
         loadEpisodes();
-      } else if (episodesLoading) {
+      } else if (episodesLoading || _locating) {
         loadEpisodes();
+      } else {
+        _episodePager?.resume();
       }
       if (similarPending) loadSimilar();
     }
@@ -152,77 +159,150 @@ class _DetailPageState extends State<DetailPage>
     final api = app.api(widget.server);
     final smart = app.flag('smartContinuation');
     _historyRevision = app.historyRevision(widget.server);
+    _browsingEpisodes = false;
+    _locating = _locate && smart;
+    if (_locating) {
+      _series = [];
+      seasonId =
+          seasons.where((s) => (s.episodeNumber ?? 0) > 0).firstOrNull?.id ??
+          seasonId;
+    }
+    // Let the shelf render while the lightweight cross-season index loads.
+    var firstPage = _startSeason(api, seasonId!);
+    MediaItem? preferred;
+    if (_locating) {
+      try {
+        final all = await seriesEpisodes(api, media.id, work);
+        if (!mounted || work.cancelled || app.active != widget.server) return;
+        _series = all.where((e) => e.seriesId == media.id).toList();
+        preferred = continuationTarget(
+          _series.map((e) => app.current(widget.server, e)),
+        );
+      } catch (_) {
+        if (!mounted || work.cancelled || app.active != widget.server) return;
+      }
+      _locating = false;
+      final candidate = preferred;
+      final season =
+          seasons
+              .where(
+                (s) =>
+                    s.id == candidate?.data['SeasonId'] ||
+                    s.id == candidate?.parentId,
+              )
+              .firstOrNull ??
+          seasons
+              .where(
+                (s) =>
+                    candidate != null &&
+                    s.episodeNumber == candidate.seasonNumber,
+              )
+              .firstOrNull;
+      if (!_browsingEpisodes && season != null && season.id != seasonId) {
+        firstPage = _startSeason(api, season.id);
+      }
+    }
+    await firstPage;
+    if (!mounted || work.cancelled || app.active != widget.server) return;
+    final target = preferred;
+    if (target == null) {
+      setState(() => _target = _seasonTarget());
+    } else {
+      final index = episodes.indexWhere((e) => e.id == target.id);
+      setState(() {
+        _target = index < 0
+            ? target
+            : app.current(widget.server, episodes[index]);
+      });
+      final scroll = _episodeScroll;
+      if (!_browsingEpisodes &&
+          index >= 0 &&
+          scroll != null &&
+          scroll.hasClients) {
+        scroll.jumpTo(
+          (index * _episodeStride).clamp(0.0, scroll.position.maxScrollExtent),
+        );
+      }
+    }
+    if (_restoreAfterRefresh == work) {
+      _restoreAfterRefresh = null;
+      _restoreRestartFocus(afterRefresh: true);
+    }
+  }
+
+  double _episodeStride = 0;
+
+  Future<void> _startSeason(MediaApi api, String season) async {
+    _episodePager?.dispose();
+    _episodeScroll?.dispose();
+    _episodeScroll = null;
+    final app = AppScope.read(context);
+    final pager = _episodePager = MediaPager((offset, scope) async {
+      final page = await api.episodes(media.id, season, offset, scope);
+      if (!mounted || app.active != widget.server) throw const Cancelled();
+      return page;
+    }, batchSize: MediaApi.episodePageSize);
     setState(() {
+      seasonId = season;
       _target = null;
-      episodes = [];
       episodesLoading = true;
       episodeError = null;
     });
-    try {
-      MediaItem? preferred;
-      if (_locate && smart) {
-        try {
-          final all = await seriesEpisodes(api, media.id, work);
-          work.check();
-          if (!mounted || app.active != widget.server) return;
-          _series = all.where((e) => e.seriesId == media.id).toList();
-          preferred = continuationTarget(
-            _series.map((e) => app.current(widget.server, e)),
-          );
-        } catch (_) {
-          work.check();
-          _series = [];
-        }
-        if (!mounted || app.active != widget.server) return;
-        final candidate = preferred;
-        final season =
-            seasons
-                .where(
-                  (s) =>
-                      s.id == candidate?.data['SeasonId'] ||
-                      s.id == candidate?.parentId,
-                )
-                .firstOrNull ??
-            seasons
-                .where(
-                  (s) =>
-                      candidate != null &&
-                      s.episodeNumber == candidate.seasonNumber,
-                )
-                .firstOrNull ??
-            seasons.where((s) => (s.episodeNumber ?? 0) > 0).firstOrNull;
-        if (season != null) setState(() => seasonId = season.id);
-      }
-      final result = await api.episodes(media.id, seasonId, work);
-      work.check();
-      if (mounted && app.active == widget.server) {
-        final current = result.items
-            .map((e) => app.current(widget.server, e))
-            .toList();
-        final selected =
-            current.where((e) => e.id == preferred?.id).firstOrNull ??
-            (smart ? continuationTarget(current) : null) ??
-            current.where((e) => !e.played).firstOrNull ??
-            current.firstOrNull;
-        _episodeScroll?.dispose();
-        _episodeScroll = null;
-        setState(() {
-          _target = selected;
-          episodes = result.items;
-          episodesLoading = false;
-        });
-        if (_restoreAfterRefresh == work) {
-          _restoreAfterRefresh = null;
-          _restoreRestartFocus(afterRefresh: true);
-        }
-      }
-    } catch (e) {
-      if (mounted && !work.cancelled) {
-        setState(() {
-          episodeError = e;
-          episodesLoading = false;
-        });
-      }
+    await pager.load();
+    if (!mounted || pager.disposed || !pager.active) return;
+    if (app.active != widget.server) return;
+    setState(() {
+      episodesLoading = false;
+      episodeError = pager.error;
+    });
+    pager.addListener(_episodesChanged);
+    _prefetchAfterLayout();
+  }
+
+  MediaItem? _seasonTarget() {
+    final app = AppScope.read(context);
+    final current = episodes.map((e) => app.current(widget.server, e)).toList();
+    if (app.flag('smartContinuation')) {
+      final sameSeason = _series.where(
+        (e) => e.data['SeasonId'] == seasonId || e.parentId == seasonId,
+      );
+      final target =
+          continuationTarget(
+            sameSeason.map((e) => app.current(widget.server, e)),
+          ) ??
+          continuationTarget(current);
+      if (target != null) return target;
+    }
+    return current.where((e) => !e.played).firstOrNull ?? current.firstOrNull;
+  }
+
+  void _episodesChanged() {
+    if (!mounted || AppScope.read(context).active != widget.server) return;
+    setState(() => episodeError = _episodePager!.error);
+    _prefetchAfterLayout();
+  }
+
+  void _prefetchAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _prefetchEpisodes();
+    });
+  }
+
+  void _prefetchEpisodes() {
+    final scroll = _episodeScroll;
+    final pager = _episodePager;
+    if (!isPageActive ||
+        pager == null ||
+        !pager.canPrefetch ||
+        AppScope.read(context).active != widget.server) {
+      return;
+    }
+    if (episodes.isEmpty ||
+        (scroll != null &&
+            scroll.hasClients &&
+            scroll.position.hasContentDimensions &&
+            scroll.position.extentAfter < 3 * _episodeStride)) {
+      pager.load();
     }
   }
 
@@ -275,7 +355,9 @@ class _DetailPageState extends State<DetailPage>
                   app.flag('smartContinuation') &&
                   _series.any((e) => e.id == target.id)
               ? _series
-              : episodes,
+              : _episodePager?.complete == true
+              ? episodes
+              : const [],
         ),
       ),
     );
@@ -283,7 +365,7 @@ class _DetailPageState extends State<DetailPage>
     setState(() {});
     if (restoreRestart) {
       // A history refresh temporarily removes the series resume target.
-      if (episodesLoading) _restoreAfterRefresh = episodeScope;
+      if (episodesLoading || _locating) _restoreAfterRefresh = episodeScope;
       _restoreRestartFocus();
     }
   }
@@ -327,6 +409,7 @@ class _DetailPageState extends State<DetailPage>
     favoriteRequest?.cancel();
     scope.cancel();
     episodeScope.cancel();
+    _episodePager?.dispose();
     super.dispose();
   }
 
@@ -343,6 +426,7 @@ class _DetailPageState extends State<DetailPage>
     )!;
     final api = app.api(widget.server);
     final item = app.current(widget.server, media);
+    final selectedSeason = seasonId;
     final backdrop = app.flag('showPreviewImage')
         ? api.artwork(item, 'Backdrop', 1920)
         : null;
@@ -385,6 +469,7 @@ class _DetailPageState extends State<DetailPage>
     final episodeWidth = tv
         ? (size.width * .18).clamp(164.0, appleTv ? 320.0 : 288.0)
         : 235.0;
+    _episodeStride = episodeWidth + 12;
     final personWidth = tv ? (size.width * .16).clamp(142.0, 260.0) : null;
     final tvInset = (size.width * .055 - 20).clamp(0.0, double.infinity);
     final similarWidth = appleTv ? 178.0 : 130.0;
@@ -777,15 +862,16 @@ class _DetailPageState extends State<DetailPage>
                                         builder: (_) => BrowsePage(
                                           server: widget.server,
                                           title:
-                                              '${item.localizedName(context.strings)} · ${seasons.where((s) => s.id == seasonId).firstOrNull?.localizedName(context.strings) ?? context.tr('剧集')}',
+                                              '${item.localizedName(context.strings)} · ${seasons.where((s) => s.id == selectedSeason).firstOrNull?.localizedName(context.strings) ?? context.tr('剧集')}',
                                           backdrop: backdrop,
-                                          fetch: fullCollectionPages(
-                                            (scope) => api.episodes(
-                                              item.id,
-                                              seasonId,
-                                              scope,
-                                            ),
-                                          ),
+                                          pageSize: MediaApi.episodePageSize,
+                                          fetch: (offset, scope) =>
+                                              api.episodes(
+                                                item.id,
+                                                selectedSeason,
+                                                offset,
+                                                scope,
+                                              ),
                                         ),
                                       ),
                                     ),
@@ -808,7 +894,9 @@ class _DetailPageState extends State<DetailPage>
                       InlineStatus(
                         StatusKind.error,
                         readableError(episodeError!, context.strings),
-                        retry: loadEpisodes,
+                        retry: episodes.isEmpty
+                            ? loadEpisodes
+                            : () => _episodePager?.load(),
                       ),
                     if (!episodesLoading &&
                         episodes.isEmpty &&
@@ -824,35 +912,50 @@ class _DetailPageState extends State<DetailPage>
                           episodeWidth,
                           landscape: true,
                         ),
-                        child: ListView.separated(
-                          key: ValueKey(seasonId),
-                          controller: _episodeScroll ??= ScrollController(
-                            keepScrollOffset: false,
-                            initialScrollOffset: app.flag('smartContinuation')
-                                ? (episodeWidth + 12) *
-                                      episodes
-                                          .indexWhere(
-                                            (e) => e.id == _target?.id,
-                                          )
-                                          .clamp(0, episodes.length)
-                                : 0,
-                          ),
-                          scrollCacheExtent: tv
-                              ? const ScrollCacheExtent.viewport(.5)
-                              : null,
-                          scrollDirection: Axis.horizontal,
-                          itemCount: episodes.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 12),
-                          itemBuilder: (context, i) => SizedBox(
-                            width: episodeWidth,
-                            child: MediaCard(
-                              server: widget.server,
-                              item: episodes[i],
-                              landscape: true,
-                              onTap: () => openMedia(
-                                context,
-                                widget.server,
-                                episodes[i],
+                        child: Focus(
+                          canRequestFocus: false,
+                          onFocusChange: (focused) {
+                            if (focused) _browsingEpisodes = true;
+                          },
+                          child: NotificationListener<ScrollUpdateNotification>(
+                            onNotification: (event) {
+                              _browsingEpisodes = true;
+                              _prefetchEpisodes();
+                              return false;
+                            },
+                            child: ListView.separated(
+                              key: ObjectKey(_episodePager),
+                              controller: _episodeScroll ??= ScrollController(
+                                keepScrollOffset: false,
+                                initialScrollOffset:
+                                    app.flag('smartContinuation')
+                                    ? (episodeWidth + 12) *
+                                          episodes
+                                              .indexWhere(
+                                                (e) => e.id == _target?.id,
+                                              )
+                                              .clamp(0, episodes.length)
+                                    : 0,
+                              ),
+                              scrollCacheExtent: tv
+                                  ? const ScrollCacheExtent.viewport(.5)
+                                  : null,
+                              scrollDirection: Axis.horizontal,
+                              itemCount: episodes.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 12),
+                              itemBuilder: (context, i) => SizedBox(
+                                width: episodeWidth,
+                                child: MediaCard(
+                                  server: widget.server,
+                                  item: episodes[i],
+                                  landscape: true,
+                                  onTap: () => openMedia(
+                                    context,
+                                    widget.server,
+                                    episodes[i],
+                                  ),
+                                ),
                               ),
                             ),
                           ),

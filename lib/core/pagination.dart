@@ -86,7 +86,7 @@ PageFetcher chainedPages(
   };
 }
 
-/// Similar/season endpoints support fetching the entire collection. Keep that
+/// Similar endpoints support fetching the entire collection. Keep that
 /// full result separate from its bounded grid presentation, and refetch on a
 /// refresh instead of reusing the twelve preview cards from the detail page.
 PageFetcher fullCollectionPages(

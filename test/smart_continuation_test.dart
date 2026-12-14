@@ -83,6 +83,7 @@ class _Api extends FixtureApi {
   Future<MediaPage> episodes(
     String id,
     String? season,
+    int offset,
     RequestScope scope,
   ) async {
     selected = season;
@@ -332,6 +333,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(api.requested, isNotNull);
+      expect(api.selected, 'season-1');
       if (change == 'season') {
         tester
             .widget<GlassPicker<String>>(find.byType(GlassPicker<String>))
@@ -347,11 +349,10 @@ void main() {
       }
       await tester.pump();
       await tester.pump();
-      expect(api.selected, switch (change) {
-        'season' => 'season-4',
-        'failure' => 'season-1',
-        _ => null,
-      });
+      expect(api.selected, change == 'season' ? 'season-4' : 'season-1');
+      if (change == 'account') {
+        expect(find.text('S01E01 · 00:10'), findsNothing);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

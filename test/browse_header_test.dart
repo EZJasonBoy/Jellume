@@ -37,6 +37,7 @@ class _SeriesDetailFixtureApi extends FixtureApi {
   Future<MediaPage> episodes(
     String id,
     String? season,
+    int offset,
     RequestScope scope,
   ) async => MediaPage(episodeList, episodeList.length);
 }

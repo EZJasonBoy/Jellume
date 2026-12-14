@@ -74,6 +74,7 @@ class _GlassFixtureApi extends FixtureApi {
   Future<MediaPage> episodes(
     String id,
     String? season,
+    int offset,
     RequestScope scope,
   ) async => MediaPage([media('Episode $season')], 1);
 

@@ -362,14 +362,24 @@ class MediaApi {
           scope: scope,
         ),
       );
+  static const episodePageSize = 24;
+
   Future<MediaPage> episodes(
     String id,
     String? season,
+    int offset,
     RequestScope scope,
   ) async => MediaPage.parse(
     await get(
       '/Shows/${Uri.encodeComponent(id)}/Episodes',
-      params: {'UserId': server.userId, 'SeasonId': season, 'Fields': fields},
+      params: {
+        'UserId': server.userId,
+        'SeasonId': season,
+        'StartIndex': offset,
+        'Limit': episodePageSize,
+        'EnableTotalRecordCount': true,
+        'Fields': 'Overview,PrimaryImageAspectRatio,SeriesName',
+      },
       scope: scope,
     ),
   );
