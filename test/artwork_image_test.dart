@@ -146,6 +146,28 @@ void registerArtworkImageTests({Future<void> Function(String)? capture}) {
   testWidgets(
     'cached posters and cache controls fit phone/tablet and large text',
     (tester) async {
+      Future<void> waitForCacheCount(int count) async {
+        final label = find.text('已缓存 $count 张图片 · 0.0 MB');
+        final posters = find.byWidgetPredicate(
+          (widget) => widget is RawImage && widget.image != null,
+        );
+        // Finish decoding all three posters before capturing or clearing.
+        bool ready() =>
+            label.evaluate().isNotEmpty &&
+            (count == 0 || posters.evaluate().length == 3);
+        final elapsed = Stopwatch()..start();
+        // Disk I/O runs in real time even when no frames are scheduled.
+        while (!ready() && elapsed.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(label, findsOneWidget);
+        if (count != 0) expect(posters, findsNWidgets(3));
+      }
+
       late Directory root;
       late ArtworkCache cache;
       late Uint8List png;
@@ -229,14 +251,7 @@ void registerArtworkImageTests({Future<void> Function(String)? capture}) {
               ),
             ),
           );
-          await tester.pumpAndSettle();
-          for (var i = 0; i < 5; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 20)),
-            );
-            await tester.pumpAndSettle();
-          }
-          expect(find.text('已缓存 1 张图片 · 0.0 MB'), findsOneWidget);
+          await waitForCacheCount(1);
           expect(tester.takeException(), isNull);
           if (capture != null) {
             await tester.runAsync(
@@ -244,13 +259,7 @@ void registerArtworkImageTests({Future<void> Function(String)? capture}) {
             );
           }
           await tester.tap(find.text('清空图片缓存'));
-          for (var i = 0; i < 10; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 20)),
-            );
-            await tester.pumpAndSettle();
-          }
-          expect(find.text('已缓存 0 张图片 · 0.0 MB'), findsOneWidget);
+          await waitForCacheCount(0);
           await tester.pumpWidget(const SizedBox.shrink());
         }
       } finally {
