@@ -20,8 +20,8 @@ check_field CFBundleIdentifier app.altriayu.jellume
 check_field CFBundleSupportedPlatforms.0 iPhoneOS
 check_field CFBundleShortVersionString "$VERSION_NAME"
 check_field CFBundleVersion "$VERSION_CODE"
-lipo -verify_arch arm64 "$app/Runner"
-lipo -verify_arch arm64 "$app/Frameworks/App.framework/App"
+lipo "$app/Runner" -verify_arch arm64
+lipo "$app/Frameworks/App.framework/App" -verify_arch arm64
 if [[ -e "$app/embedded.mobileprovision" || -e "$app/_CodeSignature" ]] || codesign -d "$app" 2>/dev/null; then
   echo "Expected an unsigned Runner.app without a provisioning profile" >&2
   exit 1
