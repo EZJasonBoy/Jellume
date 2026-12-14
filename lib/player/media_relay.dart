@@ -18,6 +18,8 @@ class MediaRelay {
   final InternetAddress _bindAddress;
   final String _peer;
   final bool _followRedirects;
+  final Duration _rangeIdleTimeout;
+  static const playerTimeoutSeconds = 45;
   final _path = const Uuid().v4();
   final _clients = <HttpClient>{};
   final void Function(String)? onDiagnostic;
@@ -29,17 +31,23 @@ class MediaRelay {
   HttpServer? _server;
   bool _closed = false;
 
-  MediaRelay.local(MediaApi api, Uri source, Json media, {TvDiskCache? cache})
-    : this._(
-        api,
-        source,
-        media,
-        InternetAddress.loopbackIPv4,
-        InternetAddress.loopbackIPv4.address,
-        true,
-        null,
-        cache,
-      );
+  MediaRelay.local(
+    MediaApi api,
+    Uri source,
+    Json media, {
+    TvDiskCache? cache,
+    Duration rangeIdleTimeout = const Duration(seconds: 8),
+  }) : this._(
+         api,
+         source,
+         media,
+         InternetAddress.loopbackIPv4,
+         InternetAddress.loopbackIPv4.address,
+         true,
+         null,
+         cache,
+         rangeIdleTimeout,
+       );
 
   MediaRelay.forPeer(
     MediaApi api,
@@ -48,7 +56,17 @@ class MediaRelay {
     required InternetAddress bindAddress,
     required String peer,
     void Function(String)? onDiagnostic,
-  }) : this._(api, source, media, bindAddress, peer, false, onDiagnostic, null);
+  }) : this._(
+         api,
+         source,
+         media,
+         bindAddress,
+         peer,
+         false,
+         onDiagnostic,
+         null,
+         const Duration(seconds: 30),
+       );
 
   MediaRelay._(
     this.api,
@@ -59,6 +77,7 @@ class MediaRelay {
     this._followRedirects,
     this.onDiagnostic,
     this._cache,
+    this._rangeIdleTimeout,
   ) : extension = string(media['Container']).split(',').first.toLowerCase(),
       mime = switch (string(media['Container'])
           .split(',')
@@ -166,10 +185,8 @@ class MediaRelay {
         out.statusCode = response.statusCode;
         return;
       }
-      final contentType = response.headers.contentType?.mimeType ?? '';
       if (!{200, 206, 416}.contains(response.statusCode) ||
-          contentType.contains('mpegurl') ||
-          contentType == 'application/dash+xml') {
+          _isPlaylist(response)) {
         out.statusCode = HttpStatus.badGateway;
         return;
       }
@@ -195,7 +212,7 @@ class MediaRelay {
       addResponseHeaders(incoming);
       if (incoming.method == 'GET') {
         await out.addStream(
-          response.timeout(const Duration(seconds: 30)).map((chunk) {
+          _mediaBytes(client, incoming, response).map((chunk) {
             if (chunk.isNotEmpty && !firstRead.isCompleted) {
               firstRead.complete();
             }
@@ -227,6 +244,89 @@ class MediaRelay {
       upstream?.close(force: true);
       _clients.remove(upstream);
     }
+  }
+
+  // Only resume known byte ranges. A server ignoring Range must never make
+  // us append a second copy of the file to a response already in progress.
+  Stream<List<int>> _mediaBytes(
+    HttpClient client,
+    HttpRequest incoming,
+    HttpClientResponse response,
+  ) async* {
+    final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
+        .firstMatch(response.headers.value('content-range') ?? '');
+    if (!_followRedirects || response.statusCode != 206 || bounds == null) {
+      yield* response.timeout(const Duration(seconds: 30));
+      return;
+    }
+    var cursor = int.parse(bounds[1]!);
+    final last = int.parse(bounds[2]!);
+    final total = int.parse(bounds[3]!);
+    final etag = response.headers.value('etag');
+    var end = last;
+    var retries = 0;
+    while (true) {
+      if (cursor > end ||
+          end >= total ||
+          response.statusCode != 206 ||
+          response.headers.value('content-range') !=
+              'bytes $cursor-$end/$total' ||
+          (response.contentLength >= 0 &&
+              response.contentLength != end - cursor + 1) ||
+          (etag != null && response.headers.value('etag') != etag) ||
+          _isPlaylist(response)) {
+        throw const FormatException('Invalid media continuation');
+      }
+      try {
+        await for (final chunk in response.timeout(_rangeIdleTimeout)) {
+          if (chunk.length > end - cursor + 1) {
+            throw const FormatException('Oversized media range');
+          }
+          cursor += chunk.length;
+          yield chunk;
+        }
+      } catch (error) {
+        if (error is! TimeoutException &&
+            error is! SocketException &&
+            error is! HttpException) {
+          rethrow;
+        }
+      }
+      if (_closed || cursor > last) return;
+      if (cursor <= end) {
+        if (++retries > 2) throw const HttpException('Media range stalled');
+        // Refresh the signed URL with a small bounded read, then return to
+        // continuous streaming so healthy playback needs no extra requests.
+        end = (cursor + 512 * 1024 - 1).clamp(cursor, last);
+      } else {
+        end = last;
+      }
+      response = await _openMedia(client, incoming, 'bytes=$cursor-$end');
+    }
+  }
+
+  static bool _isPlaylist(HttpClientResponse response) {
+    final type = response.headers.contentType?.mimeType ?? '';
+    return type.contains('mpegurl') || type == 'application/dash+xml';
+  }
+
+  Uri _redirectTarget(Uri next) {
+    final token = api.server.token;
+    if (next.origin == api.base.origin || token.isEmpty || !next.hasQuery) {
+      return next;
+    }
+    // Proxies may echo the original query. Preserve raw CDN signatures,
+    // including repeated keys, plus signs and the order of escaped values.
+    final parts = next.query.split('&');
+    final kept = parts.where((part) {
+      final split = part.indexOf('=');
+      if (split < 0) return true;
+      final value = part.substring(split + 1);
+      return Uri.decodeQueryComponent(value) != token &&
+          Uri.decodeComponent(value) != token;
+    }).toList();
+    if (kept.length == parts.length) return next;
+    return next.replace(query: kept.join('&'));
   }
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
@@ -272,7 +372,7 @@ class MediaRelay {
         return response;
       }
       await response.drain<void>().timeout(const Duration(seconds: 5));
-      target = next;
+      target = _redirectTarget(next);
     }
   }
 

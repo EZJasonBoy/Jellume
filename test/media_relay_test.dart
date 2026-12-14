@@ -22,6 +22,7 @@ void main() {
       final originHeaders = <String, String?>{};
       final cdnHeaders = <String, String?>{};
 
+      String? cdnQuery;
       origin.listen((req) async {
         originHeaders['x-emby-token'] = req.headers.value('x-emby-token');
         originHeaders['authorization'] = req.headers.value('authorization');
@@ -29,12 +30,13 @@ void main() {
         req.response.statusCode = HttpStatus.movedTemporarily;
         req.response.headers.set(
           HttpHeaders.locationHeader,
-          'http://127.0.0.1:${cdn.port}/direct/video.mkv?sign=temp',
+          'http://127.0.0.1:${cdn.port}/direct/video.mkv?sign=a%2Fb+c&tag=1&${req.uri.query}&tag=2&api_key=cdn',
         );
         await req.response.close();
       });
 
       cdn.listen((req) async {
+        cdnQuery = req.uri.query;
         cdnHeaders['x-emby-token'] = req.headers.value('x-emby-token');
         cdnHeaders['x-emby-authorization'] = req.headers.value(
           'x-emby-authorization',
@@ -64,7 +66,7 @@ void main() {
       );
       final relay = MediaRelay.local(
         api,
-        Uri.parse('http://127.0.0.1:${origin.port}/emby/Videos/1/stream'),
+        Uri.parse('http://127.0.0.1:${origin.port}/emby/Videos/1/stream?api_key=secret-token&ApiKey=secret%2Dtoken'),
         {'Container': 'mkv'},
       );
       addTearDown(relay.close);
@@ -78,6 +80,7 @@ void main() {
       expect(originHeaders['x-emby-token'], 'secret-token');
       expect(originHeaders['range'], 'bytes=0-3');
 
+      expect(cdnQuery, 'sign=a%2Fb+c&tag=1&tag=2&api_key=cdn');
       expect(cdnHeaders['x-emby-token'], isNull);
       expect(cdnHeaders['x-emby-authorization'], isNull);
       expect(cdnHeaders['authorization'], isNull);

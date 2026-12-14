@@ -179,6 +179,15 @@ extension _MobilePlayback on PlaybackSession {
           ? mediaUri
           : await _serveOriginal(mediaUri, selected);
       if (closed || generation != _generation) return;
+      final backend = player.platform;
+      if (backend is NativePlayer) {
+        // Restore media_kit's default when switching back to server HLS.
+        await backend.setProperty(
+          'network-timeout',
+          transcode ? '5' : '${MediaRelay.playerTimeoutSeconds}',
+        );
+        if (closed || generation != _generation) return;
+      }
       _mobileOpened = true;
       await player.open(Media(url.toString(), start: resume), play: play);
       lastPosition = resume;

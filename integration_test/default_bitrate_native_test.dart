@@ -52,6 +52,7 @@ void main() {
     final policyTokens = <String?>[];
     final attempts = <({String item, Json body, String? embyBitrate})>[];
     final staticItems = <String>{};
+    final recoveryRanges = <String?>[];
     final source = <String, dynamic>{
       'Id': 'source',
       'Name': 'Synthetic test source',
@@ -92,6 +93,30 @@ void main() {
         );
       } else if (segments.last == 'stream') {
         staticItems.add(segments[segments.length - 2]);
+        if (segments[segments.length - 2] == 'unknown-network') {
+          final range = request.headers.value('range');
+          recoveryRanges.add(range);
+          if (recoveryRanges.length == 1 && range == 'bytes=0-') {
+            final client = HttpClient();
+            try {
+              final head = await (await client.headUrl(Uri.parse(mediaUrl)))
+                  .close();
+              final size = head.contentLength;
+              await head.drain<void>();
+              request.response
+                ..statusCode = 206
+                ..contentLength = size
+                ..headers.set('content-range', 'bytes 0-${size - 1}/$size');
+              final stalled = await request.response.detachSocket();
+              addTearDown(stalled.destroy);
+              await stalled.flush();
+              // Leave this body idle longer than media_kit's default timeout.
+              return;
+            } finally {
+              client.close(force: true);
+            }
+          }
+        }
         await serveStaticFixture(request, Uri.parse(mediaUrl));
       } else {
         await request.drain<void>();
@@ -201,6 +226,7 @@ void main() {
       List<MediaItem> queue = const [],
     }) async {
       if (find.byType(PlayerPage).evaluate().isNotEmpty) await session().stop();
+      app.servers = [server];
       await app.select(server);
       await tester.pumpWidget(
         shell(
@@ -294,6 +320,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('原画 · 直接播放'), findsNothing);
+    // Closing the quality picker returns to the parent playback menu.
+    await tester.pump(const Duration(milliseconds: 500));
+    if (find.text('媒体版本与码率').evaluate().isNotEmpty) {
+      await tester.tap(find.byTooltip('关闭').last);
+      await tester.pump(const Duration(milliseconds: 500));
+    }
     debugPrint('Verified fixed bitrate menu selection');
     policies['allow'] = {
       'Policy': {'EnableVideoPlaybackTranscoding': false},
@@ -345,6 +377,9 @@ void main() {
     final policyRequests = users.length;
     await start(account('allow'), item('unknown-network'));
     await expectQuality('unknown-network', null);
+    expect(recoveryRanges, contains('bytes=0-524287'));
+    final native = session().player.platform as NativePlayer;
+    expect(double.parse(await native.getProperty('network-timeout')), 45);
     expect(users, hasLength(policyRequests));
   }, timeout: const Timeout(Duration(seconds: 80)));
 }
