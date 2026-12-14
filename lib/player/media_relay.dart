@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
+import '../core/client_identity.dart';
 import '../core/models.dart';
 import 'tv_disk_cache.dart';
 
@@ -16,6 +17,7 @@ class MediaRelay {
   final String mime, extension;
   final InternetAddress _bindAddress;
   final String _peer;
+  final bool _followRedirects;
   final _path = const Uuid().v4();
   final _clients = <HttpClient>{};
   final void Function(String)? onDiagnostic;
@@ -34,6 +36,7 @@ class MediaRelay {
         media,
         InternetAddress.loopbackIPv4,
         InternetAddress.loopbackIPv4.address,
+        true,
         null,
         cache,
       );
@@ -45,7 +48,7 @@ class MediaRelay {
     required InternetAddress bindAddress,
     required String peer,
     void Function(String)? onDiagnostic,
-  }) : this._(api, source, media, bindAddress, peer, onDiagnostic, null);
+  }) : this._(api, source, media, bindAddress, peer, false, onDiagnostic, null);
 
   MediaRelay._(
     this.api,
@@ -53,6 +56,7 @@ class MediaRelay {
     Json media,
     this._bindAddress,
     this._peer,
+    this._followRedirects,
     this.onDiagnostic,
     this._cache,
   ) : extension = string(media['Container']).split(',').first.toLowerCase(),
@@ -225,18 +229,51 @@ class MediaRelay {
     }
   }
 
+  static const _redirectCodes = {301, 302, 303, 307, 308};
+  static const _maxRedirects = 5;
+
   Future<HttpClientResponse> _openMedia(
     HttpClient client,
     HttpRequest incoming, [
     String? requestedRange,
   ]) async {
-    final request = await client.openUrl(incoming.method, source);
-    request.followRedirects = false;
-    api.resourceHeaders(source).forEach(request.headers.set);
-    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
     final range = requestedRange ?? incoming.headers.value('range');
-    if (range != null) request.headers.set('Range', range);
-    return request.close().timeout(const Duration(seconds: 25));
+    var target = source;
+    for (var hop = 0; ; hop++) {
+      final request = await client.openUrl(incoming.method, target);
+      request.followRedirects = false;
+      final headers = api.resourceHeaders(target);
+      headers.forEach(request.headers.set);
+      if (!headers.containsKey('User-Agent')) {
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          ClientIdentity.userAgent,
+        );
+      }
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (range != null) request.headers.set('Range', range);
+      final response = await request.close().timeout(
+        const Duration(seconds: 25),
+      );
+      if (!_followRedirects ||
+          hop >= _maxRedirects ||
+          !_redirectCodes.contains(response.statusCode)) {
+        return response;
+      }
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      final parsed = location == null || location.isEmpty
+          ? null
+          : Uri.tryParse(location);
+      final next = parsed == null ? null : target.resolveUri(parsed);
+      if (next == null ||
+          !{'http', 'https'}.contains(next.scheme) ||
+          next.host.isEmpty ||
+          next.userInfo.isNotEmpty) {
+        return response;
+      }
+      await response.drain<void>().timeout(const Duration(seconds: 5));
+      target = next;
+    }
   }
 
   void close() {
