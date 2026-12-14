@@ -703,10 +703,10 @@ const messageCatalog = <String, List<String>>{
     '次回の MPV 再生から適用。先読みが 192 MiB または巻き戻しが 64 MiB を超えると一時ディスクキャッシュを使用し、空き容量に応じて縮小します。',
   ],
   '预读缓存上限': ['Read-ahead cache limit', '預讀快取上限', '先読みキャッシュ上限'],
-  '下次播放生效。合计超过 256 MiB 时使用临时磁盘缓存，预留 1 GiB 空间。空间不足时按比例缩小。': [
-    'Applies on next playback. Totals above 256 MiB use temporary disk storage, keeping 1 GiB free. Both limits scale down proportionally when space is low.',
-    '下次播放生效。合計超過 256 MiB 時使用暫存磁碟快取，預留 1 GiB 空間。空間不足時按比例縮小。',
-    '次回の再生時に適用。合計が 256 MiB を超えると、一時ディスクキャッシュを使用し、空き容量を 1 GiB 確保します。容量不足時は比率を保って縮小します。',
+  '下次播放时生效。存储空间不足时，播放器会自动调低缓存上限。': [
+    'Applies the next time you play a video. If storage is low, the player automatically lowers the cache limits.',
+    '下次播放時生效。儲存空間不足時，播放器會自動調低快取上限。',
+    '次回の再生時から適用されます。空き容量が少ない場合は、プレーヤーが自動でキャッシュの上限を引き下げます。',
   ],
   '播放控件': ['Playback controls', '播放控制項', '再生コントロール'],
   '自动隐藏控件': ['Auto-hide controls', '自動隱藏控制項', 'コントロールを自動で隠す'],

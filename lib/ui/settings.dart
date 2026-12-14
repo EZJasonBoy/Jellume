@@ -751,7 +751,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
             context.tr(
               appleTv
                   ? '仅用于 MPV，下次播放生效。预读超过 192 MiB 或回退超过 64 MiB 时使用临时磁盘缓存，空间不足时自动缩小。'
-                  : '下次播放生效。合计超过 256 MiB 时使用临时磁盘缓存，预留 1 GiB 空间。空间不足时按比例缩小。',
+                  : '下次播放时生效。存储空间不足时，播放器会自动调低缓存上限。',
             ),
           ),
         ]),
