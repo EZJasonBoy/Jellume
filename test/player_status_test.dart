@@ -461,6 +461,10 @@ void main() {
                 fit: StackFit.expand,
                 children: [
                   PlaybackTopBar(
+                    castButton: IconButton(
+                      onPressed: () {},
+                      icon: const Icon(Icons.cast),
+                    ),
                     onClose: () {},
                     titleLogo: const SizedBox(height: 40),
                     cacheSpeed: speed,
@@ -478,6 +482,13 @@ void main() {
       await tester.pump();
       expect(find.text('12.4 MB/s'), findsOneWidget);
       expect(find.text('100%'), findsOneWidget);
+      final cast = find.widgetWithIcon(IconButton, Icons.cast);
+      expect(cast.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(cast).left,
+        greaterThanOrEqualTo(tester.getRect(find.text('100%')).right - 0.01),
+      );
+      expect(tester.getSize(cast).width, greaterThanOrEqualTo(44));
       expect(tester.takeException(), isNull);
     });
   });

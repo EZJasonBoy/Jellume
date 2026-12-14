@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -169,11 +168,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final television = TvMode.of(context);
-    _dlnaCastingEnabled =
-        !TvMode.isTelevision(context) &&
-        !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.android ||
-            defaultTargetPlatform == TargetPlatform.iOS);
+    _dlnaCastingEnabled = supportsDlnaCasting(
+      television: TvMode.isTelevision(context),
+    );
     final host = Theme.of(context);
     if (!identical(host, _hostTheme)) {
       _hostTheme = host;
@@ -194,7 +191,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ..addListener(_fullscreenChanged);
     if (!_appleTv) {
       volume.start();
-      battery.start();
+      if (!_tv) battery.start();
     }
     if (_tv) controls = false;
     final app = AppScope.select(context, (s) => s.settings)!;
@@ -585,6 +582,31 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
     } catch (e) {
       if (mounted) toast(context, readableError(e, context.strings));
+    }
+  }
+
+  Future<void> _setDanmaku(bool enabled) async {
+    final current = session!;
+    final media = item;
+    activity();
+    try {
+      await current.app.setSetting('danmakuEnabled', enabled);
+    } on PersistenceError {
+      if (mounted && session == current) toast(context, context.tr('设置保存失败'));
+      return;
+    }
+    if (mounted &&
+        !exiting &&
+        !switching &&
+        session == current &&
+        !current.closed &&
+        item == media &&
+        current.app.active == widget.server &&
+        enabled &&
+        current.app.flag('danmakuEnabled') &&
+        comments.isEmpty &&
+        !danmakuLoading) {
+      await loadDanmaku();
     }
   }
 

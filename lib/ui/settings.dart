@@ -13,6 +13,7 @@ import '../core/models.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
 import '../player/playback_fullscreen.dart';
+import '../player/playback_window.dart';
 import 'components.dart';
 import 'ai_settings.dart';
 import 'artwork_cache_settings.dart';
@@ -378,6 +379,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
     );
   }
 
+  late final _supportsPip = PlaybackWindow.supportsPictureInPicture();
   late final _isDuo = PlaybackFullscreen.isDuoDevice();
 
   TextStyle? get rowStyle => Theme.of(context).textTheme.bodyLarge;
@@ -779,6 +781,18 @@ class _SettingsDetailState extends State<SettingsDetail> {
           toggle(app, 'showSwitchMediaButton', context.tr('显示上一个 / 下一个视频按钮')),
           if (!appleTv)
             toggle(app, 'showScreenshotButton', context.tr('显示截图入口')),
+        ]),
+        _SettingSection(context.tr('移入更多播放设置'), [
+          note(context.tr('开启后，按钮会从播放控制栏移到「…」菜单。')),
+          toggle(app, 'subtitlesInMenu', context.tr('字幕')),
+          toggle(app, 'danmakuInMenu', context.tr('弹幕')),
+          if (touch)
+            FutureBuilder<bool>(
+              future: _supportsPip,
+              builder: (_, available) => available.data == true
+                  ? toggle(app, 'pipInMenu', context.tr('小窗播放'))
+                  : const SizedBox.shrink(),
+            ),
         ]),
       ],
       'gesture' => [

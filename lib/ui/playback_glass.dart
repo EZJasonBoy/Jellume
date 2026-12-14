@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'theme.dart';
 import 'tv_mode.dart';
 
-// Playback uses the controls and colours that preceded the browsing redesign.
+// Keep video overlays independent of the browsing surface brightness.
 ThemeData playbackTheme(ThemeData host) {
   final night = host.brightness == Brightness.dark;
   final foreground = night ? const Color(0xffe7edf7) : const Color(0xff202b3d);
@@ -71,7 +71,7 @@ class PlaybackGlass extends StatefulWidget {
 class _PlaybackGlassState extends State<PlaybackGlass> {
   static final _blur = ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16);
   static final _prominentBlur = ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10);
-  static final _controlBlur = ui.ImageFilter.blur(sigmaX: 2, sigmaY: 2);
+  static final _controlBlur = ui.ImageFilter.blur(sigmaX: 5, sigmaY: 5);
   ui.FragmentShader? shader;
   ui.FragmentProgram? _program;
   ui.ImageFilter? _refraction;
@@ -157,8 +157,10 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
         borderRadius: BorderRadius.circular(widget.radius),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xff4f668b)
-                .withValues(alpha: widget.dark ? .08 : .09),
+            color: widget._overVideo
+                ? const Color(0x33000000)
+                : const Color(0xff4f668b)
+                      .withValues(alpha: widget.dark ? .08 : .09),
             blurRadius: 28,
             offset: const Offset(0, 10),
           ),
@@ -214,8 +216,17 @@ BoxDecoration _playbackDecoration(
             end: Alignment.bottomRight,
             colors: overVideo
                 ? [
+                    Color.lerp(
+                      videoTint,
+                      const Color(0xff30465e),
+                      .38,
+                    )!.withValues(alpha: controlOpacity + .06),
                     videoTint.withValues(alpha: controlOpacity),
-                    videoTint.withValues(alpha: controlOpacity + .06),
+                    Color.lerp(
+                      videoTint,
+                      const Color(0xff1b293d),
+                      .6,
+                    )!.withValues(alpha: controlOpacity + .12),
                   ]
                 : dark
                 ? [
@@ -236,14 +247,14 @@ BoxDecoration _playbackDecoration(
     border: Border.all(
       color: Colors.white.withValues(
         alpha: overVideo && !reduced
-            ? (refracts ? .20 : .40)
+            ? (refracts ? .46 : .54)
             : dark
             ? .22
             : night
             ? .14
             : .8,
       ),
-      width: .8,
+      width: overVideo ? 1 : .8,
     ),
   );
 }

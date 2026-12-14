@@ -1038,6 +1038,8 @@ const messageCatalog = <String, List<String>>{
   '播放失败': ['Playback failed', '播放失敗', '再生に失敗しました'],
   '关闭播放': ['Close playback', '關閉播放', '再生を閉じる'],
   '小窗播放': ['Picture in picture', '小視窗播放', 'ピクチャーインピクチャー'],
+  '移入更多播放设置': ['Move to More playback settings', '移入更多播放設定', 'その他の再生設定に移動'],
+  '开启后，按钮会从播放控制栏移到「…」菜单。': ['Turn on a switch to move that button from the playback bar to the … menu.', '開啟後，按鈕會從播放控制列移到「…」選單。', 'オンにしたボタンは再生コントロールバーから「…」メニューに移動します。'],
   '更多播放设置': ['More playback settings', '更多播放設定', 'その他の再生設定'],
   '横竖屏切换': ['Rotate screen', '切換螢幕方向', '画面の向きを切り替え'],
   '全屏': ['Full screen', '全螢幕', '全画面表示'],

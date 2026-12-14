@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/player/transport_controls.dart';
@@ -26,8 +27,9 @@ void main() {
                 builder: (context) => Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    tvSliderNavigation(
+                    playbackSliderNavigation(
                       context,
+                      play,
                       Slider(
                         focusNode: timeline,
                         value: .5,
@@ -57,11 +59,10 @@ void main() {
         find.descendant(of: row, matching: find.byType(IconButton)),
         findsNWidgets(5),
       );
-      expect(
-        find.descendant(of: row, matching: find.byType(Text)),
-        findsNothing,
-      );
-      final labels = ['快退 5 秒', '上一个视频', '暂停', '下一个视频', '快进 10 秒'];
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('10'), findsOneWidget);
+      expect(tester.getSize(row).height, 64);
+      final labels = ['上一个视频', '快退 5 秒', '暂停', '快进 10 秒', '下一个视频'];
       final centers = labels
           .map((label) => tester.getCenter(find.byTooltip(label)))
           .toList();
@@ -77,22 +78,39 @@ void main() {
 
       play.requestFocus();
       await tester.pumpAndSettle();
+      expect(
+        IconTheme.of(tester.element(find.byIcon(CupertinoIcons.pause_fill)))
+            .color,
+        const Color(0xff182336),
+      );
       await press(LogicalKeyboardKey.select);
       await press(LogicalKeyboardKey.arrowLeft);
       await press(LogicalKeyboardKey.select);
       await press(LogicalKeyboardKey.arrowLeft);
       await press(LogicalKeyboardKey.select);
-      expect(calls, ['pause', 'previous', 'rewind']);
+      expect(calls, ['pause', 'rewind', 'previous']);
       await press(LogicalKeyboardKey.arrowRight);
       await press(LogicalKeyboardKey.arrowRight);
       expect(play.hasFocus, isTrue);
       await press(LogicalKeyboardKey.arrowUp);
       expect(timeline.hasFocus, isTrue);
+      final outline = tester.widget<DecoratedBox>(
+        find
+            .ancestor(
+              of: find.byType(Slider),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      expect(
+        (outline.decoration as BoxDecoration).border,
+        Border.all(color: Colors.white, width: 2),
+      );
       await press(LogicalKeyboardKey.arrowRight);
       expect(calls.last, 'seek');
       await press(LogicalKeyboardKey.arrowDown);
       expect(play.hasFocus, isTrue);
-      await press(LogicalKeyboardKey.arrowRight); // Skip disabled next video.
+      await press(LogicalKeyboardKey.arrowRight);
       await press(LogicalKeyboardKey.select);
       expect(calls.last, 'forward');
     });

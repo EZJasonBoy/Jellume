@@ -264,18 +264,47 @@ void main() {
         () => (first.player.state.position.inMilliseconds - 20000).abs() < 600,
       );
 
-      expect(tester.widget<IconButton>(button('播放')).style, isNull);
+      final play = button('播放');
+      expect(tester.getSize(play), const Size.square(48));
       expect(
-        find.ancestor(
+        find.descendant(
+          of: play,
+          matching: find.byWidgetPredicate(
+            (widget) => switch (widget) {
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(),
+                ),
+              ) => true,
+              _ => false,
+            },
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
           of: find.byType(PlaybackTransportControls),
           matching: find.byType(PlaybackGlass),
         ),
         findsOneWidget,
       );
       expect(
+        find.ancestor(
+          of: find.byType(Slider),
+          matching: find.byType(PlaybackGlass),
+        ),
+        findsNothing,
+      );
+      expect(
         SliderTheme.of(tester.element(find.byType(Slider))).thumbColor,
         isNull,
       );
+      app.settings['showSkipButtons'] = true;
+      page().update();
+      await tester.pump();
+      expect(button('横竖屏切换').hitTestable(), findsOneWidget);
       await capture('player-buffered-progress-portrait');
       final frameBefore = await first.player.screenshot(format: null);
       expect(frameBefore, isNotNull);
@@ -358,6 +387,9 @@ void main() {
       await capture('player-gesture-volume');
       await tester.tap(button('横竖屏切换'));
       await wait(() => playerOrientation() == Orientation.landscape);
+      app.settings['showSkipButtons'] = false;
+      page().update();
+      await tester.pump();
       final landscapeArea = tester.getRect(find.byType(PlaybackGestureSurface));
       expect(
         tester.getCenter(find.byType(PlaybackTransportControls)).dx,
@@ -376,6 +408,19 @@ void main() {
         accent,
       );
       await capture('player-settings-landscape');
+      expect(find.byType(PlaybackTransportControls), findsNothing);
+      final drawer = find.ancestor(
+        of: menuTitle,
+        matching: find.byType(PlaybackGlass),
+      );
+      expect(tester.getSize(drawer).width, lessThan(landscapeArea.width * .6));
+      await tester.tap(find.byKey(const ValueKey('playback-speed')));
+      await wait(() => find.text('播放速度').evaluate().isNotEmpty);
+      await capture('player-speed-landscape');
+      expect(menuTitle, findsNothing);
+      await tester.tap(button('关闭'));
+      await wait(() => menuTitle.evaluate().isNotEmpty);
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(button('关闭'));
       await wait(() => menuTitle.evaluate().isEmpty);
       expectSingleRow();

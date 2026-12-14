@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../ui/components.dart';
+import '../ui/duo_route_geometry.dart';
+import '../ui/playback_glass.dart';
 import '../ui/tv_mode.dart';
 
 Future<void> showPlaybackMenuSheet(
@@ -11,17 +13,54 @@ Future<void> showPlaybackMenuSheet(
   double bottomSpacing = 16,
 }) async {
   final tv = TvMode.of(context);
+  final body = _PlaybackMenuSheetBody(
+    title: title,
+    options: options,
+    bottomSpacing: bottomSpacing,
+  );
+  if (!tv) {
+    final anchor = DuoRouteGeometry.sheetAnchor(context, trigger ?? context);
+    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+      await showGeneralDialog<void>(
+        context: context,
+        useRootNavigator: false,
+        anchorPoint: anchor,
+        barrierDismissible: true,
+        barrierLabel: MaterialLocalizations.of(context)
+            .modalBarrierDismissLabel,
+        barrierColor: Colors.transparent,
+        transitionDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+        transitionBuilder: (_, animation, _, child) => SlideTransition(
+          position: Tween(
+            begin: const Offset(1, 0),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
+          child: child,
+        ),
+        pageBuilder: (_, _, _) => body,
+      );
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        anchorPoint: anchor,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        barrierColor: Colors.transparent,
+        builder: (_) => body,
+      );
+    }
+    return;
+  }
   final owner =
-      tv && trigger != null && ModalRoute.of(trigger) is ModalBottomSheetRoute
+      trigger != null && ModalRoute.of(trigger) is ModalBottomSheetRoute
       ? trigger
       : context;
   await sheet<void>(
     owner,
-    _PlaybackMenuSheetBody(
-      title: title,
-      options: options,
-      bottomSpacing: bottomSpacing,
-    ),
+    body,
     trigger: trigger,
     dark: true,
     effect: GlassEffect.playback,
@@ -103,7 +142,60 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
       ],
     );
     if (!TvMode.of(context)) {
-      return Offstage(offstage: _adjusting, child: body);
+      return Offstage(
+        offstage: _adjusting || ModalRoute.isCurrentOf(context) == false,
+        child: SafeArea(
+          minimum: const EdgeInsets.all(8),
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final side =
+                    MediaQuery.orientationOf(context) ==
+                        Orientation.landscape &&
+                    bounds.maxWidth >= 500;
+                final width = side
+                    ? (bounds.maxWidth * .40).clamp(286.0, 376.0)
+                    : bounds.maxWidth.clamp(0.0, 480.0);
+                return Align(
+                  alignment: side
+                      ? Alignment.centerRight
+                      : Alignment.bottomCenter,
+                  heightFactor: ModalRoute.of(context) is ModalBottomSheetRoute
+                      ? 1
+                      : null,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: width,
+                      minWidth: width,
+                      maxHeight: side
+                          ? bounds.maxHeight
+                          : bounds.maxHeight * .68,
+                    ),
+                    child: PlaybackGlass(
+                      dark: true,
+                      prominent: true,
+                      radius: 26,
+                      padding: EdgeInsets.zero,
+                      child: ListTileTheme.merge(
+                        minVerticalPadding: 6,
+                        horizontalTitleGap: 10,
+                        minLeadingWidth: 24,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                        ),
+                        child: body,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
     }
 
     // Keep the parent scroll position and focused row behind the submenu.

@@ -117,7 +117,9 @@ void main() {
 
     // Home must pause rather than automatically opening a small window.
     await action('home');
-    await delay(600);
+    for (var i = 0; i < 30 && first.player.state.playing; i++) {
+      await delay(100);
+    }
     expect(first.player.state.playing, false);
     expect(window().shouldPause, true);
     expect((await action('pinned'))['pinned'], false);
@@ -127,17 +129,26 @@ void main() {
     await first.player.play();
     await wait(() => first.player.state.playing);
 
-    Future<void> enter() async {
-      // The single-row toolbar can scroll on narrow phones.
-      await tester.ensureVisible(find.byTooltip('小窗播放'));
-      await tester.tap(find.byTooltip('小窗播放'));
+    Future<void> enter({bool fromMenu = false}) async {
+      if (fromMenu) {
+        await app.setSetting('pipInMenu', true);
+        await tester.pump();
+        expect(find.byTooltip('小窗播放'), findsNothing);
+        await tester.ensureVisible(find.byTooltip('更多播放设置'));
+        await tester.tap(find.byTooltip('更多播放设置'));
+        await wait(() => find.text('小窗播放').hitTestable().evaluate().isNotEmpty);
+        await tester.tap(find.text('小窗播放'));
+      } else {
+        await tester.ensureVisible(find.byTooltip('小窗播放'));
+        await tester.tap(find.byTooltip('小窗播放'));
+      }
       await wait(() => window().inPictureInPicture);
       expect(find.byTooltip('关闭播放'), findsNothing);
       expect(find.byTooltip('更多播放设置'), findsNothing);
       expect((await action('pinned'))['pinned'], true);
     }
 
-    await enter();
+    await enter(fromMenu: true);
     await expectAdvancing();
     Future<void> systemPlaying(bool desired) async {
       for (var i = 0; i < 4 && first.player.state.playing != desired; i++) {
@@ -168,23 +179,24 @@ void main() {
     // Verify the same entry/restore path after a fullscreen orientation change.
     await tester.ensureVisible(find.byTooltip('横竖屏切换'));
     await tester.tap(find.byTooltip('横竖屏切换'));
-    await wait(
-      () =>
-          MediaQuery.sizeOf(
-            tester.element(find.byType(PlayerPage)),
-          ).aspectRatio >
-          1,
-    );
+    bool landscape() =>
+        MediaQuery.orientationOf(tester.element(find.byType(PlayerPage))) ==
+        Orientation.landscape;
+    await wait(landscape);
+    await app.setSetting('pipInMenu', false);
+    await tester.pump();
     await enter();
     await expectAdvancing();
     await action('close');
-    await delay(600);
+    for (var i = 0; i < 30 && first.player.state.playing; i++) {
+      await delay(100);
+    }
     expect(first.player.state.playing, false);
     expect(window().shouldPause, true);
     await action('foreground');
     await wait(() => !window().compact);
     expect(first.player.state.playing, false);
-    expect(page().landscape, true);
+    await wait(landscape);
     await tester.tap(find.byTooltip('关闭播放'));
     await wait(() => find.byType(PlayerPage).evaluate().isEmpty);
     expect(first.closed, true);

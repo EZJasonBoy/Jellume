@@ -9,6 +9,7 @@ import '../ui/playback_glass.dart';
 import '../ui/tv_mode.dart';
 import 'battery.dart';
 import 'cache_speed.dart';
+import 'controls_area.dart';
 
 /// Compact horizontal battery icon reflecting charge level and charging state.
 ///
@@ -163,11 +164,13 @@ class _BatteryIconPainter extends CustomPainter {
 class PlaybackStatusBadge extends StatelessWidget {
   final ValueListenable<int> cacheSpeed;
   final PlaybackBattery battery;
+  final Widget? castButton;
 
   const PlaybackStatusBadge({
     super.key,
     required this.cacheSpeed,
     required this.battery,
+    this.castButton,
   });
 
   static const TextStyle _textStyle = TextStyle(
@@ -180,62 +183,75 @@ class PlaybackStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerRight,
-        child: PlaybackGlass.controls(
-          radius: 20,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              ValueListenableBuilder<int>(
-                valueListenable: cacheSpeed,
-                builder: (context, bytesPerSecond, _) => Text(
-                  formatCacheSpeed(bytesPerSecond),
-                  key: const ValueKey('player-top-cache-speed'),
-                  maxLines: 1,
-                  softWrap: false,
-                  style: _textStyle,
+    return PlaybackGlass.controls(
+      radius: 24,
+      padding: EdgeInsets.only(left: 15, right: castButton == null ? 15 : 0),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: IgnorePointer(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ValueListenableBuilder<int>(
+                        valueListenable: cacheSpeed,
+                        builder: (context, bytesPerSecond, _) => Text(
+                          formatCacheSpeed(bytesPerSecond),
+                          key: const ValueKey('player-top-cache-speed'),
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TvMode.isTelevision(context)
+                              ? _textStyle.copyWith(fontSize: 17)
+                              : _textStyle,
+                        ),
+                      ),
+                      ListenableBuilder(
+                        listenable: battery,
+                        builder: (context, _) {
+                          final snapshot = battery.snapshot;
+                          if (snapshot == null) return const SizedBox.shrink();
+                          final label = snapshot.charging
+                              ? context.tr('电量 {0}%，充电中', [snapshot.level])
+                              : context.tr('电量 {0}%', [snapshot.level]);
+                          return Semantics(
+                            label: label,
+                            excludeSemantics: true,
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 10),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  BatteryIcon(snapshot: snapshot),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    '${snapshot.level}%',
+                                    key: const ValueKey(
+                                      'player-battery-percent',
+                                    ),
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: _textStyle,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              ListenableBuilder(
-                listenable: battery,
-                builder: (context, _) {
-                  final snapshot = battery.snapshot;
-                  if (snapshot == null) return const SizedBox.shrink();
-                  final label = snapshot.charging
-                      ? context.tr('电量 {0}%，充电中', [snapshot.level])
-                      : context.tr('电量 {0}%', [snapshot.level]);
-                  return Semantics(
-                    label: label,
-                    excludeSemantics: true,
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 10),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          BatteryIcon(snapshot: snapshot),
-                          const SizedBox(width: 5),
-                          Text(
-                            '${snapshot.level}%',
-                            key: const ValueKey('player-battery-percent'),
-                            maxLines: 1,
-                            softWrap: false,
-                            style: _textStyle,
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ],
+            ),
           ),
-        ),
+          ?castButton,
+        ],
       ),
     );
   }
@@ -244,17 +260,21 @@ class PlaybackStatusBadge extends StatelessWidget {
 /// Top playback bar pinning close button, title logo, cache speed, and battery
 /// to the top edge in both portrait and landscape orientations.
 class PlaybackTopBar extends StatelessWidget {
+  final bool visible;
   final VoidCallback onClose;
   final Widget titleLogo;
   final ValueListenable<int> cacheSpeed;
   final PlaybackBattery battery;
+  final Widget? castButton;
 
   const PlaybackTopBar({
     super.key,
+    this.visible = true,
     required this.onClose,
     required this.titleLogo,
     required this.cacheSpeed,
     required this.battery,
+    this.castButton,
   });
 
   @override
@@ -263,44 +283,51 @@ class PlaybackTopBar extends StatelessWidget {
     return SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: LayoutBuilder(
-            builder: (context, constraints) => Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (!tv) ...[
-                  PlaybackGlass.controls(
-                    radius: 24,
-                    child: IconButton(
-                      tooltip: context.tr('关闭播放'),
-                      onPressed: onClose,
-                      icon: const Icon(CupertinoIcons.xmark),
+        child: PlaybackControlsMotion(
+          top: true,
+          visible: visible,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (!tv) ...[
+                    PlaybackGlass.controls(
+                      radius: 24,
+                      child: IconButton(
+                        tooltip: context.tr('关闭播放'),
+                        onPressed: onClose,
+                        icon: const Icon(CupertinoIcons.chevron_down),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      heightFactor: 1,
+                      child: titleLogo,
                     ),
                   ),
                   const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    heightFactor: 1,
-                    child: titleLogo,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: math.max(
-                      0,
-                      constraints.maxWidth - (tv ? 12 : 72),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: math.max(
+                        0,
+                        castButton == null
+                            ? constraints.maxWidth - (tv ? 12 : 72)
+                            : constraints.maxWidth * .60,
+                      ),
+                    ),
+                    child: PlaybackStatusBadge(
+                      cacheSpeed: cacheSpeed,
+                      battery: battery,
+                      castButton: castButton,
                     ),
                   ),
-                  child: PlaybackStatusBadge(
-                    cacheSpeed: cacheSpeed,
-                    battery: battery,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -321,10 +348,7 @@ class PlaybackLoadingIndicator extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircularProgressIndicator(
-            color: Colors.white,
-            strokeWidth: 2,
-          ),
+          const CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
           const SizedBox(height: 10),
           ValueListenableBuilder<int>(
             valueListenable: cacheSpeed,

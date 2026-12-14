@@ -27,6 +27,18 @@ class PlaybackWindow extends ChangeNotifier with WidgetsBindingObserver {
   bool get compact => inPictureInPicture || transitioning || _entering;
   bool get shouldPause => _nativeReady ? _stopped : _background;
 
+  static Future<bool> supportsPictureInPicture() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      final state = await channel.invokeMethod<Object?>('state');
+      return state is Map && state['supported'] == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<void> start() async {
     WidgetsBinding.instance.addObserver(this);
     didChangeAppLifecycleState(

@@ -2,10 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import '../core/http_transport.dart';
+
+bool supportsDlnaCasting({required bool television}) =>
+    !television &&
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
 
 const _renderer = 'urn:schemas-upnp-org:device:MediaRenderer:';
 const _transport = 'urn:schemas-upnp-org:service:AVTransport:';

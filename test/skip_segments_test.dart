@@ -287,6 +287,7 @@ void main() {
               ),
             ),
           );
+          await tester.pumpAndSettle();
           final button = tester.getRect(find.byKey(key));
           expect(button.right, 788);
           expect(button.left, greaterThan(400));

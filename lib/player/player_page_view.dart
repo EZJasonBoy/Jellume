@@ -129,7 +129,7 @@ extension _PlayerPageView on _PlayerPageState {
                   if (casting == null && s.captions != null)
                     CaptionOverlay(
                       session: s,
-                      controls: localControls && controls,
+                      controls: localControls && controls && (_tv || !menuOpen),
                       adjustingTiming: adjustingTiming,
                     ),
                   if (localControls &&
@@ -264,25 +264,37 @@ extension _PlayerPageView on _PlayerPageState {
                         onAction: s.error is FormatException ? more : null,
                       ),
                     ),
-                  if (localControls &&
-                      (controls || s.error != null || s.loading))
+                  if (localControls)
                     PlaybackTopBar(
+                      visible:
+                          (_tv || !menuOpen) &&
+                          (controls || s.error != null || s.loading),
+                      castButton: _dlnaCastingEnabled
+                          ? Builder(
+                              builder: (trigger) => IconButton(
+                                tooltip: context.tr('DLNA 投屏'),
+                                onPressed: _canControlPlayback
+                                    ? () => cast(trigger)
+                                    : null,
+                                icon: const Icon(Icons.cast, size: 21),
+                              ),
+                            )
+                          : null,
                       onClose: exit,
                       titleLogo: _titleLogo(context, s),
                       cacheSpeed: s.cacheSpeed,
                       battery: battery,
                     ),
-                  if (localControls &&
-                      next == null &&
-                      (controls || skipEnabled) &&
-                      !switching)
+                  if (localControls && next == null && !switching)
                     PlaybackControlsArea(
                       hidden: adjustingTiming,
                       avoidAndroidFold: skipEnabled,
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: PlaybackBottomControls(
-                          padding: EdgeInsets.all(_tv ? 28 : 12),
+                          padding: _tv
+                              ? const EdgeInsets.all(28)
+                              : const EdgeInsets.fromLTRB(12, 0, 12, 6),
                           skip:
                               skipEnabled &&
                                   _canControlPlayback &&
@@ -290,10 +302,8 @@ extension _PlayerPageView on _PlayerPageState {
                                   !adjustingTiming
                               ? _skipButton(s)
                               : null,
-                          visible: controls,
-                          child: PlaybackGlass.controls(
-                            radius: 26,
-                            padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                          visible: controls && (_tv || !menuOpen),
+                          child: PlaybackControlSurface(
                             child: LayoutBuilder(
                               builder: (context, c) {
                                 final rewindSeconds = s.app
@@ -311,6 +321,7 @@ extension _PlayerPageView on _PlayerPageState {
                                         final state = s.player.state;
                                         final accent = glassControlForeground(
                                           Theme.of(context).colorScheme,
+                                          brightness: Brightness.dark,
                                         );
                                         final duration = state
                                             .duration
@@ -320,35 +331,60 @@ extension _PlayerPageView on _PlayerPageState {
                                             drag ??
                                             state.position.inMilliseconds
                                                 .toDouble();
+                                        Widget timestamp(
+                                          Duration value,
+                                        ) => ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            maxWidth: c.maxWidth * .25,
+                                          ),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              clockTime(value),
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                shadows: _tv
+                                                    ? null
+                                                    : const [
+                                                        Shadow(
+                                                          blurRadius: 4,
+                                                          color: Colors.black,
+                                                        ),
+                                                      ],
+                                                fontSize: _tv ? 19 : 13,
+                                                fontWeight: FontWeight.w600,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
                                         return Row(
                                           children: [
-                                            Text(
-                                              clockTime(
-                                                Duration(
-                                                  milliseconds: progress
-                                                      .round(),
-                                                ),
-                                              ),
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 11,
+                                            timestamp(
+                                              Duration(
+                                                milliseconds: progress.round(),
                                               ),
                                             ),
                                             Expanded(
                                               child: SliderTheme(
-                                                data: SliderTheme.of(context).copyWith(
-                                                  trackHeight: 3,
-                                                  thumbShape:
-                                                      const RoundSliderThumbShape(
-                                                        enabledThumbRadius: 5,
-                                                      ),
-                                                  overlayShape:
-                                                      const RoundSliderOverlayShape(
-                                                        overlayRadius: 14,
-                                                      ),
-                                                ),
-                                                child: tvSliderNavigation(
+                                                data: SliderTheme.of(context)
+                                                    .copyWith(
+                                                      trackHeight: _tv ? 6 : 4,
+                                                      thumbShape:
+                                                          RoundSliderThumbShape(
+                                                            enabledThumbRadius:
+                                                                _tv ? 9 : 6,
+                                                          ),
+                                                      overlayShape:
+                                                          const RoundSliderOverlayShape(
+                                                            overlayRadius: 14,
+                                                          ),
+                                                    ),
+                                                child: playbackSliderNavigation(
                                                   context,
+                                                  _tvTransportFocus,
                                                   Slider(
                                                     value: duration <= 0
                                                         ? 0
@@ -395,13 +431,7 @@ extension _PlayerPageView on _PlayerPageState {
                                                 ),
                                               ),
                                             ),
-                                            Text(
-                                              clockTime(state.duration),
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 11,
-                                              ),
-                                            ),
+                                            timestamp(state.duration),
                                           ],
                                         );
                                       },
@@ -470,7 +500,9 @@ extension _PlayerPageView on _PlayerPageState {
                                             }
                                           : null,
                                       actions: [
-                                        if (!_tv && playbackWindow.supported)
+                                        if (!_tv &&
+                                            playbackWindow.supported &&
+                                            !s.app.flag('pipInMenu'))
                                           IconButton(
                                             tooltip: context.tr('小窗播放'),
                                             onPressed:
@@ -483,26 +515,20 @@ extension _PlayerPageView on _PlayerPageState {
                                               Icons.picture_in_picture_alt,
                                             ),
                                           ),
-                                        IconButton(
-                                          tooltip: context.tr('弹幕'),
-                                          onPressed: () {
-                                            s.app.setSetting(
-                                              'danmakuEnabled',
+                                        if (!s.app.flag('danmakuInMenu'))
+                                          IconButton(
+                                            tooltip: context.tr('弹幕'),
+                                            onPressed: () => _setDanmaku(
                                               !s.app.flag('danmakuEnabled'),
-                                            );
-                                            if (comments.isEmpty &&
-                                                s.app.flag('danmakuEnabled')) {
-                                              loadDanmaku();
-                                            }
-                                            activity();
-                                          },
-                                          icon: Icon(
-                                            s.app.flag('danmakuEnabled')
-                                                ? CupertinoIcons.text_bubble
-                                                : CupertinoIcons.bubble_left,
+                                            ),
+                                            icon: Icon(
+                                              s.app.flag('danmakuEnabled')
+                                                  ? CupertinoIcons.text_bubble
+                                                  : CupertinoIcons.bubble_left,
+                                            ),
                                           ),
-                                        ),
-                                        if (_tv || c.maxWidth > 500)
+                                        if ((_tv || c.maxWidth > 500) &&
+                                            !s.app.flag('subtitlesInMenu'))
                                           Builder(
                                             builder: (trigger) => IconButton(
                                               tooltip: context.tr('字幕'),
@@ -522,35 +548,23 @@ extension _PlayerPageView on _PlayerPageState {
                                             ),
                                           ),
                                         ),
-                                        if (_dlnaCastingEnabled &&
-                                            MediaQuery.orientationOf(context) ==
-                                                Orientation.landscape)
-                                          Builder(
-                                            builder: (trigger) => IconButton(
-                                              tooltip: context.tr('DLNA 投屏'),
-                                              onPressed:
-                                                  s.ready && s.error == null
-                                                  ? () => cast(trigger)
-                                                  : null,
-                                              icon: const Icon(Icons.cast),
-                                            ),
-                                          ),
-                                        if (!_tv)
-                                          IconButton(
-                                            tooltip: context.tr(
-                                              _fullscreen.tooltipKey,
-                                            ),
-                                            onPressed: exiting
-                                                ? null
-                                                : fullscreen,
-                                            icon: Icon(
-                                              _fullscreen.showExitIcon
-                                                  ? CupertinoIcons
-                                                        .fullscreen_exit
-                                                  : CupertinoIcons.fullscreen,
-                                            ),
-                                          ),
                                       ],
+                                      fullscreenButton: _tv
+                                          ? null
+                                          : IconButton(
+                                              tooltip: context.tr(
+                                                _fullscreen.tooltipKey,
+                                              ),
+                                              onPressed: exiting
+                                                  ? null
+                                                  : fullscreen,
+                                              icon: Icon(
+                                                _fullscreen.showExitIcon
+                                                    ? CupertinoIcons
+                                                          .fullscreen_exit
+                                                    : CupertinoIcons.fullscreen,
+                                              ),
+                                            ),
                                     ),
                                   ],
                                 );

@@ -108,30 +108,56 @@ extension _PlayerPageOptions on _PlayerPageState {
     builder: (trigger) => ListTile(
       leading: Icon(icon),
       title: Text(title),
-      onTap: () {
-        if (!_tv) Navigator.pop(trigger);
-        open(trigger);
-      },
+      trailing: _tv ? null : const Icon(CupertinoIcons.chevron_right, size: 16),
+      onTap: () => open(trigger),
     ),
   );
 
-  void more([BuildContext? trigger]) {
-    final title = context.tr('播放设置');
-    if (!_tv) {
-      menu(title, _moreOptions(), trigger);
+  // Wait for the drawer to leave the overlay before asking Android to capture the current activity for picture-in-picture.
+  Future<void> _afterMenu(
+    BuildContext row,
+    Future<void> Function() action,
+  ) async {
+    final route = ModalRoute.of(row);
+    final current = session;
+    final media = item;
+    if (route == null || !route.isCurrent || current == null) return;
+    Navigator.pop(row);
+    await route.completed;
+    if (!mounted ||
+        menuOpen ||
+        !_canControlPlayback ||
+        session != current ||
+        item != media ||
+        current.app.active != widget.server ||
+        ModalRoute.isCurrentOf(context) != true) {
       return;
     }
+    await action();
+  }
+
+  void more([BuildContext? trigger]) {
+    final title = context.tr('播放设置');
     final s = session!;
     _presentMenu(
       title,
       StreamBuilder(
         stream: s.player.stream.rate,
         builder: (_, _) => ListenableBuilder(
-          listenable: Listenable.merge([s, queue]),
+          listenable: Listenable.merge([s, queue, playbackWindow, s.app]),
           builder: (_, _) => SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: _moreOptions(),
+              children: [
+                for (final option in _moreOptions())
+                  if (_tv)
+                    Focus(
+                      canRequestFocus: false,
+                      child: TvFocusHighlight(radius: 16, child: option),
+                    )
+                  else
+                    option,
+              ],
             ),
           ),
         ),
@@ -143,7 +169,30 @@ extension _PlayerPageOptions on _PlayerPageState {
   List<Widget> _moreOptions() {
     final s = session!;
     final state = s.player.state;
+    final subtitleButton = playbackSubmenu(
+      CupertinoIcons.captions_bubble,
+      context.tr('字幕'),
+      subtitles,
+    );
     return [
+      if (s.app.flag('subtitlesInMenu')) subtitleButton,
+      if (s.app.flag('danmakuInMenu'))
+        SwitchListTile.adaptive(
+          secondary: const Icon(CupertinoIcons.text_bubble),
+          title: Text(context.tr('弹幕')),
+          value: s.app.flag('danmakuEnabled'),
+          onChanged: _setDanmaku,
+        ),
+      if (!_tv && playbackWindow.supported && s.app.flag('pipInMenu'))
+        Builder(
+          builder: (row) => ListTile(
+            leading: const Icon(Icons.picture_in_picture_alt),
+            title: Text(context.tr('小窗播放')),
+            onTap: _canControlPlayback
+                ? () => _afterMenu(row, enterPictureInPicture)
+                : null,
+          ),
+        ),
       if (item.isEpisode && s.app.flag('smartContinuation'))
         ListTile(
           leading: Icon(
@@ -174,11 +223,7 @@ extension _PlayerPageOptions on _PlayerPageState {
           context.tr('音轨'),
           (trigger) => menus.audio(trigger),
         ),
-      playbackSubmenu(
-        CupertinoIcons.captions_bubble,
-        context.tr('字幕'),
-        subtitles,
-      ),
+      if (!s.app.flag('subtitlesInMenu')) subtitleButton,
       if (_tv && (queue?.items.length ?? 0) > 1)
         playbackSubmenu(
           CupertinoIcons.list_bullet,

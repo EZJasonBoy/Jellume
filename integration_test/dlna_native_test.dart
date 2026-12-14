@@ -18,10 +18,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dlna_fixture.dart';
 
+const fixturePort = int.fromEnvironment(
+  'JELLUME_FIXTURE_PORT',
+  defaultValue: 5277,
+);
 const server = Server(
   id: 'dlna-fixture',
   name: 'Fixture',
-  address: 'http://127.0.0.1:5277/proxy',
+  address: 'http://127.0.0.1:$fixturePort/proxy',
   protocol: 'jellyfin',
   userId: 'fixture-user',
   userName: 'fixture',
@@ -134,9 +138,20 @@ void main() {
     await wait(
       () => session.ready && session.player.state.position.inSeconds > 0,
     );
-    expect(button('DLNA 投屏'), findsNothing);
+    final cast = find.descendant(
+      of: find.byType(PlaybackStatusBadge),
+      matching: button('DLNA 投屏'),
+    );
+    expect(cast.hitTestable(), findsOneWidget);
+    await capture('portrait');
     await tester.tap(button('横竖屏切换'));
-    await wait(() => button('DLNA 投屏').evaluate().isNotEmpty);
+    await wait(
+      () =>
+          MediaQuery.orientationOf(tester.element(find.byType(PlayerPage))) ==
+          Orientation.landscape,
+    );
+    expect(cast.hitTestable(), findsOneWidget);
+    expect(button('DLNA 投屏'), findsOneWidget);
     final buttons = find.descendant(
       of: find.byType(PlaybackTransportControls),
       matching: find.byType(IconButton),
@@ -147,13 +162,39 @@ void main() {
           .map((w) => w.tooltip)
           .toList()
           .reversed
-          .take(3),
-      ['横竖屏切换', 'DLNA 投屏', '更多播放设置'],
+          .take(2),
+      ['横竖屏切换', '更多播放设置'],
     );
     await capture('toolbar');
 
+    await app.setSetting('danmakuInMenu', true);
+    await app.setSetting('subtitlesInMenu', true);
+    await tester.pump();
+    for (final label in ['弹幕', '字幕']) {
+      expect(button(label), findsNothing);
+    }
+    await tester.tap(button('更多播放设置'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await wait(() => visible('弹幕'));
+    expect(find.text('DLNA 投屏'), findsNothing);
+    expect(find.text('字幕'), findsOneWidget);
+    await tester.tap(find.text('弹幕'));
+    await wait(() => app.flag('danmakuEnabled'));
+    await tester.pump();
+    await tester.tap(find.text('弹幕'));
+    await wait(() => !app.flag('danmakuEnabled'));
+    await tester.tap(find.text('字幕'));
+    await wait(() => visible('搜索字幕'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(button('关闭'));
+    await wait(() => visible('弹幕'));
+    expect(find.text('DLNA 投屏'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 400));
+    await capture('menu');
     tv.advertise = false;
-    await tester.tap(button('DLNA 投屏'));
+    await tester.tap(button('关闭'));
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.tap(cast);
     await wait(() => visible('未找到电视。请连接同一 Wi-Fi，并在电视上开启 DLNA。'));
     tv.advertise = true;
     tv.rejectPlay = true;

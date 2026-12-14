@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../ui/tv_mode.dart';
+import '../ui/playback_glass.dart';
 
 /// Keeps the transport panel in one pane while the video uses the entire view.
 class PlaybackControlsArea extends StatelessWidget {
@@ -87,6 +88,58 @@ class PlaybackControlsArea extends StatelessWidget {
   }
 }
 
+class PlaybackControlsMotion extends StatelessWidget {
+  const PlaybackControlsMotion({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.top = false,
+    this.collapse = false,
+  });
+
+  final bool visible, top, collapse;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (TvMode.reduceMotionOf(context) ||
+        TvMode.usesLightweightRendering(context)) {
+      return visible ? child : const SizedBox.shrink();
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: visible ? 1.0 : 0.0),
+      duration: Duration(milliseconds: visible ? 240 : 180),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, value, content) {
+        if (!visible && value == 0) return const SizedBox.shrink();
+        return IgnorePointer(
+          ignoring: !visible,
+          child: ExcludeFocus(
+            excluding: !visible,
+            child: ExcludeSemantics(
+              excluding: !visible,
+              child: Opacity(
+                opacity: value,
+                child: collapse
+                    ? Align(
+                        heightFactor: value,
+                        alignment: Alignment.topCenter,
+                        child: content,
+                      )
+                    : Transform.translate(
+                        offset: Offset(0, (top ? -24 : 32) * (1 - value)),
+                        child: content,
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class PlaybackBottomControls extends StatelessWidget {
   const PlaybackBottomControls({
     super.key,
@@ -110,9 +163,52 @@ class PlaybackBottomControls extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (skip != null) Flexible(child: skip!),
-          if (visible) child,
+          PlaybackControlsMotion(
+            key: const ValueKey('transport-motion'),
+            visible: visible,
+            collapse: skip != null,
+            child: child,
+          ),
         ],
       ),
     ),
   );
+}
+
+class PlaybackControlSurface extends StatelessWidget {
+  const PlaybackControlSurface({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (TvMode.of(context)) {
+      return PlaybackGlass.controls(
+        radius: 28,
+        padding: const EdgeInsets.fromLTRB(28, 12, 28, 14),
+        child: child,
+      );
+    }
+    // Keep the video sharp behind the timeline.
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: MediaQuery.highContrastOf(context)
+            ? null
+            : const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  Color(0x77000000),
+                  Colors.transparent,
+                ],
+                stops: [0, .25, .56],
+              ),
+        color: MediaQuery.highContrastOf(context)
+            ? const Color(0xff182336)
+            : null,
+      ),
+      child: child,
+    );
+  }
 }

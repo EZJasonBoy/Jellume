@@ -184,7 +184,7 @@ void main() {
     },
   );
 
-  for (final width in [220.0, 320.0, 800.0]) {
+  for (final width in [220.0, 320.0, 345.0, 800.0]) {
     testWidgets(
       'all playback buttons stay in one usable row at $width with large text',
       (tester) async {
@@ -224,12 +224,12 @@ void main() {
                           onPressed: () {},
                           icon: const Icon(Icons.more_horiz),
                         ),
-                        IconButton(
-                          tooltip: '横竖屏切换',
-                          onPressed: () => fullscreen++,
-                          icon: const Icon(Icons.fullscreen),
-                        ),
                       ],
+                      fullscreenButton: IconButton(
+                        tooltip: '横竖屏切换',
+                        onPressed: () => fullscreen++,
+                        icon: const Icon(Icons.fullscreen),
+                      ),
                     ),
                   ),
                 ),
@@ -251,6 +251,18 @@ void main() {
         expect(find.text('5 秒'), findsNothing);
         expect(find.byTooltip('快进 120 秒'), findsOneWidget);
         expect(find.text('120 秒'), findsNothing);
+        final toggle = find.byTooltip('横竖屏切换');
+        final initial = tester.getRect(toggle);
+        expect(
+          initial.right,
+          closeTo(
+            tester.getRect(find.byType(PlaybackTransportControls)).right,
+            .01,
+          ),
+        );
+        await tester.tap(toggle);
+        expect(fullscreen, 1);
+        await tester.ensureVisible(find.byTooltip('下一个视频'));
         await tester.tap(find.byTooltip('下一个视频'));
         expect(next, 1);
         await tester.ensureVisible(find.byTooltip('小窗播放'));
@@ -278,8 +290,9 @@ void main() {
         final scroll = find.byType(SingleChildScrollView);
         await tester.drag(scroll, const Offset(-600, 0));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('横竖屏切换'));
-        expect(fullscreen, 1);
+        expect(tester.getRect(toggle), initial);
+        await tester.tap(toggle);
+        expect(fullscreen, 2);
         expect(tester.takeException(), isNull);
       },
     );

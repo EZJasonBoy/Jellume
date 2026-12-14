@@ -93,6 +93,51 @@ Future<void> _pumpLayout(
 }
 
 void main() {
+  testWidgets(
+    'controls slide from opposite edges and reverse without jumping',
+    (tester) async {
+      Future<void> show(bool visible) => tester.pumpWidget(
+        MaterialApp(
+          home: Column(
+            children: [
+              for (final top in [true, false])
+                PlaybackControlsMotion(
+                  top: top,
+                  visible: visible,
+                  child: Text(top ? 'top' : 'bottom'),
+                ),
+            ],
+          ),
+        ),
+      );
+      final top = find.text('top');
+      final bottom = find.text('bottom');
+      await show(true);
+      final start = tester.getCenter(top);
+      final end = tester.getCenter(bottom);
+      await show(false);
+      await tester.pump(const Duration(milliseconds: 60));
+      final up = tester.getCenter(top);
+      expect(up.dy, lessThan(start.dy));
+      expect(tester.getCenter(bottom).dy, greaterThan(end.dy));
+      expect(top.hitTestable(), findsNothing);
+      await show(true);
+      expect(tester.getCenter(top), up);
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(top), start);
+      await show(false);
+      await tester.pumpAndSettle();
+      expect(top, findsNothing);
+      expect(bottom, findsNothing);
+      await show(true);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.getCenter(top).dy, lessThan(start.dy));
+      expect(tester.getCenter(bottom).dy, greaterThan(end.dy));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(bottom), end);
+    },
+  );
+
   testWidgets('Duo outer and book postures keep video and seek usable', (
     tester,
   ) async {
