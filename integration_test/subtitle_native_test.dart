@@ -276,6 +276,7 @@ void main() {
       tester.widget<SubtitleSearch>(search).onSelected((
         title: 'Demo ASS',
         language: 'en',
+        autoSync: false,
         bytes: prepareOnlineSubtitle((
           bytes: utf8.encode(ass.replaceFirst('SYNTHETIC', 'DOWNLOADED')),
           appleTv: false,

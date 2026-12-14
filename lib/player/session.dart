@@ -26,6 +26,9 @@ import 'native_subtitle.dart';
 import 'playback_reporter.dart';
 import 'progress_recovery.dart';
 import 'player_cache.dart';
+import 'subtitle_sync/engine.dart';
+import 'subtitle_sync/matcher.dart';
+import 'subtitle_sync/rewriter.dart';
 import 'translated_subtitles.dart';
 import 'tv_disk_cache.dart';
 
@@ -35,12 +38,49 @@ part 'session_preferences.dart';
 part 'session_mobile.dart';
 part 'session_tv.dart';
 part 'session_captions.dart';
+part 'session_sync.dart';
 
 class _DecoderFailure extends FormatException {
   const _DecoderFailure() : super('视频解码或媒体连接失败，请重试或更换媒体版本');
 }
 
 class PlaybackSession extends ChangeNotifier {
+  final _syncSources = <String, _SyncSource>{};
+  List<({String title, int? index})> _captionSources = [];
+  RequestScope? _syncScope;
+  Json? _syncMedia;
+  Future<void>? _syncWrite;
+  @visibleForTesting
+  var subtitleMatcher = matchSubtitle;
+
+  List<String> get syncTargets => _targets.map((t) => t.label).toList();
+  bool canUndoSync(int target) =>
+      target >= 0 && (_targets.elementAtOrNull(target)?.adjusted ?? false);
+  Future<SubtitleSyncPreview?> previewSync(
+    int target, {
+    bool allowAudio = true,
+  }) => _preview(target, allowAudio);
+
+  void _checkSyncAccount() {
+    if (!_sameAccount) cancelSync();
+  }
+
+  void cancelSync() {
+    _syncScope?.cancel();
+    _syncScope = null;
+    _syncMedia = null;
+    app.removeListener(_checkSyncAccount);
+  }
+
+  Future<void> applySync(SubtitleSyncPreview preview) =>
+      _changeSync(preview._target, preview);
+  Future<void> undoSync(int target) async {
+    if (target < 0) return;
+    final selected = _targets.elementAtOrNull(target);
+    if (selected == null || !selected.adjusted) return;
+    await _changeSync(selected, null);
+  }
+
   CaptionTranslation? captions;
   List<CaptionChoice> captionChoices = [];
   final Map<String, File> importedCaptions = {};
@@ -658,11 +698,14 @@ class PlaybackSession extends ChangeNotifier {
     bool overlay = false,
     bool restoring = false,
   }) async {
+    cancelSync();
     if (!overlay) resetCaptions();
     if (closed || !ready) return;
     _subtitlePending = false;
     _subtitleScope?.cancel();
     final generation = ++_subtitleGeneration;
+    if (_syncWrite != null) await _syncWrite;
+    if (closed || generation != _subtitleGeneration) return;
     if (_isKnownNonBitmapTrack(track)) {
       await _subtitleVisibility.hide();
       if (closed || generation != _subtitleGeneration) return;
@@ -741,6 +784,49 @@ class PlaybackSession extends ChangeNotifier {
     await _loadSubtitleFile(title, language, (_) async => bytes);
   }
 
+  Future<(SubtitleTrack, File)> _installSubtitle(
+    Uint8List bytes,
+    String title,
+    String language,
+    bool Function() current,
+  ) async {
+    // Preserve the server's bytes so mpv can detect BOMs/encodings and ASS
+    // styling, just as for a network subtitle. Never store the delivery URL.
+    final directory = await Directory.systemTemp.createTemp(
+      'jellume-subtitle-',
+    );
+    if (!current()) {
+      await directory.delete(recursive: true);
+      throw const Cancelled();
+    }
+    _subtitleDirectories.add(directory);
+    final file = File('${directory.path}/subtitle');
+    await file.writeAsBytes(bytes, flush: true);
+    if (!current()) throw const Cancelled();
+    final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
+
+    await _subtitleVisibility.hide();
+    if (!current()) throw const Cancelled();
+    await player.setSubtitleTrack(
+      SubtitleTrack.uri(file.uri.toString(), title: title, language: language),
+    );
+    if (!current()) throw const Cancelled();
+    await _subtitleVisibility.sync();
+    // media_kit logs a failed mpv sub-add without throwing. Confirm that mpv
+    // really added a track before persisting or dismissing the picker.
+    for (var attempt = 0; attempt < 30 && current(); attempt++) {
+      final added = player.state.tracks.subtitle
+          .where((t) => !previous.contains(t.id) && t.title == title)
+          .firstOrNull;
+      if (added != null) {
+        return (added, file);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!current()) throw const Cancelled();
+    throw const FormatException('字幕加载失败，请重试');
+  }
+
   Future<void> _loadSubtitleFile(
     String name,
     String language,
@@ -763,61 +849,43 @@ class PlaybackSession extends ChangeNotifier {
       final bytes = await read(work);
       if (!current()) return;
       if (bytes.isEmpty) throw const FormatException('字幕文件为空');
-      // Preserve the server's bytes so mpv can detect BOMs/encodings and ASS
-      // styling, just as for a network subtitle. Never store the delivery URL.
-      final directory = await Directory.systemTemp.createTemp(
-        'jellume-subtitle-',
-      );
-      if (!current()) {
-        await directory.delete(recursive: true);
-        return;
-      }
-      _subtitleDirectories.add(directory);
-      final file = File('${directory.path}/subtitle');
-      await file.writeAsBytes(bytes, flush: true);
-      if (!current()) return;
-      final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
       final title = name.isEmpty
           ? 'Subtitle ${serverTrack?.index ?? ''}'
           : name;
-      await _subtitleVisibility.hide();
+      if (_syncWrite != null) await _syncWrite;
       if (!current()) return;
-      await player.setSubtitleTrack(
-        SubtitleTrack.uri(
-          file.uri.toString(),
-          title: title,
-          language: language,
-        ),
+      final (added, file) = await _installSubtitle(
+        bytes,
+        title,
+        language,
+        current,
       );
       if (!current()) return;
-      await _subtitleVisibility.sync();
-      // media_kit logs a failed mpv sub-add without throwing. Confirm that mpv
-      // really added a track before persisting or dismissing the picker.
-      for (var attempt = 0; attempt < 30 && current(); attempt++) {
-        final added = player.state.tracks.subtitle
-            .where((t) => !previous.contains(t.id) && t.title == title)
-            .firstOrNull;
-        if (added != null) {
-          if (serverTrack == null) importedCaptions[title] = file;
-          selectedServerSubtitle = serverTrack?.index;
-          if (appleTvPlayer != null) _tvSubtitle = added;
-          if (serverTrack?.index != null) {
-            serverSubtitleIndices[added.id] = serverTrack!.index!;
-          }
-          if (!restoring && serverTrack != null) {
-            await _rememberServerSubtitle(serverTrack);
-          }
-          if (current()) notifyListeners();
-          return;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+      _rememberSyncSource(
+        added,
+        file,
+        _SyncSource(added, file, serverTrack?.index),
+      );
+      if (serverTrack == null) importedCaptions[title] = file;
+      selectedServerSubtitle = serverTrack?.index;
+      if (appleTvPlayer != null) _tvSubtitle = added;
+      if (serverTrack?.index != null) {
+        serverSubtitleIndices[added.id] = serverTrack!.index!;
       }
-      if (current()) throw const FormatException('字幕加载失败，请重试');
+      if (!restoring && serverTrack != null) {
+        await _rememberServerSubtitle(serverTrack);
+      }
     } catch (_) {
       if (!current()) return;
       rethrow;
     } finally {
-      if (current()) _tvPendingSubtitle = null;
+      if (identical(_subtitleScope, work)) {
+        _subtitleScope = null;
+        if (current()) {
+          _tvPendingSubtitle = null;
+          notifyListeners();
+        }
+      }
     }
   }
 
@@ -954,6 +1022,7 @@ class PlaybackSession extends ChangeNotifier {
       await _opening;
       await _cacheSpeedMonitor.stop();
       await _timingChanges;
+      await _syncWrite;
       await _subtitleVisibility.stop();
       if (appleTvPlayer != null) await _retireTvRoute();
       await player.dispose();

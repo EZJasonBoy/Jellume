@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 
 class _Session extends ChangeNotifier implements PlaybackSession {
   @override
+  List<String> get syncTargets => const [];
+  @override
   int subtitleDelayMs = 0;
   @override
   bool get hasSeason => true;

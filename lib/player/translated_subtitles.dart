@@ -97,11 +97,52 @@ String _stamp(int ms) {
 }
 
 class CaptionTrack {
-  final List<CaptionLine> lines;
+  final List<CaptionLine> originalLines;
+  List<CaptionLine>? _adjusted;
+  List<int>? _originalIndices;
+  List<CaptionLine> get lines => _adjusted ?? originalLines;
+  bool get adjusted => _adjusted != null;
   final String? target;
-  final Map<int, String> translated = {};
+  final Map<int, String> translated;
   final List<int> _lastEnd = [];
-  CaptionTrack(this.lines, this.target) {
+  CaptionTrack(this.originalLines, this.target) : translated = {} {
+    _index();
+  }
+
+  // Duplicate choices share translations (including batches still in flight)
+  // but can display them at different times.
+  CaptionTrack.separateTiming(CaptionTrack other)
+    : originalLines = other.originalLines,
+      target = other.target,
+      translated = other.translated {
+    _index();
+  }
+
+  void setTiming(int Function(int)? mapMs) {
+    if (mapMs == null) {
+      _adjusted = null;
+      _originalIndices = null;
+    } else {
+      final cues = <(int, CaptionLine)>[];
+      for (final (i, line) in originalLines.indexed) {
+        final start = max(0, mapMs(line.start)), end = mapMs(line.end);
+        if (end > start) cues.add((i, CaptionLine(start, end, line.text)));
+      }
+      if (cues.isEmpty) throw const FormatException();
+      // Piecewise corrections can reorder cues. Translation batches and
+      // cache entries always refer to their original ordinal.
+      cues.sort((a, b) {
+        final order = a.$2.start.compareTo(b.$2.start);
+        return order == 0 ? a.$1.compareTo(b.$1) : order;
+      });
+      _adjusted = [for (final cue in cues) cue.$2];
+      _originalIndices = [for (final cue in cues) cue.$1];
+    }
+    _index();
+  }
+
+  void _index() {
+    _lastEnd.clear();
     for (final l in lines) {
       _lastEnd.add(max(_lastEnd.lastOrNull ?? 0, l.end));
     }
@@ -122,11 +163,12 @@ class CaptionTrack {
 
   String at(int time) => [
     for (int i = firstAt(time); i < lines.length && lines[i].start <= time; i++)
-      if (lines[i].end > time) translated[i] ?? lines[i].text,
+      if (lines[i].end > time)
+        translated[_originalIndices?[i] ?? i] ?? lines[i].text,
   ].join('\n');
   String get srt => [
     for (final (i, line) in lines.indexed)
-      '${i + 1}\n${_stamp(line.start)} --> ${_stamp(line.end)}\n${translated[i] ?? line.text}\n',
+      '${i + 1}\n${_stamp(line.start)} --> ${_stamp(line.end)}\n${translated[_originalIndices?[i] ?? i] ?? line.text}\n',
   ].join('\n');
 }
 
@@ -205,12 +247,17 @@ class CaptionTranslation extends ChangeNotifier {
 
   bool busy = false;
   bool get failed => _failed.isNotEmpty;
-  int get done =>
-      tracks.nonNulls.toSet().fold(0, (n, t) => n + t.translated.length);
-  int get total => tracks.nonNulls
-      .toSet()
+  Iterable<CaptionTrack> get _translationTracks sync* {
+    final seen = <Map<int, String>>{};
+    for (final track in tracks.nonNulls) {
+      if (seen.add(track.translated)) yield track;
+    }
+  }
+
+  int get done => _translationTracks.fold(0, (n, t) => n + t.translated.length);
+  int get total => _translationTracks
       .where((t) => t.target != null)
-      .fold(0, (n, t) => n + t.lines.length);
+      .fold(0, (n, t) => n + t.originalLines.length);
   CaptionTranslation(this.tracks, this.position);
 
   Future<void> run(
@@ -224,23 +271,23 @@ class CaptionTranslation extends ChangeNotifier {
       _pending.addAll(_failed);
       _failed.clear();
     } else {
-      for (final track in tracks.nonNulls.toSet().where(
-        (t) => t.target != null,
-      )) {
+      for (final track in _translationTracks.where((t) => t.target != null)) {
         final key = TranslationCache.digest([
           account,
           service.url,
           service.model,
           track.target,
-          track.lines.map((e) => e.text).toList(),
+          track.originalLines.map((e) => e.text).toList(),
         ]);
-        for (int i = 0; i < track.lines.length;) {
+        for (int i = 0; i < track.originalLines.length;) {
           final first = i;
           final input = <int, String>{};
           int length = 0;
-          while (i < track.lines.length && input.length < 24 && length < 3000) {
-            length += track.lines[i].text.length;
-            input[i] = track.lines[i].text;
+          while (i < track.originalLines.length &&
+              input.length < 24 &&
+              length < 3000) {
+            length += track.originalLines[i].text.length;
+            input[i] = track.originalLines[i].text;
             i++;
           }
           _pending.add(_Batch(track, input, '$key-$first'));
@@ -268,7 +315,7 @@ class CaptionTranslation extends ChangeNotifier {
       if (scope.cancelled) return;
       final now = position();
       int distance(_Batch b) {
-        final lines = b.track.lines;
+        final lines = b.track.originalLines;
         if (lines[b.input.keys.last].end <= now) return 1 << 50;
         return max(0, lines[b.input.keys.first].start - now);
       }
@@ -290,7 +337,7 @@ class CaptionTranslation extends ChangeNotifier {
             scope,
             context: [
               for (int i = max(0, start - 3); i < start; i++)
-                batch.track.lines[i].text,
+                batch.track.originalLines[i].text,
             ],
           );
           if (scope.cancelled) return;

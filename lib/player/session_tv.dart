@@ -27,6 +27,7 @@ extension _TvPlayback on PlaybackSession {
     _tvRequestedSource = target;
     _tvRequestedBitrate = maxBitrate;
     final sameSource = source != null && target == source?['Id'];
+    if (!sameSource) _syncSources.clear();
     final known = sameSource
         ? source
         : item.sources
@@ -65,6 +66,7 @@ extension _TvPlayback on PlaybackSession {
     _subtitleGeneration++;
     _notifyPlaybackChanged();
     return _opening = _opening.then((_) async {
+      if (_syncWrite != null) await _syncWrite;
       if (!current()) return;
       try {
         await _retireTvRoute();

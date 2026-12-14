@@ -10,7 +10,12 @@ import '../l10n/strings.dart';
 import '../ui/tv_mode.dart';
 import 'translated_subtitles.dart';
 
-typedef SubtitleDownload = ({String title, String language, Uint8List bytes});
+typedef SubtitleDownload = ({
+  String title,
+  String language,
+  Uint8List bytes,
+  bool autoSync,
+});
 
 Uint8List prepareOnlineSubtitle(({Uint8List bytes, bool appleTv}) input) {
   final text = utf8.decode(input.bytes);
@@ -52,6 +57,7 @@ class _SubtitleSearchState extends State<SubtitleSearch> {
   Uri? downloading;
   String? error;
   int limit = 12;
+  bool autoSync = false;
 
   void cancel() {
     work?.cancel();
@@ -141,6 +147,7 @@ class _SubtitleSearchState extends State<SubtitleSearch> {
       }
       widget.onSelected((
         bytes: bytes,
+        autoSync: autoSync,
         language: switch (release.languages.firstOrNull) {
           '简体' => 'zh-CN',
           '繁体' => 'zh-TW',
@@ -202,6 +209,14 @@ class _SubtitleSearchState extends State<SubtitleSearch> {
                 onPressed: query.text.trim().isEmpty ? null : search,
               ),
             ],
+          ),
+          SwitchListTile(
+            key: const ValueKey('subtitle-sync-download'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(context.tr('下载后自动校准')),
+            subtitle: Text(context.tr('仅在匹配度高时应用，可在字幕时间轴中撤销')),
+            value: autoSync,
+            onChanged: (value) => setState(() => autoSync = value),
           ),
           if (downloading == null) status,
           if (results?.isEmpty == true)

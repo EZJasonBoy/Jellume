@@ -13,12 +13,14 @@ extension SessionCaptions on PlaybackSession {
       );
 
   void resetCaptions() {
+    cancelSync();
     _captionLoad?.cancel();
     _captionLoad = null;
     captions?.removeListener(_captionChanged);
     captions?.dispose();
     captions = null;
     captionChoices = [];
+    _captionSources = [];
     _captionService = null;
     _captionCache = null;
     app.removeListener(_checkCaptionAccount);
@@ -45,6 +47,7 @@ extension SessionCaptions on PlaybackSession {
         service == null && choices.any((choice) => choice.target != null)) {
       throw const FormatException();
     }
+    cancelSync();
     _captionLoad?.cancel();
     _captionLoad = work;
     final sources = textSources;
@@ -94,6 +97,10 @@ extension SessionCaptions on PlaybackSession {
     resetCaptions();
     _tvSubtitle = null;
     captionChoices = choices;
+    _captionSources = [
+      for (final track in sources) (title: track.title, index: track.index),
+      for (final title in importedCaptions.keys) (title: title, index: null),
+    ];
     _captionService = service;
     _captionCache = cache;
     final tracks = <CaptionChoice, CaptionTrack>{};

@@ -14,6 +14,7 @@ import '../ui/components.dart';
 import 'caption_panel.dart';
 import 'session.dart';
 import 'subtitle_search.dart';
+import 'subtitle_sync_dialog.dart';
 import 'subtitle_timing.dart';
 
 class PlaybackMenus {
@@ -135,11 +136,7 @@ class PlaybackMenus {
                             sheetContext,
                             updateSheet,
                             s,
-                            () => s.importSubtitle(
-                              file.title,
-                              file.language,
-                              file.bytes,
-                            ),
+                            () => _importDownload(sheetContext, file, current),
                           );
                         },
                 ),
@@ -267,6 +264,32 @@ class PlaybackMenus {
         ),
       ),
     ], trigger);
+  }
+
+  Future<void> _importDownload(
+    BuildContext sheetContext,
+    SubtitleDownload file,
+    bool Function() current,
+  ) async {
+    await session.importSubtitle(file.title, file.language, file.bytes);
+    if (!file.autoSync ||
+        !sheetContext.mounted ||
+        !current() ||
+        ModalRoute.isCurrentOf(sheetContext) != true) {
+      return;
+    }
+    // Import replaces dual captions with one temporary track.
+    final outcome = session.syncTargets.length == 1
+        ? await showSubtitleSync(
+            sheetContext,
+            session,
+            0,
+            autoApplyWhile: current,
+          )
+        : SyncOutcome.skipped;
+    if (sheetContext.mounted && current() && outcome != null) {
+      toast(sheetContext, sheetContext.tr(outcome.message));
+    }
   }
 
   bool subtitleLoading = false;

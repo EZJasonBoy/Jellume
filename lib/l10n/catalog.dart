@@ -1,6 +1,20 @@
 // Application copy keyed by the Simplified Chinese source template.
 // Columns: English, Traditional Chinese, Japanese. Keep placeholders identical.
 const messageCatalog = <String, List<String>>{
+  '自动校准字幕': ['Auto-sync subtitles', '自動校準字幕', '字幕を自動同期'],
+  '正在匹配字幕时间轴': ['Matching subtitle timing…', '正在比對字幕時間軸', '字幕のタイミングを照合中…'],
+  '正在应用校准': ['Applying timing changes…', '正在套用校準', '同期を適用中…'],
+  '参考源：{0}': ['Reference: {0}', '參考來源：{0}', '参照元：{0}'],
+  '偏移：{0} 毫秒': ['Offset: {0} ms', '偏移：{0} 毫秒', 'オフセット：{0} ミリ秒'],
+  '倍率：{0}×': ['Time scale: {0}×', '倍率：{0}×', '時間倍率：{0}×'],
+  '分段数：{0}': ['Segments: {0}', '分段數：{0}', '区間数：{0}'],
+  '匹配度：{0}%': ['Match score: {0}%', '相符程度：{0}%', '一致度：{0}%'],
+  '已校准字幕': ['Subtitles synced', '已校準字幕', '字幕を同期しました'],
+  '未找到可靠匹配，已保留原字幕': ['No reliable match. Original subtitles kept.', '找不到可靠的相符結果，已保留原字幕', '信頼できる一致が見つからないため、元の字幕を使用します'],
+  '撤销校准': ['Undo sync', '復原校準', '同期を元に戻す'],
+  '已撤销校准': ['Sync undone', '已復原校準', '同期を元に戻しました'],
+  '下载后自动校准': ['Auto-sync after download', '下載後自動校準', 'ダウンロード後に自動同期'],
+  '仅在匹配度高时应用，可在字幕时间轴中撤销': ['Applies only to strong matches. Undo in Subtitle timing.', '僅在相符程度高時套用，可在字幕時間軸中復原', '一致度が高い場合のみ適用します。字幕のタイミング設定で元に戻せます。'],
   '应用到本季': ['Apply to this season', '套用至本季', 'このシーズンに適用'],
   '已应用到本季': ['Applied to this season', '已套用至本季', 'このシーズンに適用しました'],
   '允许本季自动翻译': ['Allow automatic translation for this season', '允許本季自動翻譯', 'このシーズンの自動翻訳を許可'],
