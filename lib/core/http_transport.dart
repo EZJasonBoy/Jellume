@@ -46,18 +46,10 @@ Future<Uint8List> readHttpBytes(
   bool redirects = true,
   bool requireOk = false,
   bool apiRedirectErrors = false,
-  // For progressive streams only. Stop at limit even if the body continues.
-  bool prefixOnly = false,
 }) async {
   scope?.check();
   final abort = Completer<void>();
   scope?._requests.add(abort);
-  final deadline = prefixOnly ? (Stopwatch()..start()) : null;
-  final timer = prefixOnly
-      ? Timer(timeout, () {
-          if (!abort.isCompleted) abort.complete();
-        })
-      : null;
   try {
     var target = uri;
     for (var hop = 0; ; hop++) {
@@ -79,8 +71,7 @@ Future<Uint8List> readHttpBytes(
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
         final next = location == null ? null : target.resolve(location);
-        if (prefixOnly ||
-            !redirects ||
+        if (!redirects ||
             method != 'GET' ||
             hop >= 3 ||
             next == null ||
@@ -103,20 +94,13 @@ Future<Uint8List> readHttpBytes(
         await response.stream.listen(null).cancel();
         throw ApiException(response.statusCode);
       }
-      if (!prefixOnly && (response.contentLength ?? 0) > limit) {
+      if ((response.contentLength ?? 0) > limit) {
         await response.stream.listen(null).cancel();
         throw FormatException(sizeError);
       }
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in response.stream.timeout(timeout)) {
         scope?.check();
-        if (deadline != null && deadline.elapsed >= timeout) {
-          throw TimeoutException('Response deadline exceeded', timeout);
-        }
-        if (prefixOnly && chunk.length >= limit - bytes.length) {
-          bytes.add(chunk.sublist(0, limit - bytes.length));
-          break;
-        }
         if (bytes.length + chunk.length > limit) {
           throw FormatException(sizeError);
         }
@@ -130,7 +114,6 @@ Future<Uint8List> readHttpBytes(
     scope?.check();
     rethrow;
   } finally {
-    timer?.cancel();
     scope?._requests.remove(abort);
   }
 }

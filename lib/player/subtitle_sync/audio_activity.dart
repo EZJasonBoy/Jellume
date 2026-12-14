@@ -1,54 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import '../../core/subtitle_audio.dart' show sampleRate, maxWaveHeader;
-
-/// Accept only mono 8 kHz signed PCM16. FFmpeg may leave both streaming
-/// length fields at zero or UINT32_MAX until the file is finalized.
-Uint8List waveSamples(Uint8List bytes, int seconds) {
-  final wave = ByteData.sublistView(bytes);
-  int word(int i) => wave.getUint16(i, Endian.little);
-  int size(int i) => wave.getUint32(i, Endian.little);
-  bool placeholder(int n) => n == 0 || n == 0xffffffff;
-  if (bytes.length < 44 ||
-      wave.getUint32(0) != 0x52494646 ||
-      wave.getUint32(8) != 0x57415645) {
-    throw const FormatException();
-  }
-  final count = seconds * sampleRate * 2;
-  var pcm = false;
-  for (var i = 12; i + 8 <= min(maxWaveHeader, bytes.length);) {
-    final tag = wave.getUint32(i);
-    final length = size(i + 4);
-    i += 8;
-    if (tag == 0x666d7420) {
-      // fmt
-      if (pcm ||
-          length < 16 ||
-          i + length > bytes.length ||
-          word(i) != 1 ||
-          word(i + 2) != 1 ||
-          size(i + 4) != sampleRate ||
-          size(i + 8) != sampleRate * 2 ||
-          word(i + 12) != 2 ||
-          word(i + 14) != 16) {
-        throw const FormatException();
-      }
-      pcm = true;
-    } else if (tag == 0x64617461) {
-      // data
-      if (!pcm ||
-          (!placeholder(length) && length < count) ||
-          (!placeholder(size(4)) && size(4) + 8 < i + count) ||
-          bytes.length < i + count) {
-        throw const FormatException();
-      }
-      return Uint8List.sublistView(bytes, i, i + count);
-    }
-    i += length + (length & 1);
-  }
-  throw const FormatException();
-}
+import 'local_pcm.dart' show sampleRate;
 
 const _frameMs = 20;
 const _samples = sampleRate * _frameMs ~/ 1000;

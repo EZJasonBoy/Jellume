@@ -44,4 +44,18 @@ if not (root / 'embedded-subtitle.mkv').exists():
         '-map', '1:s:0', '-c', 'copy', '-metadata:s:s:0', 'language=eng',
         str(root / 'embedded-subtitle.mkv'),
     ], input=cues.encode(), check=True)
+# Vary each synthetic utterance so seeking to the wrong window fails alignment.
+if not (root / 'sync-audio.mp4').exists():
+    intervals = []
+    for i in range(60):
+        start = i * 2000 + 100 + (i * i * 73 % 700)
+        end = start + 440 + (i * 137 % 620)
+        intervals.append(f'between(t,{start/1000},{end/1000})')
+    voice = '0.2*(sin(2*PI*165*t)+0.5*sin(2*PI*660*t))'
+    subprocess.run([
+        'ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:rate=5',
+        '-f', 'lavfi', '-i', f"aevalsrc='{voice}*({'+'.join(intervals)})':s=48000",
+        '-t', '120', '-c:v', 'libx264', '-g', '10', '-c:a', 'aac', '-ac', '2',
+        '-movflags', '+faststart', str(root / 'sync-audio.mp4'),
+    ], check=True)
 print('Synthetic fixture artwork and video prepared.')

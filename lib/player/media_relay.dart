@@ -12,6 +12,26 @@ import 'tv_disk_cache.dart';
 /// The consumer receives a temporary URL without media server credentials.
 class MediaRelay {
   final TvDiskCache? _cache;
+  int? _remainingBytes;
+  int? _sampleSize;
+
+  MediaRelay.sampling(
+    MediaApi api,
+    Uri source,
+    Json media, {
+    int byteLimit = 96 * 1024 * 1024,
+  }) : this._(
+         api,
+         source,
+         media,
+         InternetAddress.loopbackIPv4,
+         InternetAddress.loopbackIPv4.address,
+         false,
+         null,
+         null,
+         const Duration(seconds: 5),
+         byteLimit,
+       );
   final MediaApi api;
   final Uri source;
   final String mime, extension;
@@ -47,6 +67,7 @@ class MediaRelay {
          null,
          cache,
          rangeIdleTimeout,
+         null,
        );
 
   MediaRelay.forPeer(
@@ -66,6 +87,7 @@ class MediaRelay {
          onDiagnostic,
          null,
          const Duration(seconds: 30),
+         null,
        );
 
   MediaRelay._(
@@ -78,6 +100,7 @@ class MediaRelay {
     this.onDiagnostic,
     this._cache,
     this._rangeIdleTimeout,
+    this._remainingBytes,
   ) : extension = string(media['Container']).split(',').first.toLowerCase(),
       mime = switch (string(media['Container'])
           .split(',')
@@ -176,7 +199,39 @@ class MediaRelay {
           return;
         }
       }
-      final response = await _openMedia(client, incoming);
+      final sampling = _remainingBytes != null;
+      final range = incoming.headers.value('range') ?? 'bytes=0-';
+      final requested = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(range);
+      if (sampling &&
+          (requested == null || _remainingBytes! <= 0 || _gets + _heads > 64)) {
+        out.statusCode = HttpStatus.badRequest;
+        return;
+      }
+      final response = await _openMedia(
+        client,
+        incoming,
+        sampling ? range : null,
+      );
+      if (sampling) {
+        final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
+            .firstMatch(response.headers.value('content-range') ?? '');
+        if (response.statusCode != 206 ||
+            bounds == null ||
+            bounds[1] != requested![1] ||
+            response.headers.value('content-encoding') != null) {
+          throw const FormatException();
+        }
+        final size = int.parse(bounds[3]!);
+        _sampleSize ??= size;
+        final end = int.parse(bounds[2]!);
+        final expected = int.tryParse(requested[2]!) ?? size - 1;
+        if (size != _sampleSize ||
+            end != (expected < size ? expected : size - 1) ||
+            end < int.parse(bounds[1]!) ||
+            response.contentLength != end - int.parse(bounds[1]!) + 1) {
+          throw const FormatException();
+        }
+      }
       _upstream = 'HTTP-${response.statusCode}';
       if (_gets + _heads <= 5 || response.statusCode >= 400) {
         onDiagnostic?.call('relay-response $diagnostic');
@@ -211,8 +266,17 @@ class MediaRelay {
       }
       addResponseHeaders(incoming);
       if (incoming.method == 'GET') {
+        // A local seek closes the downstream connection early. Keep sampling
+        // on the direct stream so cancellation reaches the HTTP subscription.
+        final bytes = sampling
+            ? response.timeout(_rangeIdleTimeout)
+            : _mediaBytes(client, incoming, response);
         await out.addStream(
-          _mediaBytes(client, incoming, response).map((chunk) {
+          bytes.map((chunk) {
+            if (sampling) {
+              _remainingBytes = _remainingBytes! - chunk.length;
+              if (_remainingBytes! < 0) throw const FormatException();
+            }
             if (chunk.isNotEmpty && !firstRead.isCompleted) {
               firstRead.complete();
             }

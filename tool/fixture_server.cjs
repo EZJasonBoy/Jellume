@@ -62,7 +62,7 @@ const server = http.createServer(async(req,res)=>{
   if (route.includes('/Images/')) {const tag=url.searchParams.get('tag')||'art-0';const file=path.join(root,`${/^art-[0-5]$/.test(tag)?tag:'art-0'}.jpg`);res.writeHead(200,{'Content-Type':'image/jpeg'});return fs.createReadStream(file).pipe(res);}
   if (route.startsWith('/Videos/') && !route.endsWith('ActiveEncodings')) {
     const embedded = route === '/Videos/subtitle-test/stream';
-    const file=path.join(root,embedded ? 'embedded-subtitle.mkv' : 'sample.mp4');const size=fs.statSync(file).size;const match=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);const start=match?Number(match[1]):0,end=match&&match[2]?Math.min(Number(match[2]),size-1):size-1;
+    const file=path.join(root,embedded ? 'embedded-subtitle.mkv' : route === '/Videos/sync-audio/stream' ? 'sync-audio.mp4' : 'sample.mp4');const size=fs.statSync(file).size;const match=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);const start=match?Number(match[1]):0,end=match&&match[2]?Math.min(Number(match[2]),size-1):size-1;
     events.push({kind:'media',range:!!match});res.writeHead(match?206:200,{'Content-Type':embedded ? 'video/x-matroska' : 'video/mp4','Accept-Ranges':'bytes','Content-Length':end-start+1,...(match?{'Content-Range':`bytes ${start}-${end}/${size}`}:{})});return fs.createReadStream(file,{start,end}).pipe(res);
   }
   let body='';for await(const chunk of req)body+=chunk;
