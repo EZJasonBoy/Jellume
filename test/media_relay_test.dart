@@ -1,0 +1,176 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+
+import 'package:jellume/core/api.dart';
+import 'package:jellume/core/client_identity.dart';
+import 'package:jellume/core/models.dart';
+import 'package:jellume/player/media_relay.dart';
+
+void main() {
+  test(
+    'local relay follows cross-origin 302 redirects without leaking credentials',
+    () async {
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final cdn = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await origin.close(force: true);
+        await cdn.close(force: true);
+      });
+
+      final originHeaders = <String, String?>{};
+      final cdnHeaders = <String, String?>{};
+
+      origin.listen((req) async {
+        originHeaders['x-emby-token'] = req.headers.value('x-emby-token');
+        originHeaders['authorization'] = req.headers.value('authorization');
+        originHeaders['range'] = req.headers.value('range');
+        req.response.statusCode = HttpStatus.movedTemporarily;
+        req.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${cdn.port}/direct/video.mkv?sign=temp',
+        );
+        await req.response.close();
+      });
+
+      cdn.listen((req) async {
+        cdnHeaders['x-emby-token'] = req.headers.value('x-emby-token');
+        cdnHeaders['x-emby-authorization'] = req.headers.value(
+          'x-emby-authorization',
+        );
+        cdnHeaders['authorization'] = req.headers.value('authorization');
+        cdnHeaders['user-agent'] = req.headers.value('user-agent');
+        cdnHeaders['range'] = req.headers.value('range');
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set('content-type', 'video/x-matroska');
+        req.response.headers.set('content-range', 'bytes 0-3/10');
+        req.response.contentLength = 4;
+        if (req.method == 'GET') req.response.add([10, 20, 30, 40]);
+        await req.response.close();
+      });
+
+      final api = MediaApi(
+        Server(
+          id: 'test',
+          name: 'fixture',
+          protocol: 'emby',
+          userId: 'u',
+          userName: 'fixture',
+          token: 'secret-token',
+          deviceId: 'dev-1',
+          address: 'http://127.0.0.1:${origin.port}/emby',
+        ),
+      );
+      final relay = MediaRelay.local(
+        api,
+        Uri.parse('http://127.0.0.1:${origin.port}/emby/Videos/1/stream'),
+        {'Container': 'mkv'},
+      );
+      addTearDown(relay.close);
+
+      final url = await relay.open();
+      final res = await http.get(url, headers: {'Range': 'bytes=0-3'});
+      expect(res.statusCode, HttpStatus.partialContent);
+      expect(res.bodyBytes, [10, 20, 30, 40]);
+      expect(res.headers['content-range'], 'bytes 0-3/10');
+
+      expect(originHeaders['x-emby-token'], 'secret-token');
+      expect(originHeaders['range'], 'bytes=0-3');
+
+      expect(cdnHeaders['x-emby-token'], isNull);
+      expect(cdnHeaders['x-emby-authorization'], isNull);
+      expect(cdnHeaders['authorization'], isNull);
+      expect(cdnHeaders['user-agent'], ClientIdentity.userAgent);
+      expect(cdnHeaders['range'], 'bytes=0-3');
+    },
+  );
+
+  test(
+    'local relay preserves credentials on same-origin redirects and rejects loops or unsafe targets',
+    () async {
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+
+      String? targetToken;
+      origin.listen((req) async {
+        switch (req.uri.path) {
+          case '/same-start':
+            req.response.statusCode = HttpStatus.temporaryRedirect;
+            req.response.headers.set(HttpHeaders.locationHeader, '/same-final');
+          case '/same-final':
+            targetToken = req.headers.value('x-emby-token');
+            req.response.statusCode = HttpStatus.ok;
+            req.response.contentLength = 2;
+            req.response.add([7, 8]);
+          case '/loop':
+            req.response.statusCode = HttpStatus.found;
+            req.response.headers.set(HttpHeaders.locationHeader, '/loop');
+          case '/bad-scheme':
+            req.response.statusCode = HttpStatus.found;
+            req.response.headers.set(
+              HttpHeaders.locationHeader,
+              'file:///etc/passwd',
+            );
+          case '/bad-userinfo':
+            req.response.statusCode = HttpStatus.found;
+            req.response.headers.set(
+              HttpHeaders.locationHeader,
+              'http://user:pass@127.0.0.1:${origin.port}/same-final',
+            );
+          case '/playlist':
+            req.response.statusCode = HttpStatus.found;
+            req.response.headers.set(HttpHeaders.locationHeader, '/master.m3u8');
+          case '/master.m3u8':
+            req.response.statusCode = HttpStatus.ok;
+            req.response.headers.set(
+              'content-type',
+              'application/vnd.apple.mpegurl',
+            );
+            req.response.write('#EXTM3U\n');
+        }
+        await req.response.close();
+      });
+
+      final api = MediaApi(
+        Server(
+          id: 'test',
+          name: 'fixture',
+          protocol: 'jellyfin',
+          userId: 'u',
+          userName: 'fixture',
+          token: 'same-origin-secret',
+          deviceId: 'dev-1',
+          address: 'http://127.0.0.1:${origin.port}',
+        ),
+      );
+
+      Future<http.Response> fetchPath(String path) async {
+        final relay = MediaRelay.local(
+          api,
+          Uri.parse('http://127.0.0.1:${origin.port}$path'),
+          {'Container': 'mp4'},
+        );
+        addTearDown(relay.close);
+        final url = await relay.open();
+        return http.get(url);
+      }
+
+      final same = await fetchPath('/same-start');
+      expect(same.statusCode, HttpStatus.ok);
+      expect(same.bodyBytes, [7, 8]);
+      expect(targetToken, 'same-origin-secret');
+
+      expect((await fetchPath('/loop')).statusCode, HttpStatus.badGateway);
+      expect(
+        (await fetchPath('/bad-scheme')).statusCode,
+        HttpStatus.badGateway,
+      );
+      expect(
+        (await fetchPath('/bad-userinfo')).statusCode,
+        HttpStatus.badGateway,
+      );
+      expect((await fetchPath('/playlist')).statusCode, HttpStatus.badGateway);
+    },
+  );
+}
