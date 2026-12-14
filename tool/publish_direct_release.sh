@@ -5,8 +5,9 @@ set -euo pipefail
 release_dir=.tmp/direct-release
 asset_names=()
 assets=()
-for arch in arm64 armv7; do
-  name="Jellume-$VERSION_NAME-direct-$arch.apk"
+for name in "Jellume-$VERSION_NAME-direct-arm64.apk" \
+            "Jellume-$VERSION_NAME-direct-armv7.apk" \
+            "Jellume-$VERSION_NAME-ios-unsigned.ipa"; do
   [[ -s "$release_dir/$name" && -s "$release_dir/$name.sha256" ]]
   (cd "$release_dir" && sha256sum --check "$name.sha256")
   asset_names+=("$name" "$name.sha256")

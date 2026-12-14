@@ -1,4 +1,4 @@
-name: Direct APK release
+name: Direct release
 
 on:
   push:
@@ -65,9 +65,43 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  ios:
+    name: Build unsigned iOS IPA
+    needs: build
+    if: github.repository == 'eater-altria/Jellume' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+    outputs:
+      artifact: ${{ steps.ipa.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get --enforce-lockfile
+      - run: |
+          flutter build ios --release --no-codesign \
+            --build-name="$VERSION_NAME" --build-number="$VERSION_CODE"
+      - id: ipa
+        run: |
+          bash tool/ci_package_unsigned_ipa.sh "$RUNNER_TEMP/ios-output"
+          echo "artifact=ios-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.ipa.outputs.artifact }}
+          path: ${{ runner.temp }}/ios-output
+          if-no-files-found: error
+          retention-days: 1
+
   release:
-    name: Sign and publish Direct APKs
-    needs: [ci, build]
+    name: Sign Direct APKs and publish with unsigned IPA
+    needs: [ci, build, ios]
     if: github.repository == 'eater-altria/Jellume' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -103,7 +137,11 @@ jobs:
           VERSION_CODE: ${{ needs.build.outputs.version_code }}
           AOT_SHA256_ARM64: ${{ needs.build.outputs.aot_sha256_arm64 }}
           AOT_SHA256_ARMV7: ${{ needs.build.outputs.aot_sha256_armv7 }}
-      - name: Publish the signed GitHub release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.ios.outputs.artifact }}
+          path: .tmp/direct-release
+      - name: Publish the GitHub release
         run: bash tool/publish_direct_release.sh
         env:
           GH_TOKEN: ${{ github.token }}

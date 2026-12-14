@@ -13,11 +13,13 @@
 | Secret | `PLAY_UPLOAD_KEYSTORE_BASE64`、`PLAY_UPLOAD_STORE_PASSWORD`、`PLAY_UPLOAD_KEY_PASSWORD` |
 | Variable | `PLAY_UPLOAD_KEY_ALIAS`、`PLAY_UPLOAD_CERT_SHA256`、`DIRECT_SIGNING_CERT_SHA256`、`PLAY_WORKLOAD_IDENTITY_PROVIDER`、`PLAY_SERVICE_ACCOUNT` |
 
-## Direct APK 自动发布
+## Direct APK 和未签名 IPA 自动发布
 
-每次推送到 `main` 都会触发 `Direct APK release`，多次发布按顺序排队运行。工作流会根据上一版 Direct 发行自动递增补丁版本号和 Android 构建号；如果 `pubspec.yaml` 里设置了更高的版本，则优先采用它。发行标签指向同时更新了 `pubspec.yaml` 的发行快照，普通分支提交和发行流程不会互相触发。对同一个提交重跑工作流时，会复用已分配的版本。
+每次推送到 `main` 都会触发 `Direct release`，多次发布按顺序排队运行。工作流会根据上一版 Direct 发行自动递增补丁版本号和 Android 构建号；如果 `pubspec.yaml` 里设置了更高的版本，则优先采用它。发行标签指向同时更新了 `pubspec.yaml` 的发行快照，普通分支提交和发行流程不会互相触发。对同一个提交重跑工作流时，会复用已分配的版本。
 
-工作流会先在不带签名凭据的任务中分别构建并校验 ARM64 和 ARMv7。两个 APK 使用相同的应用标识、版本号和 Android 构建号。独立的 `android-direct` 环境只允许 `main` 分支使用，签名步骤会导入原 Direct 密钥的单独 PKCS#12 副本。两种架构都通过包名、ABI、版本、历史证书和 Dart AOT 检查后，工作流才会在同一个 GitHub Release 中发布 `Jellume-<版本>-direct-arm64.apk`、`Jellume-<版本>-direct-armv7.apk` 及各自的 `.sha256` 校验文件。32 位 ARM 电视和手机选择 ARMv7 包。
+CI 通过后，工作流构建并校验 ARM64 和 ARMv7 两个 Direct APK。随后 macOS 任务使用同一提交、版本号和构建号执行 `flutter build ios --release --no-codesign`。打包脚本检查包标识、真机平台、版本、ARM64 架构和未签名状态，再将 `Payload/Runner.app` 打包为 `Jellume-<版本>-ios-unsigned.ipa`。此步骤无需 Apple 签名凭据。
+
+只有 `main` 分支能使用 `android-direct` 环境。签名步骤导入原 Direct 密钥的独立 PKCS#12 副本，校验两个 APK 的包名、ABI、版本、历史证书和 Dart AOT。发布前会检查 `Jellume-<版本>-direct-arm64.apk`、`Jellume-<版本>-direct-armv7.apk` 和未签名 IPA 的 SHA-256。三个包及各自的 `.sha256` 文件全部上传成功后，工作流才会公开这份 GitHub Release。
 
 | 类型 | `android-direct` 环境项 |
 | --- | --- |
