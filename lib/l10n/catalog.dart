@@ -1023,6 +1023,7 @@ const messageCatalog = <String, List<String>>{
   '画面 · 适应窗口': ['Picture · Fit to window', '畫面 · 適應視窗', '画面 · ウィンドウに合わせる'],
   '视频截图': ['Video screenshot', '影片截圖', '動画のスクリーンショット'],
   '正在加载剧集列表…': ['Loading episode list…', '正在載入劇集清單…', 'エピソード一覧を読み込み中…'],
+  '正在播放': ['Now playing', '正在播放', '再生中'],
   '剧集列表加载失败，点击重试': [
     'Could not load episodes. Tap to retry',
     '劇集清單載入失敗，點此重試',

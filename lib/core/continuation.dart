@@ -30,12 +30,9 @@ Future<List<MediaItem>> seriesEpisodes(
 }
 
 bool _regular(MediaItem item) =>
-    item.isEpisode &&
+    item.isAvailableEpisode &&
     (item.seasonNumber ?? 0) > 0 &&
-    (item.episodeNumber ?? 0) > 0 &&
-    item.data['LocationType'] != 'Virtual' &&
-    item.data['IsMissing'] != true &&
-    item.data['IsVirtualItem'] != true;
+    (item.episodeNumber ?? 0) > 0;
 
 int _compare(MediaItem a, MediaItem b) {
   final bySeason = a.seasonNumber!.compareTo(b.seasonNumber!);

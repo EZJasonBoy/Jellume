@@ -24,9 +24,14 @@ class PlaybackControlsArea extends StatelessWidget {
   Widget build(BuildContext context) {
     // Keep transport focus nodes attached while a timing dialog covers the menu.
     final content = Offstage(offstage: hidden, child: child);
+    if (TvMode.isTelevision(context)) {
+      return SafeArea(
+        minimum: PlaybackBar.safeInsetsOf(context),
+        child: content,
+      );
+    }
     final foldInsets = _foldInsets(context);
     if (foldInsets != EdgeInsets.zero ||
-        TvMode.isTelevision(context) ||
         MediaQuery.orientationOf(context) != Orientation.landscape) {
       return SafeArea(minimum: foldInsets, child: content);
     }
@@ -44,8 +49,7 @@ class PlaybackControlsArea extends StatelessWidget {
     if (kIsWeb ||
         (defaultTargetPlatform != TargetPlatform.iOS &&
             !(avoidAndroidFold &&
-                defaultTargetPlatform == TargetPlatform.android)) ||
-        TvMode.isTelevision(context)) {
+                defaultTargetPlatform == TargetPlatform.android))) {
       return EdgeInsets.zero;
     }
 
@@ -95,42 +99,51 @@ class PlaybackControlsMotion extends StatelessWidget {
     required this.child,
     this.top = false,
     this.collapse = false,
+    this.behindMenu = false,
   });
 
   final bool visible, top, collapse;
+  // Leave the remote's trigger attached while the modal route owns focus.
+  final bool behindMenu;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    if (TvMode.reduceMotionOf(context) ||
-        TvMode.usesLightweightRendering(context)) {
-      return visible ? child : const SizedBox.shrink();
+    final scale = PlaybackBar.scaleOf(context);
+    final content = TvMode.isTelevision(context)
+        ? MediaQuery.withClampedTextScaling(minScaleFactor: scale, child: child)
+        : child;
+    if (TvMode.reduceMotionOf(context)) {
+      if (!visible && !behindMenu) return const SizedBox.shrink();
+      return Offstage(offstage: !visible, child: content);
     }
     return TweenAnimationBuilder<double>(
       tween: Tween(end: visible ? 1.0 : 0.0),
       duration: Duration(milliseconds: visible ? 240 : 180),
       curve: Curves.easeOutCubic,
-      child: child,
+      child: content,
       builder: (context, value, content) {
-        if (!visible && value == 0) return const SizedBox.shrink();
-        return IgnorePointer(
-          ignoring: !visible,
-          child: ExcludeFocus(
-            excluding: !visible,
-            child: ExcludeSemantics(
-              excluding: !visible,
-              child: Opacity(
-                opacity: value,
-                child: collapse
-                    ? Align(
-                        heightFactor: value,
-                        alignment: Alignment.topCenter,
-                        child: content,
-                      )
-                    : Transform.translate(
-                        offset: Offset(0, (top ? -24 : 32) * (1 - value)),
-                        child: content,
-                      ),
+        final hidden = !visible && value == 0;
+        if (hidden && !behindMenu) return const SizedBox.shrink();
+        final moving = collapse
+            ? Align(
+                heightFactor: value,
+                alignment: Alignment.topCenter,
+                child: content,
+              )
+            : Transform.translate(
+                offset: Offset(0, (top ? -24 : 32) * scale * (1 - value)),
+                child: content,
+              );
+        return Offstage(
+          offstage: hidden,
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: ExcludeFocus(
+              excluding: !visible && !behindMenu,
+              child: ExcludeSemantics(
+                excluding: !visible,
+                child: PlaybackBarFade(opacity: value, child: moving),
               ),
             ),
           ),
@@ -146,11 +159,12 @@ class PlaybackBottomControls extends StatelessWidget {
     required this.padding,
     required this.skip,
     required this.visible,
+    this.behindMenu = false,
     required this.child,
   });
   final EdgeInsets padding;
   final Widget? skip;
-  final bool visible;
+  final bool visible, behindMenu;
   final Widget child;
 
   @override
@@ -167,6 +181,7 @@ class PlaybackBottomControls extends StatelessWidget {
             key: const ValueKey('transport-motion'),
             visible: visible,
             collapse: skip != null,
+            behindMenu: behindMenu,
             child: child,
           ),
         ],
@@ -181,31 +196,27 @@ class PlaybackControlSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (TvMode.of(context)) {
-      return PlaybackGlass.controls(
-        radius: 28,
-        padding: const EdgeInsets.fromLTRB(28, 12, 28, 14),
-        child: child,
-      );
-    }
-    // Keep the video sharp behind the timeline.
+    // A feathered shadow keeps the timeline sharp without a hard-edged strip
+    // above the glass. Inset by half the transport height and lift it clear.
+    final scale = PlaybackBar.scaleOf(context);
+    final radius = 24 * scale;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final opacity = PlaybackBarFade.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: MediaQuery.highContrastOf(context)
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: highContrast
             ? null
-            : const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.transparent,
-                  Color(0x77000000),
-                  Colors.transparent,
-                ],
-                stops: [0, .25, .56],
-              ),
-        color: MediaQuery.highContrastOf(context)
-            ? const Color(0xff182336)
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .4 * opacity),
+                  offset: Offset(0, -radius),
+                  spreadRadius: -radius,
+                  blurRadius: 20 * scale,
+                ),
+              ],
+        color: highContrast
+            ? const Color(0xff182336).withValues(alpha: opacity)
             : null,
       ),
       child: child,

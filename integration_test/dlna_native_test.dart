@@ -312,7 +312,7 @@ void main() {
       await tester.pump();
       expect(row, findsOneWidget);
       expect(find.byType(PlaybackTopBar), findsOneWidget);
-      expect(find.byTooltip('关闭播放'), findsNothing);
+      expect(find.byTooltip('关闭播放'), findsOneWidget);
       expect(find.byTooltip('更多播放设置'), findsOneWidget);
       expect(find.byTooltip('DLNA 投屏'), findsNothing);
       final playFocus = tester
@@ -327,6 +327,7 @@ void main() {
       expect(playFocus.hasPrimaryFocus, isFalse);
       await tester.binding.handlePopRoute();
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(row, findsNothing);
       expect(find.byType(PlayerPage), findsOneWidget);
       expect(FocusManager.instance.primaryFocus, same(screenFocus));

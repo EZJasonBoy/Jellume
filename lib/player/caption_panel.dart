@@ -10,6 +10,7 @@ import '../core/api.dart';
 import '../l10n/strings.dart';
 import '../ui/ai_settings.dart';
 import '../ui/components.dart';
+import '../ui/playback_glass.dart';
 import '../ui/tv_mode.dart';
 import 'controls_area.dart';
 import 'session.dart';
@@ -314,15 +315,14 @@ class CaptionOverlay extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, box) {
           final height = box.maxHeight;
-          final tv = TvMode.isTelevision(context);
+          final scale = PlaybackBar.scaleOf(context);
           final size = (box.biggest.shortestSide * .051).clamp(15.0, 42.0);
           final edge = height * .05;
           // Leave space for both the title bar and the expanded transport panel.
-          final top = controls
-              ? (tv ? 88.0 : 66.0).clamp(0.0, height * .27)
-              : edge;
+          final top = controls ? (66 * scale).clamp(0.0, height * .27) : edge;
+          final bottomInset = TvMode.isTelevision(context) ? 96 * scale : 122.0;
           final bottom = controls && !adjustingTiming
-              ? (tv ? 150.0 : 122.0).clamp(0.0, height * .40)
+              ? bottomInset.clamp(0.0, height * .40)
               : edge;
           return Padding(
             padding: EdgeInsets.fromLTRB(12, top, 12, bottom),

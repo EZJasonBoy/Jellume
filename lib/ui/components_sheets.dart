@@ -221,10 +221,11 @@ class GlassPicker<T extends Object> extends StatelessWidget {
 
 class SheetHeader extends StatelessWidget {
   final String title;
-  const SheetHeader(this.title, {super.key});
+  final double scale;
+  const SheetHeader(this.title, {super.key, this.scale = 1});
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(22, 12, 8, 8),
+    padding: const EdgeInsets.fromLTRB(22, 12, 8, 8) * scale,
     child: Row(
       children: [
         Expanded(
@@ -240,6 +241,7 @@ class SheetHeader extends StatelessWidget {
         IconButton(
           tooltip: context.tr('关闭'),
           onPressed: () => Navigator.pop(context),
+          padding: scale == 1 ? null : EdgeInsets.all(12 * scale),
           icon: const Icon(CupertinoIcons.xmark_circle_fill),
         ),
       ],

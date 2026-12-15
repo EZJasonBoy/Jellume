@@ -69,32 +69,25 @@ extension _PlayerPageOptions on _PlayerPageState {
     );
   }
 
-  void _tvEpisodes(BuildContext trigger) {
-    final episodes = queue!.items;
-    final playerRoute = ModalRoute.of(context);
+  void _episodes(BuildContext trigger) {
+    final settings = ModalRoute.of(trigger);
+    if (settings == null || !settings.isCurrent) return;
+    final season = item.seasonNumber;
     _presentMenu(
-      context.tr('剧集'),
-      SizedBox(
-        height: MediaQuery.sizeOf(context).height * .58,
-        child: ListView.builder(
-          padding: EdgeInsets.zero,
-          itemCount: episodes.length,
-          itemBuilder: (context, index) {
-            final episode = episodes[index];
-            return ListTile(
-              title: Text(episode.localizedDisplayTitle(context.strings)),
-              trailing: episode.id == item.id
-                  ? const Icon(CupertinoIcons.checkmark)
-                  : null,
-              onTap: () {
-                Navigator.of(context).popUntil((r) => r == playerRoute);
-                unawaited(_switchTo(episode));
-              },
-            );
-          },
+      [
+        context.tr('剧集'),
+        if (season != null) context.tr('第{0}季', [season]),
+      ].join(' · '),
+      Builder(
+        builder: (sheet) => PlaybackEpisodeList(
+          queue: queue!,
+          playing: item,
+          onSelected: (episode) =>
+              _afterMenu(sheet, () => _switchTo(episode), parent: settings),
         ),
       ),
       trigger,
+      bottomSpacing: 10,
     );
   }
 
@@ -108,25 +101,35 @@ extension _PlayerPageOptions on _PlayerPageState {
     builder: (trigger) => ListTile(
       leading: Icon(icon),
       title: Text(title),
-      trailing: _tv ? null : const Icon(CupertinoIcons.chevron_right, size: 16),
+      trailing: Icon(
+        CupertinoIcons.chevron_right,
+        size: 16 * PlaybackBar.scaleOf(trigger),
+      ),
       onTap: () => open(trigger),
     ),
   );
 
-  // Wait for the drawer to leave the overlay before asking Android to capture the current activity for picture-in-picture.
+  // Closing drawers still listen to the session during their exit animation.
+  // Remove them before replacing the session or capturing it for PiP.
   Future<void> _afterMenu(
     BuildContext row,
-    Future<void> Function() action,
-  ) async {
+    Future<void> Function() action, {
+    ModalRoute<Object?>? parent,
+  }) async {
     final route = ModalRoute.of(row);
     final current = session;
     final media = item;
     if (route == null || !route.isCurrent || current == null) return;
     Navigator.pop(row);
+    if (parent != null) {
+      if (!parent.isCurrent) return;
+      parent.navigator!.pop();
+      await parent.completed;
+    }
     await route.completed;
     if (!mounted ||
         menuOpen ||
-        !_canControlPlayback ||
+        !_canChangeMedia ||
         session != current ||
         item != media ||
         current.app.active != widget.server ||
@@ -145,11 +148,11 @@ extension _PlayerPageOptions on _PlayerPageState {
         stream: s.player.stream.rate,
         builder: (_, _) => ListenableBuilder(
           listenable: Listenable.merge([s, queue, playbackWindow, s.app]),
-          builder: (_, _) => SingleChildScrollView(
+          builder: (sheet, _) => SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final option in _moreOptions())
+                for (final option in _moreOptions(sheet))
                   if (_tv)
                     Focus(
                       canRequestFocus: false,
@@ -166,7 +169,7 @@ extension _PlayerPageOptions on _PlayerPageState {
     );
   }
 
-  List<Widget> _moreOptions() {
+  List<Widget> _moreOptions(BuildContext sheet) {
     final s = session!;
     final state = s.player.state;
     final subtitleButton = playbackSubmenu(
@@ -224,11 +227,11 @@ extension _PlayerPageOptions on _PlayerPageState {
           (trigger) => menus.audio(trigger),
         ),
       if (!s.app.flag('subtitlesInMenu')) subtitleButton,
-      if (_tv && (queue?.items.length ?? 0) > 1)
+      if (item.isEpisode)
         playbackSubmenu(
           CupertinoIcons.list_bullet,
           context.tr('剧集'),
-          _tvEpisodes,
+          _episodes,
         ),
       playbackSubmenu(
         CupertinoIcons.rectangle_stack,
@@ -283,30 +286,15 @@ extension _PlayerPageOptions on _PlayerPageState {
       ),
       if (session!.app.flag('showSwitchMediaButton') &&
           queue?.hasContext == true) ...[
-        if (queue!.loading) ListTile(title: Text(context.tr('正在加载剧集列表…'))),
-        if (queue!.error != null)
-          ListTile(
-            title: Text(context.tr('剧集列表加载失败，点击重试')),
-            onTap: () {
-              Navigator.pop(context);
-              queue!.load();
-            },
-          ),
         ListTile(
           title: Text(context.tr('上一个视频')),
           enabled: !switching && queue!.adjacent(-1) != null,
-          onTap: () {
-            Navigator.pop(context);
-            adjacent(-1);
-          },
+          onTap: () => _afterMenu(sheet, () => adjacent(-1)),
         ),
         ListTile(
           title: Text(context.tr('下一个视频')),
           enabled: !switching && queue!.adjacent(1) != null,
-          onTap: () {
-            Navigator.pop(context);
-            adjacent(1);
-          },
+          onTap: () => _afterMenu(sheet, () => adjacent(1)),
         ),
       ],
       if (!_appleTv)

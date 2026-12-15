@@ -21,6 +21,7 @@ import '../ui/tv_mode.dart';
 import 'danmaku.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
+import 'episode_list.dart';
 import 'session.dart';
 import 'segment_button.dart';
 import 'queue.dart';
@@ -111,18 +112,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _dismissedNext = true;
       controls = true;
     });
-    if (_tv) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || exiting) return;
-        // The transport row remounts during layout after cancellation.
-        if (_tvTransportFocus.parent != null &&
-            _tvTransportFocus.canRequestFocus) {
-          _tvTransportFocus.requestFocus();
-        } else {
-          _tvScreenFocus.requestFocus();
-        }
-      });
-    }
+    if (_tv) _focusTvTransport();
+  }
+
+  void _focusTvTransport() {
+    // The transport row remounts during layout after a switch or cancellation.
+    final current = session;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(session, current) ||
+          !_canControlPlayback ||
+          !controls ||
+          menuOpen ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      if (_tvTransportFocus.parent != null &&
+          _tvTransportFocus.canRequestFocus) {
+        _tvTransportFocus.requestFocus();
+      } else {
+        _tvScreenFocus.requestFocus();
+      }
+    });
   }
 
   void _setStopAfterEpisode(bool value) =>
@@ -176,10 +187,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _hostTheme = host;
       final base = playbackTheme(host);
       _playbackTheme = television
-          ? tvTheme(
-              base,
-              lightweightRendering: TvMode.usesLightweightRendering(context),
-            )
+          ? tvTheme(base, lightweightRendering: false)
           : base;
     }
 
@@ -308,7 +316,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> enterPictureInPicture() async {
-    if (switching || exiting || session?.ready != true) return;
+    if (!_canControlPlayback) return;
     await releaseRate();
     syncPlaybackWindow();
     final entered = await playbackWindow.enter();
@@ -353,14 +361,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     armHide();
   }
 
-  bool get _canControlPlayback =>
+  // Switching away from a loading or failed episode must remain possible.
+  bool get _canChangeMedia =>
       session != null &&
-      session!.ready &&
       !session!.closed &&
-      session!.error == null &&
       !switching &&
       !exiting &&
       casting == null;
+
+  bool get _canControlPlayback =>
+      _canChangeMedia && session!.ready && session!.error == null;
 
   void _hideTvControls() {
     setState(() => controls = false);
@@ -428,11 +438,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(s.seek(s.player.state.position + (forward ? offset : -offset)));
     } else if (event is KeyDownEvent) {
       setState(() => controls = true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && controls && _canControlPlayback) {
-          _tvTransportFocus.requestFocus();
-        }
-      });
+      _focusTvTransport();
     }
     return KeyEventResult.handled;
   }
@@ -780,7 +786,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> _switchTo(MediaItem target) async {
     final old = session;
-    if (target.id == item.id || old == null || switching || exiting) return;
+    if (target.id == item.id || old == null || !_canChangeMedia) return;
     if (old.app.active != widget.server) return;
     final rate = _rateBeforeHold ?? old.player.state.rate;
     setState(() {
@@ -847,13 +853,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (app.active != widget.server) return await exit();
       setState(() => switching = false);
       queue!.select(item);
-      replacement.open(
+      final opened = replacement.open(
         useBitratePreset: supportsDefaultPlaybackBitrate(
           television: TvMode.isTelevision(context),
         ),
       );
       if (app.flag('danmakuEnabled')) loadDanmaku();
       armHide();
+      if (_tv) {
+        await opened;
+        if (mounted && identical(session, replacement)) _focusTvTransport();
+      }
     } catch (e) {
       if (mounted && !exiting) {
         setState(() => switching = false);
@@ -914,6 +924,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ? Focus(
             autofocus: true,
             focusNode: _tvScreenFocus,
+            // The video receives keys explicitly when the bars are hidden.
+            // It must not be a stop between the timeline and the close button.
+            skipTraversal: true,
             onKeyEvent: _handleTvKey,
             child: Builder(builder: _buildPlayer),
           )

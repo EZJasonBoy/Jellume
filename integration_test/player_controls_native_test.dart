@@ -264,25 +264,27 @@ void main() {
         () => (first.player.state.position.inMilliseconds - 20000).abs() < 600,
       );
 
-      final play = button('播放');
-      expect(tester.getSize(play), const Size.square(48));
-      expect(
-        find.descendant(
-          of: play,
-          matching: find.byWidgetPredicate(
-            (widget) => switch (widget) {
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(),
-                ),
-              ) => true,
-              _ => false,
-            },
+      void expectPlainTransportIcon(String label) {
+        final control = button(label);
+        expect(tester.getSize(control), const Size.square(48));
+        expect(
+          find.descendant(
+            of: control,
+            matching: find.byWidgetPredicate(
+              (widget) => switch (widget) {
+                DecoratedBox(
+                  decoration: BoxDecoration(shape: BoxShape.circle),
+                ) =>
+                  true,
+                _ => false,
+              },
+            ),
           ),
-        ),
-        findsOneWidget,
-      );
+          findsNothing,
+        );
+      }
+
+      expectPlainTransportIcon('播放');
       expect(
         find.descendant(
           of: find.byType(PlaybackTransportControls),
@@ -381,6 +383,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 150));
       expect(first.player.state.volume, 100);
+      expectPlainTransportIcon('暂停');
       final adjustedVolume = testSystemVolume ? await nativeVolume.read() : 0.0;
       if (testSystemVolume) expect(adjustedVolume, lessThan(40));
       expect(find.textContaining('音量 '), findsOneWidget);
@@ -398,7 +401,16 @@ void main() {
       await capture('player-switch-landscape');
       await tester.tap(button('更多播放设置'));
       final menuTitle = find.text('播放设置');
-      await wait(() => menuTitle.evaluate().isNotEmpty);
+      // The title is built before the drawer has slid in and the player
+      // controls have finished fading out. Pump frames until both settle.
+      Future<void> waitForDrawer(Finder title) => wait(
+        () =>
+            title.evaluate().isNotEmpty &&
+            ModalRoute.of(tester.element(title))?.animation?.isCompleted ==
+                true &&
+            find.byType(PlaybackTransportControls).evaluate().isEmpty,
+      );
+      await waitForDrawer(menuTitle);
       expect(
         find.ancestor(of: menuTitle, matching: find.byType(PlaybackGlass)),
         findsOneWidget,
@@ -415,7 +427,7 @@ void main() {
       );
       expect(tester.getSize(drawer).width, lessThan(landscapeArea.width * .6));
       await tester.tap(find.byKey(const ValueKey('playback-speed')));
-      await wait(() => find.text('播放速度').evaluate().isNotEmpty);
+      await waitForDrawer(find.text('播放速度'));
       await capture('player-speed-landscape');
       expect(menuTitle, findsNothing);
       await tester.tap(button('关闭'));
@@ -500,7 +512,13 @@ void main() {
 
       await control({'delayPlaybackInfo': 1800});
       await tester.tap(button('下一个视频'));
-      await wait(() => session().item.id == 'episode-1');
+      // The new session is assigned before the previous player has stopped
+      // and the transport buttons have been mounted again.
+      await wait(
+        () =>
+            session().item.id == 'episode-1' &&
+            button('下一个视频').hitTestable().evaluate().isNotEmpty,
+      );
       final pending = session();
       await tester.tap(button('下一个视频'));
       await wait(() => session().item.id == 'episode-2');
@@ -526,7 +544,10 @@ void main() {
         ),
       );
       await wait(
-        () => find.byType(PlayerPage).evaluate().isNotEmpty && session().ready,
+        () =>
+            find.byType(PlayerPage).evaluate().isNotEmpty &&
+            session().ready &&
+            session().hasValidPosition,
       );
       expect(tester.widget<IconButton>(button('下一个视频')).onPressed, isNull);
       expect(tester.widget<IconButton>(button('上一个视频')).onPressed, isNotNull);

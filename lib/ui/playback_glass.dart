@@ -29,11 +29,59 @@ ThemeData playbackTheme(ThemeData host) {
   );
 }
 
+/// The floating bars use a lighter, neutral material over video.
+enum PlaybackBar {
+  status,
+  transport;
+
+  // A button occupies a tenth of the picture height. The same 1080p output
+  // can be 960×540 logical pixels on Android TV and 1920×1080 on tvOS.
+  static double scaleOf(BuildContext context) => TvMode.isTelevision(context)
+      ? (MediaQuery.sizeOf(context).shortestSide / 480).clamp(1.0, 2.25)
+      : 1;
+
+  // tvOS supplies 80×60 safe margins at 1080p. Use them as a minimum on
+  // either TV, so system insets are respected without adding them twice.
+  static EdgeInsets safeInsetsOf(BuildContext context) {
+    if (!TvMode.isTelevision(context)) return EdgeInsets.zero;
+    final size = MediaQuery.sizeOf(context);
+    return EdgeInsets.symmetric(
+      horizontal: size.width / 24,
+      vertical: size.height / 18,
+    );
+  }
+}
+
+/// Share the fade value without putting an opacity layer between a moving
+/// backdrop filter and the video it needs to sample.
+class PlaybackBarFade extends InheritedWidget {
+  const PlaybackBarFade({
+    super.key,
+    required this.opacity,
+    required super.child,
+  });
+
+  final double opacity;
+
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<PlaybackBarFade>()?.opacity ??
+      1;
+
+  static Widget foreground(Widget child) => Builder(
+    builder: (context) => Opacity(opacity: of(context), child: child),
+  );
+
+  @override
+  bool updateShouldNotify(PlaybackBarFade oldWidget) =>
+      opacity != oldWidget.opacity;
+}
+
 class PlaybackGlass extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double radius;
   final bool dark, prominent, _overVideo;
+  final PlaybackBar? bar;
 
   const PlaybackGlass({
     super.key,
@@ -42,13 +90,15 @@ class PlaybackGlass extends StatefulWidget {
     this.radius = 28,
     this.dark = false,
     this.prominent = false,
-  }) : _overVideo = false;
+  }) : _overVideo = false,
+       bar = null;
 
   const PlaybackGlass.controls({
     super.key,
     required this.child,
     required this.radius,
     this.padding = EdgeInsets.zero,
+    this.bar,
   }) : dark = true,
        prominent = true,
        _overVideo = true;
@@ -72,10 +122,11 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
   static final _blur = ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16);
   static final _prominentBlur = ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10);
   static final _controlBlur = ui.ImageFilter.blur(sigmaX: 5, sigmaY: 5);
+  static final _barBlur = ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4);
   ui.FragmentShader? shader;
   ui.FragmentProgram? _program;
   ui.ImageFilter? _refraction;
-  ({double radius, double dpr, bool controls})? _lens;
+  ({double radius, double dpr, bool controls, double transmission})? _lens;
   @override
   void dispose() {
     shader?.dispose();
@@ -93,32 +144,34 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
       ),
     );
     final reduced = MediaQuery.highContrastOf(context);
-    if (TvMode.usesLightweightRendering(context)) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(widget.radius),
-        child: DecoratedBox(
-          decoration: reduced
-              ? _playbackDecoration(
-                  context,
-                  radius: widget.radius,
-                  dark: widget.dark,
-                )
-              : tvSurfaceDecoration(
-                  context,
-                  radius: widget.radius,
-                  dark: widget.dark,
-                ),
-          child: content,
-        ),
-      );
-    }
-    ui.ImageFilter filter = widget._overVideo
+    // White transport glyphs can let more of the frame through than the
+    // smaller status text and the accent-coloured close and cast icons.
+    final bar = reduced ? null : widget.bar;
+    final opacity = widget.bar == null ? 1.0 : PlaybackBarFade.of(context);
+    // Match the plain blur, tint and painted rim on both TVs. UIKit can
+    // only forward plain blur to the native video layer, and Android TV
+    // can use the same material without warming up the browsing shaders.
+    final tv = TvMode.isTelevision(context);
+    final transmission = switch (bar) {
+      PlaybackBar.transport => .39,
+      PlaybackBar.status =>
+        Theme.of(context).colorScheme.surfaceTint == Colors.white ? .27 : .14,
+      null => 0.0,
+    };
+    ui.ImageFilter filter = bar != null
+        ? _barBlur
+        : widget._overVideo
         ? _controlBlur
         : widget.prominent
         ? _prominentBlur
         : _blur;
+    if (tv && bar != null) {
+      final sigma = 4 * PlaybackBar.scaleOf(context) * opacity;
+      filter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+    }
     final refracts =
         !reduced &&
+        !tv &&
         widget.prominent &&
         ui.ImageFilter.isShaderFilterSupported &&
         PlaybackGlass._program != null;
@@ -128,6 +181,7 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
         radius: widget.radius * dpr,
         dpr: dpr,
         controls: widget._overVideo,
+        transmission: transmission,
       );
       if (_program != PlaybackGlass._program) {
         shader?.dispose();
@@ -137,24 +191,70 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
       }
       // Recreating shader filters for unrelated rebuilds also constructs native
       // filters during equality checks. Retain the existing native filter.
-      // The engine supplies size/input each frame, so only our radius/program
-      // changes require a new filter; the live backdrop is never snapshotted.
+      // The engine supplies the live backdrop and size each frame.
       if (_refraction == null || _lens != lens) {
         _lens = lens;
         shader!
           ..setFloat(2, lens.radius)
           ..setFloat(3, dpr)
-          ..setFloat(4, widget._overVideo ? 1 : 0);
-        _refraction = ui.ImageFilter.compose(
-          outer: ui.ImageFilter.shader(shader!),
-          inner: filter,
-        );
+          ..setFloat(4, widget._overVideo ? 1 : 0)
+          ..setFloat(5, transmission);
+        final lensFilter = ui.ImageFilter.shader(shader!);
+        // Impeller GLES can pass the unfiltered video through when a runtime
+        // shader follows a blur. Tone the bar first and frost the result.
+        _refraction = bar != null
+            ? ui.ImageFilter.compose(outer: filter, inner: lensFilter)
+            : ui.ImageFilter.compose(outer: lensFilter, inner: filter);
       }
       filter = _refraction!;
     }
+    // Blend the filtered frame over the live video. Only the rim and the
+    // foreground may use an Opacity layer, inside the backdrop filter.
+    if (opacity > 0 && opacity < 1 && !reduced && !tv) {
+      filter = ui.ImageFilter.compose(
+        outer: ColorFilter.mode(
+          Colors.white.withValues(alpha: opacity),
+          BlendMode.dstIn,
+        ),
+        inner: filter,
+      );
+    }
+    final corners = BorderRadius.circular(widget.radius);
+    final surface = DecoratedBox(
+      decoration: bar != null
+          ? BoxDecoration(color: refracts ? null : _barTint(transmission))
+          : _playbackDecoration(
+              context,
+              radius: widget.radius,
+              dark: widget.dark,
+              prominent: widget.prominent,
+              overVideo: widget._overVideo,
+              refracts: refracts,
+            ),
+      child: widget.bar == null
+          ? content
+          : CustomPaint(
+              painter: reduced
+                  ? null
+                  : _BarFrost(widget.radius, PlaybackBar.scaleOf(context)),
+              child: content,
+            ),
+    );
+    final panel = ClipRRect(
+      borderRadius: corners,
+      child: BackdropFilter(
+        filter: filter,
+        enabled: !reduced && opacity > 0,
+        child: widget.bar == null
+            ? surface
+            : Opacity(opacity: opacity, child: surface),
+      ),
+    );
+    // Keep the scrollable controls mounted as high contrast changes.
+    if (widget.bar != null) return panel;
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(widget.radius),
+        borderRadius: corners,
         boxShadow: [
           BoxShadow(
             color: widget._overVideo
@@ -166,26 +266,71 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(widget.radius),
-        child: BackdropFilter(
-          filter: filter,
-          enabled: !reduced,
-          child: DecoratedBox(
-            decoration: _playbackDecoration(
-              context,
-              radius: widget.radius,
-              dark: widget.dark,
-              prominent: widget.prominent,
-              overVideo: widget._overVideo,
-              refracts: refracts,
-            ),
-            child: content,
-          ),
-        ),
-      ),
+      child: panel,
     );
   }
+}
+
+// Match the shader at black and white even on blur-only renderers.
+Color _barTint(double transmission) {
+  final alpha = 1 - transmission;
+  final grey = (44 / alpha).round();
+  return Color.fromRGBO(grey, grey, grey, alpha);
+}
+
+class _BarFrost extends CustomPainter {
+  const _BarFrost(this.radius, this.scale);
+  final double radius, scale;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final bounds = Offset.zero & size;
+    final shape = RRect.fromRectAndRadius(bounds, Radius.circular(radius));
+    // A soft bevel and a narrow glint, brightest at opposite corners. Map
+    // the gradient to a unit square so it also follows a very wide capsule.
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x21ffffff),
+            Color(0x07ffffff),
+            Color(0x00ffffff),
+            Color(0x00ffffff),
+            Color(0x05ffffff),
+            Color(0x17ffffff),
+          ],
+          stops: [0, .045, .12, .88, .955, 1],
+        ).createShader(bounds),
+    );
+    canvas.drawRRect(
+      shape.deflate(.45 * scale),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .9 * scale
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          const Offset(1, 1),
+          const [
+            Color(0x99ffffff),
+            Color(0x47ffffff),
+            Color(0x07ffffff),
+            Color(0x1dffffff),
+            Color(0x4affffff),
+          ],
+          const [0, .23, .5, .77, 1],
+          TileMode.clamp,
+          Matrix4.diagonal3Values(size.width, size.height, 1).storage,
+        ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_BarFrost old) =>
+      radius != old.radius || scale != old.scale;
 }
 
 BoxDecoration _playbackDecoration(

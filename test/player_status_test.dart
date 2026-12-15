@@ -6,6 +6,7 @@ import 'package:jellume/l10n/strings.dart';
 import 'package:jellume/player/battery.dart';
 import 'package:jellume/player/cache_speed.dart';
 import 'package:jellume/player/status_overlay.dart';
+import 'package:jellume/ui/playback_glass.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -400,9 +401,12 @@ void main() {
       }
     });
 
-    testWidgets('TV playback header leaves closing to the remote', (
+    testWidgets('both TV headers have a focusable close button and a frosted status badge', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1920, 1080);
+      addTearDown(tester.view.reset);
       final device = FakeBatteryDevice();
       addTearDown(device.close);
       final battery = PlaybackBattery(device: device)..start();
@@ -411,14 +415,16 @@ void main() {
       addTearDown(speed.dispose);
 
       for (final appleTv in [false, true]) {
+        var closed = false;
         await tester.pumpWidget(
           TvMode(
             enabled: true,
             appleTv: appleTv,
+            lightweightRendering: !appleTv,
             child: MaterialApp(
               home: Scaffold(
                 body: PlaybackTopBar(
-                  onClose: () => fail('The TV header has no close target'),
+                  onClose: () => closed = true,
                   titleLogo: const Text('Fixture Title'),
                   cacheSpeed: speed,
                   battery: battery,
@@ -428,8 +434,24 @@ void main() {
           ),
         );
         expect(find.text('Fixture Title'), findsOneWidget);
-        expect(find.byType(PlaybackStatusBadge), findsOneWidget);
-        expect(find.byType(IconButton), findsNothing);
+        final status = find.byType(PlaybackStatusBadge);
+        expect(status, findsOneWidget);
+        expect(find.byType(BatteryIcon), findsNothing);
+        expect(find.byIcon(Icons.cast), findsNothing);
+        expect(find.byType(BackdropFilter), findsNWidgets(2));
+        final platform = appleTv ? 'ios' : 'android';
+        final close = find.byType(IconButton);
+        expect(tester.getSize(close), const Size.square(108));
+        expect(tester.getSize(status).height, 108);
+        expect(tester.getCenter(close).dy, tester.getCenter(status).dy);
+        final glass = tester.widgetList<PlaybackGlass>(find.byType(PlaybackGlass));
+        expect(glass.map((g) => g.bar), [PlaybackBar.status, PlaybackBar.status]);
+        expect(tester.getTopLeft(close), const Offset(107, 87));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp, platform: platform);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: platform);
+        await tester.pumpAndSettle();
+        expect(closed, isTrue);
       }
     });
 

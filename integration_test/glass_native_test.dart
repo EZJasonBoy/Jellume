@@ -8,6 +8,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:jellume/ui/components.dart';
 
 import '../test/glass_rendering_test.dart' as regression;
+import '../test/playback_glass_test.dart' as playback;
 
 int backdropPasses(Layer layer) {
   var count = layer is BackdropFilterLayer ? 1 : 0;
@@ -32,6 +33,7 @@ Future<void> main() async {
   // Run the same pixel and lifecycle checks on the native rendering backend,
   // including refraction (unavailable in the host widget-test backend).
   regression.main();
+  playback.main();
 
   testWidgets('changing capture, tint and shape restores the live material', (
     tester,
