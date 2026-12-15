@@ -360,7 +360,7 @@ extension _PlayerPageView on _PlayerPageState {
                                             ),
                                           ),
                                         );
-                                        return Row(
+                                        final timeline = Row(
                                           children: [
                                             timestamp(
                                               Duration(
@@ -433,6 +433,9 @@ extension _PlayerPageView on _PlayerPageState {
                                             ),
                                             timestamp(state.duration),
                                           ],
+                                        );
+                                        return PlaybackBarFade.foreground(
+                                          timeline,
                                         );
                                       },
                                     ),

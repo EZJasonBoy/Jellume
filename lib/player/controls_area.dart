@@ -106,6 +106,7 @@ class PlaybackControlsMotion extends StatelessWidget {
         TvMode.usesLightweightRendering(context)) {
       return visible ? child : const SizedBox.shrink();
     }
+    final tv = TvMode.isTelevision(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(end: visible ? 1.0 : 0.0),
       duration: Duration(milliseconds: visible ? 240 : 180),
@@ -113,25 +114,25 @@ class PlaybackControlsMotion extends StatelessWidget {
       child: child,
       builder: (context, value, content) {
         if (!visible && value == 0) return const SizedBox.shrink();
+        final moving = collapse
+            ? Align(
+                heightFactor: value,
+                alignment: Alignment.topCenter,
+                child: content,
+              )
+            : Transform.translate(
+                offset: Offset(0, (top ? -24 : 32) * (1 - value)),
+                child: content,
+              );
         return IgnorePointer(
           ignoring: !visible,
           child: ExcludeFocus(
             excluding: !visible,
             child: ExcludeSemantics(
               excluding: !visible,
-              child: Opacity(
-                opacity: value,
-                child: collapse
-                    ? Align(
-                        heightFactor: value,
-                        alignment: Alignment.topCenter,
-                        child: content,
-                      )
-                    : Transform.translate(
-                        offset: Offset(0, (top ? -24 : 32) * (1 - value)),
-                        child: content,
-                      ),
-              ),
+              child: tv
+                  ? Opacity(opacity: value, child: moving)
+                  : PlaybackBarFade(opacity: value, child: moving),
             ),
           ),
         );
@@ -188,24 +189,26 @@ class PlaybackControlSurface extends StatelessWidget {
         child: child,
       );
     }
-    // Keep the video sharp behind the timeline.
+    // A feathered shadow keeps the timeline sharp without a hard-edged strip
+    // above the glass. Inset by half the transport height and lift it clear.
+    const radius = 24.0;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final opacity = PlaybackBarFade.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: MediaQuery.highContrastOf(context)
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: highContrast
             ? null
-            : const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.transparent,
-                  Color(0x77000000),
-                  Colors.transparent,
-                ],
-                stops: [0, .25, .56],
-              ),
-        color: MediaQuery.highContrastOf(context)
-            ? const Color(0xff182336)
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .4 * opacity),
+                  offset: const Offset(0, -radius),
+                  spreadRadius: -radius,
+                  blurRadius: 20,
+                ),
+              ],
+        color: highContrast
+            ? const Color(0xff182336).withValues(alpha: opacity)
             : null,
       ),
       child: child,

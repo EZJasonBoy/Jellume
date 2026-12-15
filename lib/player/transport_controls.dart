@@ -49,7 +49,7 @@ class PlaybackTransportControls extends StatelessWidget {
         icon: Icon(
           playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
         ),
-        style: _buttonStyle(context, primary: true),
+        style: tv ? _buttonStyle(context, primary: true) : null,
       ),
       if (onForward != null)
         _seekButton(context, forwardSeconds, forward: true, action: onForward!),
@@ -109,6 +109,7 @@ class PlaybackTransportControls extends StatelessWidget {
         );
         if (tv) return bar;
         return PlaybackGlass.controls(
+          bar: PlaybackBar.transport,
           radius: 24,
           child: pinned
               ? Row(

@@ -184,6 +184,7 @@ class PlaybackStatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PlaybackGlass.controls(
+      bar: TvMode.isTelevision(context) ? null : PlaybackBar.status,
       radius: 24,
       padding: EdgeInsets.only(left: 15, right: castButton == null ? 15 : 0),
       child: Row(
@@ -294,6 +295,7 @@ class PlaybackTopBar extends StatelessWidget {
                 children: [
                   if (!tv) ...[
                     PlaybackGlass.controls(
+                      bar: PlaybackBar.status,
                       radius: 24,
                       child: IconButton(
                         tooltip: context.tr('关闭播放'),
@@ -307,7 +309,7 @@ class PlaybackTopBar extends StatelessWidget {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       heightFactor: 1,
-                      child: titleLogo,
+                      child: PlaybackBarFade.foreground(titleLogo),
                     ),
                   ),
                   const SizedBox(width: 12),
