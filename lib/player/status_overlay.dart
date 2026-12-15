@@ -10,6 +10,7 @@ import '../ui/tv_mode.dart';
 import 'battery.dart';
 import 'cache_speed.dart';
 import 'controls_area.dart';
+import 'transport_controls.dart';
 
 /// Compact horizontal battery icon reflecting charge level and charging state.
 ///
@@ -183,10 +184,16 @@ class PlaybackStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = PlaybackBar.scaleOf(context);
+    final appleTv = TvMode.isAppleTv(context);
+    final capsules = PlaybackBar.usesCapsules(context);
     return PlaybackGlass.controls(
-      bar: TvMode.isTelevision(context) ? null : PlaybackBar.status,
-      radius: 24,
-      padding: EdgeInsets.only(left: 15, right: castButton == null ? 15 : 0),
+      bar: capsules ? PlaybackBar.status : null,
+      radius: 24 * scale,
+      padding: EdgeInsets.only(
+        left: 15 * scale,
+        right: castButton == null ? 15 * scale : 0,
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -194,8 +201,11 @@ class PlaybackStatusBadge extends StatelessWidget {
             child: IgnorePointer(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 9),
+                child: Container(
+                  constraints: appleTv
+                      ? BoxConstraints(minHeight: 48 * scale)
+                      : null,
+                  padding: EdgeInsets.symmetric(vertical: 9 * scale),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -206,9 +216,9 @@ class PlaybackStatusBadge extends StatelessWidget {
                           key: const ValueKey('player-top-cache-speed'),
                           maxLines: 1,
                           softWrap: false,
-                          style: TvMode.isTelevision(context)
-                              ? _textStyle.copyWith(fontSize: 17)
-                              : _textStyle,
+                          style: capsules
+                              ? _textStyle
+                              : _textStyle.copyWith(fontSize: 17),
                         ),
                       ),
                       ListenableBuilder(
@@ -280,7 +290,9 @@ class PlaybackTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tv = TvMode.isTelevision(context);
+    final appleTv = TvMode.isAppleTv(context);
+    final showClose = PlaybackBar.usesCapsules(context);
+    final scale = PlaybackBar.scaleOf(context);
     return SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
@@ -288,22 +300,28 @@ class PlaybackTopBar extends StatelessWidget {
           top: true,
           visible: visible,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(12 * scale),
             child: LayoutBuilder(
               builder: (context, constraints) => Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  if (!tv) ...[
+                  if (showClose) ...[
                     PlaybackGlass.controls(
                       bar: PlaybackBar.status,
-                      radius: 24,
+                      radius: 24 * scale,
                       child: IconButton(
                         tooltip: context.tr('关闭播放'),
                         onPressed: onClose,
+                        style: appleTv
+                            ? PlaybackTransportControls.buttonStyle(
+                                context,
+                                close: true,
+                              )
+                            : null,
                         icon: const Icon(CupertinoIcons.chevron_down),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    SizedBox(width: 12 * scale),
                   ],
                   Expanded(
                     child: Align(
@@ -312,13 +330,14 @@ class PlaybackTopBar extends StatelessWidget {
                       child: PlaybackBarFade.foreground(titleLogo),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: 12 * scale),
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: math.max(
                         0,
                         castButton == null
-                            ? constraints.maxWidth - (tv ? 12 : 72)
+                            ? constraints.maxWidth -
+                                  (showClose ? 72 * scale : 12)
                             : constraints.maxWidth * .60,
                       ),
                     ),
@@ -346,31 +365,44 @@ class PlaybackLoadingIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-          const SizedBox(height: 10),
-          ValueListenableBuilder<int>(
-            valueListenable: cacheSpeed,
-            builder: (context, bytesPerSecond, _) => Text(
-              formatCacheSpeed(bytesPerSecond),
-              key: const ValueKey('player-loading-cache-speed'),
-              maxLines: 1,
-              softWrap: false,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                height: 1.15,
-                fontFeatures: [FontFeature.tabularFigures()],
-                shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
-              ),
+    final scale = PlaybackBar.scaleOf(context);
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        CircularProgressIndicator(
+          color: Colors.white,
+          strokeWidth: 2 * scale,
+          constraints: scale == 1
+              ? null
+              : BoxConstraints.tightFor(width: 36 * scale, height: 36 * scale),
+        ),
+        SizedBox(height: 10 * scale),
+        ValueListenableBuilder<int>(
+          valueListenable: cacheSpeed,
+          builder: (context, bytesPerSecond, _) => Text(
+            formatCacheSpeed(bytesPerSecond),
+            key: const ValueKey('player-loading-cache-speed'),
+            maxLines: 1,
+            softWrap: false,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              height: 1.15,
+              fontFeatures: [FontFeature.tabularFigures()],
+              shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+    return IgnorePointer(
+      child: scale == 1
+          ? content
+          : MediaQuery.withClampedTextScaling(
+              minScaleFactor: scale,
+              child: content,
+            ),
     );
   }
 }

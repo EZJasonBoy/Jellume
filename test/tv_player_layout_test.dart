@@ -1,11 +1,70 @@
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/player/controls_area.dart';
 import 'package:jellume/player/transport_controls.dart';
+import 'package:jellume/ui/playback_glass.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('Apple TV controls keep their proportions at HD and 4K', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    final play = FocusNode();
+    addTearDown(play.dispose);
+    final transport = find.byType(PlaybackTransportControls);
+    Future<void> show({bool visible = true, bool menu = false}) =>
+        tester.pumpWidget(
+          TvMode(
+            enabled: true,
+            appleTv: true,
+            lightweightRendering: false,
+            reduceMotion: true,
+            child: MaterialApp(
+              home: Scaffold(
+                body: PlaybackControlsMotion(
+                  visible: visible,
+                  behindMenu: menu,
+                  child: PlaybackTransportControls(
+                    playing: true,
+                    showSwitch: true,
+                    rewindSeconds: 15,
+                    forwardSeconds: 15,
+                    playPauseFocusNode: play,
+                    onPlayPause: () {},
+                    onRewind: () {},
+                    onForward: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+    for (final dpr in [1.0, 2.0]) {
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = const Size(1920, 1080) * dpr;
+      await show();
+      final glass = tester.widget<PlaybackGlass>(find.byType(PlaybackGlass));
+      expect(glass.bar, PlaybackBar.transport);
+      expect(glass.radius, 54);
+      expect(tester.getSize(transport).height, 108);
+      final pause = find.widgetWithIcon(IconButton, CupertinoIcons.pause_fill);
+      expect(tester.getSize(pause), const Size.square(108));
+      expect(tester.widget<IconButton>(pause).style, isNull);
+      final trigger = play.context;
+      expect(trigger, isNotNull);
+      await show(visible: false, menu: true);
+      expect(transport, findsNothing);
+      await show();
+      expect(play.context, same(trigger));
+      await show(visible: false);
+      expect(transport, findsNothing);
+      expect(play.parent, isNull);
+    }
+  });
+
   for (final appleTv in [false, true]) {
     testWidgets('TV transport uses the shared icon row (appleTv=$appleTv)', (
       tester,

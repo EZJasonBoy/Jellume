@@ -29,8 +29,20 @@ ThemeData playbackTheme(ThemeData host) {
   );
 }
 
-/// Only the floating mobile bars use the lighter, neutral video material.
-enum PlaybackBar { status, transport }
+/// The floating bars use a lighter, neutral material over video.
+enum PlaybackBar {
+  status,
+  transport;
+
+  static bool usesCapsules(BuildContext context) =>
+      !TvMode.isTelevision(context) || TvMode.isAppleTv(context);
+
+  // Use the same proportions at HD and 4K. A 48-point button occupies a
+  // tenth of the TV's height, with a 64-point minimum in smaller windows.
+  static double scaleOf(BuildContext context) => TvMode.isAppleTv(context)
+      ? (MediaQuery.sizeOf(context).shortestSide / 480).clamp(4 / 3, 2.25)
+      : 1;
+}
 
 /// Share the fade value without putting an opacity layer between a moving
 /// backdrop filter and the video it needs to sample.
@@ -146,6 +158,11 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
     // White transport glyphs can let more of the frame through than the
     // smaller status text and the accent-coloured close and cast icons.
     final bar = reduced ? null : widget.bar;
+    final opacity = widget.bar == null ? 1.0 : PlaybackBarFade.of(context);
+    // AVPlayerLayer and mpv's Metal layer are UIKit platform views. The
+    // embedder only forwards plain blur filters to those layers. A shader
+    // or even a composed opacity filter would leave the video sharp.
+    final nativeVideo = TvMode.isAppleTv(context);
     final transmission = switch (bar) {
       PlaybackBar.transport => .39,
       PlaybackBar.status =>
@@ -159,8 +176,13 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
         : widget.prominent
         ? _prominentBlur
         : _blur;
+    if (nativeVideo && bar != null) {
+      final sigma = 4 * PlaybackBar.scaleOf(context) * opacity;
+      filter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+    }
     final refracts =
         !reduced &&
+        !nativeVideo &&
         widget.prominent &&
         ui.ImageFilter.isShaderFilterSupported &&
         PlaybackGlass._program != null;
@@ -197,10 +219,9 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
       }
       filter = _refraction!;
     }
-    final opacity = widget.bar == null ? 1.0 : PlaybackBarFade.of(context);
     // Blend the filtered frame over the live video. Only the rim and the
     // foreground may use an Opacity layer, inside the backdrop filter.
-    if (opacity > 0 && opacity < 1 && !reduced) {
+    if (opacity > 0 && opacity < 1 && !reduced && !nativeVideo) {
       filter = ui.ImageFilter.compose(
         outer: ColorFilter.mode(
           Colors.white.withValues(alpha: opacity),
@@ -224,7 +245,9 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
       child: widget.bar == null
           ? content
           : CustomPaint(
-              painter: reduced ? null : _BarFrost(widget.radius),
+              painter: reduced
+                  ? null
+                  : _BarFrost(widget.radius, PlaybackBar.scaleOf(context)),
               child: content,
             ),
     );
@@ -267,8 +290,8 @@ Color _barTint(double transmission) {
 }
 
 class _BarFrost extends CustomPainter {
-  const _BarFrost(this.radius);
-  final double radius;
+  const _BarFrost(this.radius, this.scale);
+  final double radius, scale;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -295,10 +318,10 @@ class _BarFrost extends CustomPainter {
         ).createShader(bounds),
     );
     canvas.drawRRect(
-      shape.deflate(.45),
+      shape.deflate(.45 * scale),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = .9
+        ..strokeWidth = .9 * scale
         ..shader = ui.Gradient.linear(
           Offset.zero,
           const Offset(1, 1),
@@ -317,7 +340,8 @@ class _BarFrost extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BarFrost old) => radius != old.radius;
+  bool shouldRepaint(_BarFrost old) =>
+      radius != old.radius || scale != old.scale;
 }
 
 BoxDecoration _playbackDecoration(

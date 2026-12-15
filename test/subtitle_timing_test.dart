@@ -30,8 +30,10 @@ class _Session extends ChangeNotifier implements PlaybackSession {
 }
 
 void main() {
-  for (final tv in [false, true]) {
-    testWidgets('subtitle timing, reset and return, TV=$tv', (tester) async {
+  for (final platform in ['phone', 'Android TV', 'Apple TV']) {
+    final tv = platform != 'phone';
+    final appleTv = platform == 'Apple TV';
+    testWidgets('subtitle timing, reset and return, $platform', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = tv
           ? const Size(960, 540)
@@ -42,6 +44,8 @@ void main() {
       await tester.pumpWidget(
         TvMode(
           enabled: tv,
+          appleTv: appleTv,
+          lightweightRendering: tv && !appleTv,
           child: MaterialApp(
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context)

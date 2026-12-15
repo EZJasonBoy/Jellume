@@ -12,13 +12,12 @@ Future<void> showPlaybackMenuSheet(
   BuildContext? trigger,
   double bottomSpacing = 16,
 }) async {
-  final tv = TvMode.of(context);
   final body = _PlaybackMenuSheetBody(
     title: title,
     options: options,
     bottomSpacing: bottomSpacing,
   );
-  if (!tv) {
+  if (PlaybackBar.usesCapsules(context)) {
     final anchor = DuoRouteGeometry.sheetAnchor(context, trigger ?? context);
     if (MediaQuery.orientationOf(context) == Orientation.landscape) {
       await showGeneralDialog<void>(
@@ -29,7 +28,7 @@ Future<void> showPlaybackMenuSheet(
         barrierLabel: MaterialLocalizations.of(context)
             .modalBarrierDismissLabel,
         barrierColor: Colors.transparent,
-        transitionDuration: MediaQuery.disableAnimationsOf(context)
+        transitionDuration: TvMode.reduceMotionOf(context)
             ? Duration.zero
             : const Duration(milliseconds: 200),
         transitionBuilder: (_, animation, _, child) => SlideTransition(
@@ -131,21 +130,26 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
 
   @override
   Widget build(BuildContext context) {
+    final scale = PlaybackBar.scaleOf(context);
     final body = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Focus(focusNode: _header, child: SheetHeader(widget.title)),
+        Focus(
+          focusNode: _header,
+          child: SheetHeader(widget.title, scale: scale),
+        ),
         Flexible(
           child: Focus(focusNode: _options, child: widget.options),
         ),
-        SizedBox(height: widget.bottomSpacing),
+        SizedBox(height: widget.bottomSpacing * scale),
       ],
     );
-    if (!TvMode.of(context)) {
+    if (PlaybackBar.usesCapsules(context)) {
+      final appleTv = TvMode.isAppleTv(context);
       return Offstage(
         offstage: _adjusting || ModalRoute.isCurrentOf(context) == false,
         child: SafeArea(
-          minimum: const EdgeInsets.all(8),
+          minimum: EdgeInsets.all(8 * scale),
           child: Padding(
             padding: EdgeInsets.only(
               bottom: MediaQuery.viewInsetsOf(context).bottom,
@@ -157,7 +161,7 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
                         Orientation.landscape &&
                     bounds.maxWidth >= 500;
                 final width = side
-                    ? (bounds.maxWidth * .40).clamp(286.0, 376.0)
+                    ? (bounds.maxWidth * .40).clamp(286 * scale, 376 * scale)
                     : bounds.maxWidth.clamp(0.0, 480.0);
                 return Align(
                   alignment: side
@@ -177,16 +181,25 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
                     child: PlaybackGlass(
                       dark: true,
                       prominent: true,
-                      radius: 26,
+                      radius: 26 * scale,
                       padding: EdgeInsets.zero,
                       child: ListTileTheme.merge(
-                        minVerticalPadding: 6,
-                        horizontalTitleGap: 10,
-                        minLeadingWidth: 24,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 18,
+                        minVerticalPadding: 6 * scale,
+                        horizontalTitleGap: 10 * scale,
+                        minLeadingWidth: 24 * scale,
+                        minTileHeight: appleTv ? 56 * scale : null,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 18 * scale,
                         ),
-                        child: body,
+                        child: appleTv
+                            ? MediaQuery.withClampedTextScaling(
+                                minScaleFactor: scale,
+                                child: IconTheme.merge(
+                                  data: IconThemeData(size: 24 * scale),
+                                  child: body,
+                                ),
+                              )
+                            : body,
                       ),
                     ),
                   ),

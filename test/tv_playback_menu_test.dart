@@ -105,29 +105,37 @@ void main() {
           appleTv ? findsOneWidget : findsNothing,
         );
         final rect = tester.getRect(glassFinder);
-        expect(rect.bottom, closeTo(530, 1));
-        expect(rect.center.dx, closeTo(480, 1));
-        expect(rect.width, lessThanOrEqualTo(680));
-        expect(rect.top, greaterThan(200));
+        final route = ModalRoute.of(tester.element(header))!;
+        if (appleTv) {
+          expect(rect.left, greaterThan(480));
+          expect(rect.right, closeTo(960 - 8 * 4 / 3, 1));
+          expect(rect.center.dy, closeTo(270, 1));
+          expect(route, isA<RawDialogRoute>());
+          expect(route.barrierColor, Colors.transparent);
+        } else {
+          expect(rect.bottom, closeTo(530, 1));
+          expect(rect.center.dx, closeTo(480, 1));
+          expect(rect.width, lessThanOrEqualTo(680));
+          expect(rect.top, greaterThan(200));
+          expect(route, isA<ModalBottomSheetRoute>());
+        }
         expect(
           tester.getRect(header).bottom,
           lessThanOrEqualTo(
             tester.getRect(find.widgetWithText(ListTile, 'Speed')).top,
           ),
         );
-        expect(
-          ModalRoute.of(tester.element(header)),
-          isA<ModalBottomSheetRoute>(),
-        );
         await press(LogicalKeyboardKey.arrowDown);
         expect(focused('Episodes'), isTrue);
         await press(LogicalKeyboardKey.select);
         expect(focused('Episode 0'), isTrue);
         expect(header, findsNothing);
-        final subRoute = ModalRoute.of(
-          tester.element(find.text('Queue')),
-        ) as ModalBottomSheetRoute;
+        final subRoute = ModalRoute.of(tester.element(find.text('Queue')))!;
         expect(subRoute.barrierColor, Colors.transparent);
+        if (appleTv) {
+          expect(glassFinder, findsOneWidget);
+          expect(tester.getRect(glassFinder).left, closeTo(rect.left, 1));
+        }
         for (var i = 1; i <= 12; i++) {
           await press(LogicalKeyboardKey.arrowDown);
           expect(focused('Episode $i'), isTrue);

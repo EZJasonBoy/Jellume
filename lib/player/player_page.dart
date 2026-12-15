@@ -111,18 +111,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _dismissedNext = true;
       controls = true;
     });
-    if (_tv) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || exiting) return;
-        // The transport row remounts during layout after cancellation.
-        if (_tvTransportFocus.parent != null &&
-            _tvTransportFocus.canRequestFocus) {
-          _tvTransportFocus.requestFocus();
-        } else {
-          _tvScreenFocus.requestFocus();
-        }
-      });
-    }
+    if (_tv) _focusTvTransport();
+  }
+
+  void _focusTvTransport() {
+    // The transport row remounts during layout after a switch or cancellation.
+    final current = session;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(session, current) ||
+          !_canControlPlayback ||
+          !controls ||
+          menuOpen ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      if (_tvTransportFocus.parent != null &&
+          _tvTransportFocus.canRequestFocus) {
+        _tvTransportFocus.requestFocus();
+      } else {
+        _tvScreenFocus.requestFocus();
+      }
+    });
   }
 
   void _setStopAfterEpisode(bool value) =>
@@ -428,11 +438,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(s.seek(s.player.state.position + (forward ? offset : -offset)));
     } else if (event is KeyDownEvent) {
       setState(() => controls = true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && controls && _canControlPlayback) {
-          _tvTransportFocus.requestFocus();
-        }
-      });
+      _focusTvTransport();
     }
     return KeyEventResult.handled;
   }
@@ -847,13 +853,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (app.active != widget.server) return await exit();
       setState(() => switching = false);
       queue!.select(item);
-      replacement.open(
+      final opened = replacement.open(
         useBitratePreset: supportsDefaultPlaybackBitrate(
           television: TvMode.isTelevision(context),
         ),
       );
       if (app.flag('danmakuEnabled')) loadDanmaku();
       armHide();
+      if (_tv) {
+        await opened;
+        if (mounted && identical(session, replacement)) _focusTvTransport();
+      }
     } catch (e) {
       if (mounted && !exiting) {
         setState(() => switching = false);
@@ -914,6 +924,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ? Focus(
             autofocus: true,
             focusNode: _tvScreenFocus,
+            // The video receives keys explicitly when the bars are hidden.
+            // It must not be a stop between the timeline and the close button.
+            skipTraversal: _appleTv,
             onKeyEvent: _handleTvKey,
             child: Builder(builder: _buildPlayer),
           )

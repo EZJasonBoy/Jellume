@@ -95,25 +95,34 @@ class PlaybackControlsMotion extends StatelessWidget {
     required this.child,
     this.top = false,
     this.collapse = false,
+    this.behindMenu = false,
   });
 
   final bool visible, top, collapse;
+  // Leave the remote's trigger attached while the modal route owns focus.
+  final bool behindMenu;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    final scale = PlaybackBar.scaleOf(context);
+    final content = TvMode.isAppleTv(context)
+        ? MediaQuery.withClampedTextScaling(minScaleFactor: scale, child: child)
+        : child;
     if (TvMode.reduceMotionOf(context) ||
         TvMode.usesLightweightRendering(context)) {
-      return visible ? child : const SizedBox.shrink();
+      if (!visible && !behindMenu) return const SizedBox.shrink();
+      return Offstage(offstage: !visible, child: content);
     }
-    final tv = TvMode.isTelevision(context);
+    final capsules = PlaybackBar.usesCapsules(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(end: visible ? 1.0 : 0.0),
       duration: Duration(milliseconds: visible ? 240 : 180),
       curve: Curves.easeOutCubic,
-      child: child,
+      child: content,
       builder: (context, value, content) {
-        if (!visible && value == 0) return const SizedBox.shrink();
+        final hidden = !visible && value == 0;
+        if (hidden && !behindMenu) return const SizedBox.shrink();
         final moving = collapse
             ? Align(
                 heightFactor: value,
@@ -121,18 +130,21 @@ class PlaybackControlsMotion extends StatelessWidget {
                 child: content,
               )
             : Transform.translate(
-                offset: Offset(0, (top ? -24 : 32) * (1 - value)),
+                offset: Offset(0, (top ? -24 : 32) * scale * (1 - value)),
                 child: content,
               );
-        return IgnorePointer(
-          ignoring: !visible,
-          child: ExcludeFocus(
-            excluding: !visible,
-            child: ExcludeSemantics(
-              excluding: !visible,
-              child: tv
-                  ? Opacity(opacity: value, child: moving)
-                  : PlaybackBarFade(opacity: value, child: moving),
+        return Offstage(
+          offstage: hidden,
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: ExcludeFocus(
+              excluding: !visible && !behindMenu,
+              child: ExcludeSemantics(
+                excluding: !visible,
+                child: capsules
+                    ? PlaybackBarFade(opacity: value, child: moving)
+                    : Opacity(opacity: value, child: moving),
+              ),
             ),
           ),
         );
@@ -147,11 +159,12 @@ class PlaybackBottomControls extends StatelessWidget {
     required this.padding,
     required this.skip,
     required this.visible,
+    this.behindMenu = false,
     required this.child,
   });
   final EdgeInsets padding;
   final Widget? skip;
-  final bool visible;
+  final bool visible, behindMenu;
   final Widget child;
 
   @override
@@ -168,6 +181,7 @@ class PlaybackBottomControls extends StatelessWidget {
             key: const ValueKey('transport-motion'),
             visible: visible,
             collapse: skip != null,
+            behindMenu: behindMenu,
             child: child,
           ),
         ],
@@ -182,7 +196,7 @@ class PlaybackControlSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (TvMode.of(context)) {
+    if (!PlaybackBar.usesCapsules(context)) {
       return PlaybackGlass.controls(
         radius: 28,
         padding: const EdgeInsets.fromLTRB(28, 12, 28, 14),
@@ -191,7 +205,8 @@ class PlaybackControlSurface extends StatelessWidget {
     }
     // A feathered shadow keeps the timeline sharp without a hard-edged strip
     // above the glass. Inset by half the transport height and lift it clear.
-    const radius = 24.0;
+    final scale = PlaybackBar.scaleOf(context);
+    final radius = 24 * scale;
     final highContrast = MediaQuery.highContrastOf(context);
     final opacity = PlaybackBarFade.of(context);
     return DecoratedBox(
@@ -202,9 +217,9 @@ class PlaybackControlSurface extends StatelessWidget {
             : [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: .4 * opacity),
-                  offset: const Offset(0, -radius),
+                  offset: Offset(0, -radius),
                   spreadRadius: -radius,
-                  blurRadius: 20,
+                  blurRadius: 20 * scale,
                 ),
               ],
         color: highContrast

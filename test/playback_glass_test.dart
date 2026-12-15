@@ -8,12 +8,18 @@ import 'package:jellume/player/controls_area.dart';
 import 'package:jellume/player/status_overlay.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/theme.dart';
+import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('mobile bars frost the live frame inside the existing controls', (
-    tester,
-  ) async {
+  _testBars(appleTv: false);
+  _testBars(appleTv: true);
+}
+
+void _testBars({required bool appleTv}) {
+  final platform = appleTv ? 'Apple TV' : 'mobile';
+  final name = '$platform bars frost the live frame throughout entry';
+  testWidgets(name, (tester) async {
     final battery = PlaybackBattery();
     final speed = ValueNotifier(0);
     addTearDown(battery.dispose);
@@ -35,8 +41,17 @@ void main() {
       Future<void> show(bool visible) => tester.pumpWidget(
         MaterialApp(
           theme: createAppTheme(accent, Brightness.light),
+          builder: (_, child) => TvMode(
+            enabled: appleTv,
+            appleTv: appleTv,
+            lightweightRendering: false,
+            child: child!,
+          ),
           home: MediaQuery(
-            data: MediaQueryData(highContrast: highContrast),
+            data: MediaQueryData(
+              size: const Size(960, 540),
+              highContrast: highContrast,
+            ),
             child: Center(
               child: RepaintBoundary(
                 key: scene,
@@ -53,10 +68,12 @@ void main() {
                         titleLogo: const SizedBox.shrink(),
                         cacheSpeed: speed,
                         battery: battery,
-                        castButton: IconButton(
-                          onPressed: () {},
-                          icon: const Icon(Icons.cast),
-                        ),
+                        castButton: appleTv
+                            ? null
+                            : IconButton(
+                                onPressed: () {},
+                                icon: const Icon(Icons.cast),
+                              ),
                       ),
                       Align(
                         alignment: Alignment.bottomCenter,
@@ -102,8 +119,16 @@ void main() {
         find.byType(BackdropFilter),
       );
       expect(filters.where((f) => f.enabled), hasLength(highContrast ? 0 : 3));
-      expect(tester.getSize(close), const Size.square(48));
-      expect(tester.getSize(transport), const Size(360, 48));
+      if (appleTv && !highContrast) {
+        // The UIKit embedder only applies plain blur to a native video layer.
+        final blur = ui.ImageFilter.blur(sigmaX: 1, sigmaY: 1);
+        for (final filter in filters) {
+          expect(filter.filter.runtimeType, blur.runtimeType);
+        }
+      }
+      final diameter = appleTv ? 64.0 : 48.0;
+      expect(tester.getSize(close), Size.square(diameter));
+      expect(tester.getSize(transport), Size(360, diameter));
       final bounds = tester.getRect(find.byKey(scene));
       final samples = [
         // Sample the glass clear of icons and text.

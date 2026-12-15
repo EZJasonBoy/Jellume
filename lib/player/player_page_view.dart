@@ -2,6 +2,7 @@ part of 'player_page.dart';
 
 extension _PlayerPageView on _PlayerPageState {
   Widget _titleLogo(BuildContext context, PlaybackSession session) {
+    final scale = PlaybackBar.scaleOf(context);
     final api = session.app.api(session.server);
     final logo = session.app.flag('showPreviewImage')
         ? api.artwork(session.item, 'Logo', 600)
@@ -9,9 +10,12 @@ extension _PlayerPageView on _PlayerPageState {
     return Semantics(
       label: session.item.localizedDisplayTitle(context.strings),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 168, maxHeight: 40),
+        constraints: BoxConstraints(
+          maxWidth: 168 * scale,
+          maxHeight: 40 * scale,
+        ),
         child: SizedBox(
-          height: 40,
+          height: 40 * scale,
           child: logo == null
               ? null
               : Artwork(
@@ -80,7 +84,10 @@ extension _PlayerPageView on _PlayerPageState {
     final state = s?.player.state;
     final adjustingTiming = s != null && identical(s, _timingSession);
     final compact = playbackWindow.compact;
+    final capsules = PlaybackBar.usesCapsules(context);
+    final scale = PlaybackBar.scaleOf(context);
     final localControls = !compact && casting == null;
+    final showBars = !menuOpen || !capsules;
     final touchControls =
         localControls && !_tv && !TvMode.isTelevision(context);
     final fit = !compact && fill ? BoxFit.cover : BoxFit.contain;
@@ -107,7 +114,7 @@ extension _PlayerPageView on _PlayerPageState {
                 fit: StackFit.expand,
                 children: [
                   if (s.appleTvPlayer case final player?)
-                    KeyedSubtree(key: ObjectKey(s), child: player.video(fit))
+                    ExcludeFocus(key: ObjectKey(s), child: player.video(fit))
                   else
                     Video(
                       key: ObjectKey(s),
@@ -129,7 +136,7 @@ extension _PlayerPageView on _PlayerPageState {
                   if (casting == null && s.captions != null)
                     CaptionOverlay(
                       session: s,
-                      controls: localControls && controls && (_tv || !menuOpen),
+                      controls: localControls && controls && showBars,
                       adjustingTiming: adjustingTiming,
                     ),
                   if (localControls &&
@@ -267,7 +274,7 @@ extension _PlayerPageView on _PlayerPageState {
                   if (localControls)
                     PlaybackTopBar(
                       visible:
-                          (_tv || !menuOpen) &&
+                          showBars &&
                           (controls || s.error != null || s.loading),
                       castButton: _dlnaCastingEnabled
                           ? Builder(
@@ -292,17 +299,16 @@ extension _PlayerPageView on _PlayerPageState {
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: PlaybackBottomControls(
-                          padding: _tv
-                              ? const EdgeInsets.all(28)
-                              : const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                          skip:
-                              skipEnabled &&
-                                  _canControlPlayback &&
-                                  !menuOpen &&
-                                  !adjustingTiming
-                              ? _skipButton(s)
+                          padding: capsules
+                              ? const EdgeInsets.fromLTRB(12, 0, 12, 6) * scale
+                              : const EdgeInsets.all(28),
+                          skip: skipEnabled && _canControlPlayback
+                              ? menuOpen || adjustingTiming
+                                    ? const SizedBox.shrink()
+                                    : _skipButton(s)
                               : null,
-                          visible: controls && (_tv || !menuOpen),
+                          visible: controls && showBars,
+                          behindMenu: _appleTv && menuOpen,
                           child: PlaybackControlSurface(
                             child: LayoutBuilder(
                               builder: (context, c) {
@@ -343,15 +349,15 @@ extension _PlayerPageView on _PlayerPageState {
                                               clockTime(value),
                                               style: TextStyle(
                                                 color: Colors.white,
-                                                shadows: _tv
-                                                    ? null
-                                                    : const [
+                                                shadows: capsules
+                                                    ? [
                                                         Shadow(
-                                                          blurRadius: 4,
+                                                          blurRadius: 4 * scale,
                                                           color: Colors.black,
                                                         ),
-                                                      ],
-                                                fontSize: _tv ? 19 : 13,
+                                                      ]
+                                                    : null,
+                                                fontSize: capsules ? 13 : 19,
                                                 fontWeight: FontWeight.w600,
                                                 fontFeatures: const [
                                                   FontFeature.tabularFigures(),
@@ -371,15 +377,20 @@ extension _PlayerPageView on _PlayerPageState {
                                               child: SliderTheme(
                                                 data: SliderTheme.of(context)
                                                     .copyWith(
-                                                      trackHeight: _tv ? 6 : 4,
+                                                      trackHeight: capsules
+                                                          ? 4 * scale
+                                                          : 6,
                                                       thumbShape:
                                                           RoundSliderThumbShape(
                                                             enabledThumbRadius:
-                                                                _tv ? 9 : 6,
+                                                                capsules
+                                                                ? 6 * scale
+                                                                : 9,
                                                           ),
                                                       overlayShape:
-                                                          const RoundSliderOverlayShape(
-                                                            overlayRadius: 14,
+                                                          RoundSliderOverlayShape(
+                                                            overlayRadius:
+                                                                14 * scale,
                                                           ),
                                                     ),
                                                 child: playbackSliderNavigation(

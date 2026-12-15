@@ -31,8 +31,9 @@ class PlaybackTransportControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tv = TvMode.isTelevision(context);
-    final diameter = tv ? 64.0 : 48.0;
+    final capsules = PlaybackBar.usesCapsules(context);
+    final scale = PlaybackBar.scaleOf(context);
+    final diameter = capsules ? 48 * scale : 64.0;
     final transport = [
       if (showSwitch)
         IconButton(
@@ -49,7 +50,7 @@ class PlaybackTransportControls extends StatelessWidget {
         icon: Icon(
           playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
         ),
-        style: tv ? _buttonStyle(context, primary: true) : null,
+        style: capsules ? null : buttonStyle(context, primary: true),
       ),
       if (onForward != null)
         _seekButton(context, forwardSeconds, forward: true, action: onForward!),
@@ -66,9 +67,14 @@ class PlaybackTransportControls extends StatelessWidget {
         final fullscreen = fullscreenButton;
         final count =
             transport.length + actions.length + (fullscreen == null ? 0 : 1);
-        final separation = !tv && count > transport.length ? 8.0 : 0.0;
+        final separation = capsules && count > transport.length
+            ? 8 * scale
+            : 0.0;
         final spare = width - count * diameter - separation;
-        final gap = (spare / (count + 2)).clamp(0.0, tv ? 30.0 : 6.0);
+        final gap = (spare / (count + 2)).clamp(
+          0.0,
+          capsules ? 6 * scale : 30.0,
+        );
         // Keep fullscreen reachable even when both seek and episode controls
         // are enabled. Only the remaining buttons scroll inside the capsule.
         final pinned = fullscreen != null && spare < 0 && width >= diameter * 2;
@@ -78,7 +84,7 @@ class PlaybackTransportControls extends StatelessWidget {
         ];
         Widget group(List<Widget> buttons) {
           return IconButtonTheme(
-            data: IconButtonThemeData(style: _buttonStyle(context)),
+            data: IconButtonThemeData(style: buttonStyle(context)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               spacing: gap,
@@ -107,10 +113,10 @@ class PlaybackTransportControls extends StatelessWidget {
             ),
           ),
         );
-        if (tv) return bar;
+        if (!capsules) return bar;
         return PlaybackGlass.controls(
           bar: PlaybackBar.transport,
-          radius: 24,
+          radius: diameter / 2,
           child: pinned
               ? Row(
                   children: [
@@ -124,16 +130,26 @@ class PlaybackTransportControls extends StatelessWidget {
     );
   }
 
-  ButtonStyle _buttonStyle(BuildContext context, {bool primary = false}) {
+  static ButtonStyle buttonStyle(
+    BuildContext context, {
+    bool primary = false,
+    bool close = false,
+  }) {
     final tv = TvMode.isTelevision(context);
+    final capsules = PlaybackBar.usesCapsules(context);
+    final scale = PlaybackBar.scaleOf(context);
     final flat =
         TvMode.usesLightweightRendering(context) ||
         MediaQuery.highContrastOf(context);
     const ink = Color(0xff182336);
     return ButtonStyle(
-      fixedSize: WidgetStatePropertyAll(Size.square(tv ? 64 : 48)),
+      fixedSize: WidgetStatePropertyAll(
+        Size.square(capsules ? 48 * scale : 64),
+      ),
       padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-      iconSize: WidgetStatePropertyAll(tv ? 28 : 22),
+      iconSize: WidgetStatePropertyAll(
+        capsules ? (close ? 24 : 22) * scale : 28,
+      ),
       animationDuration: tv ? Duration.zero : null,
       elevation: const WidgetStatePropertyAll(0),
       foregroundColor: WidgetStateProperty.resolveWith(
@@ -141,6 +157,8 @@ class PlaybackTransportControls extends StatelessWidget {
             ? Colors.white38
             : states.contains(WidgetState.focused)
             ? ink
+            : close
+            ? null
             : Colors.white,
       ),
       backgroundBuilder: (context, states, child) {
@@ -189,7 +207,9 @@ class PlaybackTransportControls extends StatelessWidget {
     required bool forward,
     required VoidCallback action,
   }) {
-    final size = TvMode.isTelevision(context) ? 36.0 : 30.0;
+    final size = PlaybackBar.usesCapsules(context)
+        ? 30 * PlaybackBar.scaleOf(context)
+        : 36.0;
     return IconButton(
       tooltip: context.tr(forward ? '快进 {0} 秒' : '快退 {0} 秒', [seconds]),
       onPressed: action,
@@ -234,6 +254,7 @@ Widget playbackSliderNavigation(
   Slider slider,
 ) {
   if (!TvMode.of(context)) return slider;
+  final scale = PlaybackBar.scaleOf(context);
   return Focus(
     canRequestFocus: false,
     onKeyEvent: (_, event) {
@@ -245,15 +266,20 @@ Widget playbackSliderNavigation(
       if (event is KeyDownEvent) play.requestFocus();
       return KeyEventResult.handled;
     },
-    child: Builder(
-      builder: (context) => DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          border: Focus.of(context).hasFocus
-              ? Border.all(color: Colors.white, width: 2)
-              : null,
+    child: Padding(
+      padding: TvMode.isAppleTv(context)
+          ? const EdgeInsets.symmetric(horizontal: 5, vertical: 2) * scale
+          : EdgeInsets.zero,
+      child: Builder(
+        builder: (context) => DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24 * scale),
+            border: Focus.of(context).hasFocus
+                ? Border.all(color: Colors.white, width: 2)
+                : null,
+          ),
+          child: tvSliderNavigation(context, slider),
         ),
-        child: tvSliderNavigation(context, slider),
       ),
     ),
   );
