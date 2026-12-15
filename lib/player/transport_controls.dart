@@ -12,7 +12,7 @@ class PlaybackTransportControls extends StatelessWidget {
   final VoidCallback? onPlayPause, onPrevious, onNext, onRewind, onForward;
   final FocusNode? playPauseFocusNode;
   final List<Widget> actions;
-  final Widget? fullscreenButton;
+  final Widget? settingsButton, fullscreenButton;
   const PlaybackTransportControls({
     super.key,
     required this.playing,
@@ -26,6 +26,7 @@ class PlaybackTransportControls extends StatelessWidget {
     this.onRewind,
     this.onForward,
     this.actions = const [],
+    this.settingsButton,
     this.fullscreenButton,
   });
 
@@ -65,8 +66,12 @@ class PlaybackTransportControls extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
         final fullscreen = fullscreenButton;
+        final settings = settingsButton;
         final count =
-            transport.length + actions.length + (fullscreen == null ? 0 : 1);
+            transport.length +
+            actions.length +
+            (settings == null ? 0 : 1) +
+            (fullscreen == null ? 0 : 1);
         final separation = capsules && count > transport.length
             ? 8 * scale
             : 0.0;
@@ -75,11 +80,18 @@ class PlaybackTransportControls extends StatelessWidget {
           0.0,
           capsules ? 6 * scale : 30.0,
         );
-        // Keep fullscreen reachable even when both seek and episode controls
-        // are enabled. Only the remaining buttons scroll inside the capsule.
+        // Keep the episode menu beside fullscreen when there is still room
+        // for at least three transport buttons in the scrollable area.
         final pinned = fullscreen != null && spare < 0 && width >= diameter * 2;
+        final pinSettings =
+            pinned &&
+            settings != null &&
+            width >= diameter * 5 &&
+            MediaQuery.orientationOf(context) == Orientation.portrait;
+        final fixed = [if (pinSettings) settings, if (pinned) fullscreen];
         final tools = [
           ...actions,
+          if (settings != null && !pinSettings) settings,
           if (fullscreen != null && !pinned) fullscreen,
         ];
         Widget group(List<Widget> buttons) {
@@ -97,7 +109,7 @@ class PlaybackTransportControls extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minWidth: pinned ? width - diameter : width,
+              minWidth: width - diameter * fixed.length,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -117,11 +129,11 @@ class PlaybackTransportControls extends StatelessWidget {
         return PlaybackGlass.controls(
           bar: PlaybackBar.transport,
           radius: diameter / 2,
-          child: pinned
+          child: fixed.isNotEmpty
               ? Row(
                   children: [
                     Expanded(child: bar),
-                    group([fullscreen]),
+                    group(fixed),
                   ],
                 )
               : bar,

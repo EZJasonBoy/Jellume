@@ -49,7 +49,8 @@ void main() {
     });
     final api = app.api(_server);
     final episodes = [
-      for (final id in [1, 2, 3]) await api.item('episode-$id', RequestScope()),
+      for (var id = 1; id <= 7; id++)
+        await api.item('episode-$id', RequestScope()),
     ];
     final policy = ReadingOrderTraversalPolicy(
       requestFocusCallback: tvRequestFocus,
@@ -194,6 +195,50 @@ void main() {
     await press(select);
     await waitFor('next episode', () => ready(2));
     await waitFor('focus after episode change', playFocused);
+    final last = session();
+    final more = button('更多播放设置');
+    for (var i = 0; i < 5 && !focused(more); i++) {
+      await press(LogicalKeyboardKey.arrowRight);
+    }
+    expect(focused(more), isTrue);
+    await press(select);
+    final picker = find.widgetWithText(ListTile, '剧集');
+    for (var i = 0; i < 4 && !focused(picker); i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
+    expect(focused(picker), isTrue);
+    Finder episodeRow(int id) =>
+        find.byKey(ValueKey('playback-episode-episode-$id'));
+    final current = episodeRow(3);
+    await press(select);
+    expect(focused(current), isTrue);
+    await waitFor(
+      'episode cover',
+      () => find
+          .descendant(
+            of: current,
+            matching: find.byWidgetPredicate(
+              (w) => w is RawImage && w.image != null,
+            ),
+          )
+          .evaluate()
+          .isNotEmpty,
+    );
+    for (var id = 4; id <= 7; id++) {
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(focused(episodeRow(id)), isTrue);
+      expect(episodeRow(id).hitTestable(), findsOneWidget);
+    }
+    await press(LogicalKeyboardKey.goBack);
+    expect(focused(picker), isTrue);
+    await press(select);
+    expect(focused(current), isTrue);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(focused(episodeRow(2)), isTrue);
+    await press(select);
+    await waitFor('episode selection', () => ready(1) && playFocused());
+    expect(last.closed, isTrue);
+    expect(find.text('播放设置'), findsNothing);
     if (apple) {
       await press(LogicalKeyboardKey.arrowUp);
       await press(LogicalKeyboardKey.arrowUp);

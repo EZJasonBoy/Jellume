@@ -184,11 +184,11 @@ void main() {
     },
   );
 
-  for (final width in [220.0, 320.0, 345.0, 800.0]) {
+  for (final width in [220.0, 240.0, 320.0, 345.0, 800.0]) {
     testWidgets(
       'all playback buttons stay in one usable row at $width with large text',
       (tester) async {
-        var next = 0, fullscreen = 0, pip = 0;
+        var next = 0, fullscreen = 0, pip = 0, settings = 0;
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -196,8 +196,9 @@ void main() {
                 child: SizedBox(
                   width: width,
                   child: MediaQuery(
-                    data: const MediaQueryData(
-                      textScaler: TextScaler.linear(2),
+                    data: MediaQueryData(
+                      size: Size(width, 900),
+                      textScaler: const TextScaler.linear(2),
                     ),
                     child: PlaybackTransportControls(
                       playing: true,
@@ -219,12 +220,12 @@ void main() {
                           onPressed: () {},
                           icon: const Icon(Icons.chat_bubble_outline),
                         ),
-                        IconButton(
-                          tooltip: '更多播放设置',
-                          onPressed: () {},
-                          icon: const Icon(Icons.more_horiz),
-                        ),
                       ],
+                      settingsButton: IconButton(
+                        tooltip: '更多播放设置',
+                        onPressed: () => settings++,
+                        icon: const Icon(Icons.more_horiz),
+                      ),
                       fullscreenButton: IconButton(
                         tooltip: '横竖屏切换',
                         onPressed: () => fullscreen++,
@@ -253,6 +254,13 @@ void main() {
         expect(find.text('120 秒'), findsNothing);
         final toggle = find.byTooltip('横竖屏切换');
         final initial = tester.getRect(toggle);
+        final more = find.byTooltip('更多播放设置');
+        final initialMore = tester.getRect(more);
+        if (width >= 240) {
+          await tester.tap(more);
+          expect(settings, 1);
+          expect(more.hitTestable(), findsOneWidget);
+        }
         expect(
           initial.right,
           closeTo(
@@ -268,6 +276,11 @@ void main() {
         await tester.ensureVisible(find.byTooltip('小窗播放'));
         await tester.tap(find.byTooltip('小窗播放'));
         expect(pip, 1);
+        if (width < 240) {
+          await tester.ensureVisible(more);
+          await tester.tap(more);
+          expect(settings, 1);
+        }
         final buttons = find.descendant(
           of: find.byType(PlaybackTransportControls),
           matching: find.byType(IconButton),
@@ -291,6 +304,7 @@ void main() {
         await tester.drag(scroll, const Offset(-600, 0));
         await tester.pumpAndSettle();
         expect(tester.getRect(toggle), initial);
+        if (width >= 240) expect(tester.getRect(more), initialMore);
         await tester.tap(toggle);
         expect(fullscreen, 2);
         expect(tester.takeException(), isNull);

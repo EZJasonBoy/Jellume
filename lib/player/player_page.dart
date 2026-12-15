@@ -21,6 +21,7 @@ import '../ui/tv_mode.dart';
 import 'danmaku.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
+import 'episode_list.dart';
 import 'session.dart';
 import 'segment_button.dart';
 import 'queue.dart';
@@ -318,7 +319,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> enterPictureInPicture() async {
-    if (switching || exiting || session?.ready != true) return;
+    if (!_canControlPlayback) return;
     await releaseRate();
     syncPlaybackWindow();
     final entered = await playbackWindow.enter();
@@ -363,14 +364,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     armHide();
   }
 
-  bool get _canControlPlayback =>
+  // Switching away from a loading or failed episode must remain possible.
+  bool get _canChangeMedia =>
       session != null &&
-      session!.ready &&
       !session!.closed &&
-      session!.error == null &&
       !switching &&
       !exiting &&
       casting == null;
+
+  bool get _canControlPlayback =>
+      _canChangeMedia && session!.ready && session!.error == null;
 
   void _hideTvControls() {
     setState(() => controls = false);
@@ -786,7 +789,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> _switchTo(MediaItem target) async {
     final old = session;
-    if (target.id == item.id || old == null || switching || exiting) return;
+    if (target.id == item.id || old == null || !_canChangeMedia) return;
     if (old.app.active != widget.server) return;
     final rate = _rateBeforeHold ?? old.player.state.rate;
     setState(() {

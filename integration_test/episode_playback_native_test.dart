@@ -1,16 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/skip_segments.dart';
 import 'package:jellume/core/state.dart';
+import 'package:jellume/player/controls_area.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/player/session.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/detail.dart';
-import 'package:jellume/ui/playback_glass.dart';
 import 'package:jellume/ui/theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -73,14 +76,22 @@ class _Episodes {
     fail('Timed out waiting for $reason');
   }
 
-  Future<void> open(int index) async {
+  Future<void> open(int index, {bool waitForPlayback = true}) async {
     navigator.currentState!.push(
       MaterialPageRoute<void>(
         builder: (_) =>
             PlayerPage(server: _server, item: queue[index], queue: queue),
       ),
     );
-    await ready(index);
+    if (waitForPlayback) await ready(index);
+  }
+
+  Future<void> openPicker() async {
+    await tap(button('更多播放设置'));
+    final picker = find.text('剧集');
+    await wait('settings', () => picker.evaluate().isNotEmpty);
+    await tester.ensureVisible(picker);
+    await tap(picker);
   }
 
   Future<void> ready(int index) => wait(
@@ -160,6 +171,84 @@ class _Episodes {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('episode picker shows season covers and switches playback', (
+    tester,
+  ) async {
+    final player = _Episodes(tester);
+    await player.start();
+    player.app.settings['showSwitchMediaButton'] = false;
+    player.queue[0] = MediaItem({
+      ...player.queue[0].data,
+      'ParentIndexNumber': 0,
+    });
+    // The continuation index has no image tags or sources.
+    player.queue[2] = MediaItem({
+      'Id': 'episode-2',
+      'Type': 'Episode',
+      'Name': player.queue[2].name,
+      'SeriesId': 'series-1',
+      'ParentIndexNumber': 1,
+      'IndexNumber': 3,
+    });
+    await player.open(1);
+    final first = player.session;
+    await player.openPicker();
+    final target = find.byKey(const ValueKey('playback-episode-episode-2'));
+    await player.wait(
+      'episode cover',
+      () => find
+          .descendant(
+            of: target,
+            matching: find.byWidgetPredicate(
+              (w) => w is RawImage && w.image != null,
+            ),
+          )
+          .evaluate()
+          .isNotEmpty,
+    );
+    expect(find.text('剧集 · 第1季'), findsOneWidget);
+    expect(find.textContaining('正在播放'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('playback-episode-episode-0')),
+      findsNothing,
+    );
+    await tester.ensureVisible(target);
+    await player.tap(target);
+    await player.ready(2);
+    expect(first.closed, isTrue);
+    expect(find.text('播放设置'), findsNothing);
+    expect(target, findsNothing);
+    await player.close();
+  });
+
+  testWidgets('choosing an episode cancels pending playback negotiation', (
+    tester,
+  ) async {
+    final player = _Episodes(tester);
+    await player.start();
+    Future<void> delayPlayback(int ms) async {
+      await http.post(
+        Uri.parse(_server.address).resolve('/fixture/control'),
+        body: jsonEncode({'delayPlaybackInfo': ms}),
+      );
+    }
+
+    addTearDown(() => delayPlayback(0));
+    await delayPlayback(10000);
+    await player.open(1, waitForPlayback: false);
+    await player.openPicker();
+    final pending = player.session;
+    expect(pending.ready, isFalse);
+    await delayPlayback(0);
+    await player.tap(find.byKey(const ValueKey('playback-episode-episode-2')));
+    await player.ready(2);
+    expect(pending.closed, isTrue);
+    expect(pending.scope.cancelled, isTrue);
+    expect(pending.ready, isFalse);
+    expect(player.session.error, isNull);
+    await player.close();
+  });
 
   testWidgets('restart begins the same resumable episode at zero', (
     tester,
@@ -328,12 +417,7 @@ void main() {
       expect(skip, findsOneWidget);
       final screen = tester.getRect(player.page);
       final button = tester.getRect(skip);
-      final controls = tester.getRect(
-        find.ancestor(
-          of: find.byType(PlaybackTransportControls),
-          matching: find.byType(PlaybackGlass),
-        ),
-      );
+      final controls = tester.getRect(find.byType(PlaybackControlSurface));
       expect(button.center.dx, greaterThan(screen.center.dx));
       expect(button.center.dy, greaterThan(screen.center.dy));
       expect(button.bottom, lessThanOrEqualTo(controls.top));
@@ -364,6 +448,12 @@ void main() {
       await player.wait(
         'selected rate',
         () => player.session.player.state.rate == rate,
+      );
+      await player.tap(
+        find.descendant(
+          of: find.widgetWithText(SheetHeader, '播放设置'),
+          matching: player.button('关闭'),
+        ),
       );
       await player.close();
       await player.app.preferences.reload();

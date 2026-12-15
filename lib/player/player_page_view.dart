@@ -553,16 +553,16 @@ extension _PlayerPageView on _PlayerPageState {
                                               ),
                                             ),
                                           ),
-                                        Builder(
-                                          builder: (trigger) => IconButton(
-                                            tooltip: context.tr('更多播放设置'),
-                                            onPressed: () => more(trigger),
-                                            icon: const Icon(
-                                              CupertinoIcons.ellipsis,
-                                            ),
+                                      ],
+                                      settingsButton: Builder(
+                                        builder: (trigger) => IconButton(
+                                          tooltip: context.tr('更多播放设置'),
+                                          onPressed: () => more(trigger),
+                                          icon: const Icon(
+                                            CupertinoIcons.ellipsis,
                                           ),
                                         ),
-                                      ],
+                                      ),
                                       fullscreenButton: _tv
                                           ? null
                                           : IconButton(

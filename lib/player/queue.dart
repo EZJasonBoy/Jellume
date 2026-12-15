@@ -18,6 +18,48 @@ class PlaybackQueue extends ChangeNotifier {
     : items = List.unmodifiable(supplied);
 
   bool get hasContext => items.length > 1 || initial.isEpisode;
+
+  /// The picker is scoped to one season. Keep the original queue intact for
+  /// previous/next and automatic continuation across seasons.
+  List<MediaItem> seasonEpisodes(MediaItem playing) {
+    if (!playing.isEpisode) return const [];
+    final indexed = items.where((item) => item.id == playing.id).firstOrNull;
+    final current = indexed == null || identical(playing, indexed)
+        ? playing
+        : MediaItem({...indexed.data, ...playing.data});
+    final season = _seasonId(current);
+    final number = current.seasonNumber;
+    final episodes = <String, MediaItem>{};
+    for (final item in items) {
+      if (item.id == current.id) {
+        episodes[item.id] = current;
+        continue;
+      }
+      if (!item.isAvailableEpisode || item.id.isEmpty) continue;
+      if (item.seriesId.isNotEmpty &&
+          current.seriesId.isNotEmpty &&
+          item.seriesId != current.seriesId) {
+        continue;
+      }
+      final id = _seasonId(item);
+      final matches = season.isNotEmpty && id.isNotEmpty
+          ? season == id
+          : current.seriesId.isNotEmpty &&
+                current.seriesId == item.seriesId &&
+                number != null &&
+                number == item.seasonNumber;
+      if (matches) episodes.putIfAbsent(item.id, () => item);
+    }
+    episodes[current.id] = current;
+    return episodes.values.toList(growable: false);
+  }
+
+  static String _seasonId(MediaItem item) {
+    final season = string(item.data['SeasonId']);
+    if (season.isNotEmpty) return season;
+    return item.parentId == item.seriesId ? '' : item.parentId;
+  }
+
   MediaItem? adjacent(int direction) {
     final index = items.indexWhere((item) => item.id == currentId);
     final target = index + direction;

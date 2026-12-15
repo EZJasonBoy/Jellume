@@ -227,6 +227,11 @@ class MediaItem {
     'Tag',
   ].contains(type);
   bool get isEpisode => type == 'Episode';
+  bool get isAvailableEpisode =>
+      isEpisode &&
+      data['LocationType'] != 'Virtual' &&
+      data['IsMissing'] != true &&
+      data['IsVirtualItem'] != true;
   int? get episodeNumber => _mediaIndex(data['IndexNumber']);
   int? get seasonNumber => _mediaIndex(data['ParentIndexNumber']);
   String get episodeSummary => localizedEpisodeSummary(AppStrings.source);
