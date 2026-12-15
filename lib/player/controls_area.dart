@@ -24,9 +24,14 @@ class PlaybackControlsArea extends StatelessWidget {
   Widget build(BuildContext context) {
     // Keep transport focus nodes attached while a timing dialog covers the menu.
     final content = Offstage(offstage: hidden, child: child);
+    if (TvMode.isTelevision(context)) {
+      return SafeArea(
+        minimum: PlaybackBar.safeInsetsOf(context),
+        child: content,
+      );
+    }
     final foldInsets = _foldInsets(context);
     if (foldInsets != EdgeInsets.zero ||
-        TvMode.isTelevision(context) ||
         MediaQuery.orientationOf(context) != Orientation.landscape) {
       return SafeArea(minimum: foldInsets, child: content);
     }
@@ -44,8 +49,7 @@ class PlaybackControlsArea extends StatelessWidget {
     if (kIsWeb ||
         (defaultTargetPlatform != TargetPlatform.iOS &&
             !(avoidAndroidFold &&
-                defaultTargetPlatform == TargetPlatform.android)) ||
-        TvMode.isTelevision(context)) {
+                defaultTargetPlatform == TargetPlatform.android))) {
       return EdgeInsets.zero;
     }
 
@@ -106,15 +110,13 @@ class PlaybackControlsMotion extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scale = PlaybackBar.scaleOf(context);
-    final content = TvMode.isAppleTv(context)
+    final content = TvMode.isTelevision(context)
         ? MediaQuery.withClampedTextScaling(minScaleFactor: scale, child: child)
         : child;
-    if (TvMode.reduceMotionOf(context) ||
-        TvMode.usesLightweightRendering(context)) {
+    if (TvMode.reduceMotionOf(context)) {
       if (!visible && !behindMenu) return const SizedBox.shrink();
       return Offstage(offstage: !visible, child: content);
     }
-    final capsules = PlaybackBar.usesCapsules(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(end: visible ? 1.0 : 0.0),
       duration: Duration(milliseconds: visible ? 240 : 180),
@@ -141,9 +143,7 @@ class PlaybackControlsMotion extends StatelessWidget {
               excluding: !visible && !behindMenu,
               child: ExcludeSemantics(
                 excluding: !visible,
-                child: capsules
-                    ? PlaybackBarFade(opacity: value, child: moving)
-                    : Opacity(opacity: value, child: moving),
+                child: PlaybackBarFade(opacity: value, child: moving),
               ),
             ),
           ),
@@ -196,13 +196,6 @@ class PlaybackControlSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!PlaybackBar.usesCapsules(context)) {
-      return PlaybackGlass.controls(
-        radius: 28,
-        padding: const EdgeInsets.fromLTRB(28, 12, 28, 14),
-        child: child,
-      );
-    }
     // A feathered shadow keeps the timeline sharp without a hard-edged strip
     // above the glass. Inset by half the transport height and lift it clear.
     final scale = PlaybackBar.scaleOf(context);

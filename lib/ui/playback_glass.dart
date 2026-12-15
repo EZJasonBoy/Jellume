@@ -34,14 +34,22 @@ enum PlaybackBar {
   status,
   transport;
 
-  static bool usesCapsules(BuildContext context) =>
-      !TvMode.isTelevision(context) || TvMode.isAppleTv(context);
-
-  // Use the same proportions at HD and 4K. A 48-point button occupies a
-  // tenth of the TV's height, with a 64-point minimum in smaller windows.
-  static double scaleOf(BuildContext context) => TvMode.isAppleTv(context)
-      ? (MediaQuery.sizeOf(context).shortestSide / 480).clamp(4 / 3, 2.25)
+  // A button occupies a tenth of the picture height. The same 1080p output
+  // can be 960×540 logical pixels on Android TV and 1920×1080 on tvOS.
+  static double scaleOf(BuildContext context) => TvMode.isTelevision(context)
+      ? (MediaQuery.sizeOf(context).shortestSide / 480).clamp(1.0, 2.25)
       : 1;
+
+  // tvOS supplies 80×60 safe margins at 1080p. Use them as a minimum on
+  // either TV, so system insets are respected without adding them twice.
+  static EdgeInsets safeInsetsOf(BuildContext context) {
+    if (!TvMode.isTelevision(context)) return EdgeInsets.zero;
+    final size = MediaQuery.sizeOf(context);
+    return EdgeInsets.symmetric(
+      horizontal: size.width / 24,
+      vertical: size.height / 18,
+    );
+  }
 }
 
 /// Share the fade value without putting an opacity layer between a moving
@@ -136,33 +144,14 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
       ),
     );
     final reduced = MediaQuery.highContrastOf(context);
-    if (TvMode.usesLightweightRendering(context)) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(widget.radius),
-        child: DecoratedBox(
-          decoration: reduced
-              ? _playbackDecoration(
-                  context,
-                  radius: widget.radius,
-                  dark: widget.dark,
-                )
-              : tvSurfaceDecoration(
-                  context,
-                  radius: widget.radius,
-                  dark: widget.dark,
-                ),
-          child: content,
-        ),
-      );
-    }
     // White transport glyphs can let more of the frame through than the
     // smaller status text and the accent-coloured close and cast icons.
     final bar = reduced ? null : widget.bar;
     final opacity = widget.bar == null ? 1.0 : PlaybackBarFade.of(context);
-    // AVPlayerLayer and mpv's Metal layer are UIKit platform views. The
-    // embedder only forwards plain blur filters to those layers. A shader
-    // or even a composed opacity filter would leave the video sharp.
-    final nativeVideo = TvMode.isAppleTv(context);
+    // Match the plain blur, tint and painted rim on both TVs. UIKit can
+    // only forward plain blur to the native video layer, and Android TV
+    // can use the same material without warming up the browsing shaders.
+    final tv = TvMode.isTelevision(context);
     final transmission = switch (bar) {
       PlaybackBar.transport => .39,
       PlaybackBar.status =>
@@ -176,13 +165,13 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
         : widget.prominent
         ? _prominentBlur
         : _blur;
-    if (nativeVideo && bar != null) {
+    if (tv && bar != null) {
       final sigma = 4 * PlaybackBar.scaleOf(context) * opacity;
       filter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
     }
     final refracts =
         !reduced &&
-        !nativeVideo &&
+        !tv &&
         widget.prominent &&
         ui.ImageFilter.isShaderFilterSupported &&
         PlaybackGlass._program != null;
@@ -221,7 +210,7 @@ class _PlaybackGlassState extends State<PlaybackGlass> {
     }
     // Blend the filtered frame over the live video. Only the rim and the
     // foreground may use an Opacity layer, inside the backdrop filter.
-    if (opacity > 0 && opacity < 1 && !reduced && !nativeVideo) {
+    if (opacity > 0 && opacity < 1 && !reduced && !tv) {
       filter = ui.ImageFilter.compose(
         outer: ColorFilter.mode(
           Colors.white.withValues(alpha: opacity),

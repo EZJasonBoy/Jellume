@@ -12,12 +12,12 @@ import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  _testBars(appleTv: false);
-  _testBars(appleTv: true);
+  _testBars('mobile');
+  _testBars('Android TV', tv: true);
+  _testBars('Apple TV', tv: true, appleTv: true);
 }
 
-void _testBars({required bool appleTv}) {
-  final platform = appleTv ? 'Apple TV' : 'mobile';
+void _testBars(String platform, {bool tv = false, bool appleTv = false}) {
   final name = '$platform bars frost the live frame throughout entry';
   testWidgets(name, (tester) async {
     final battery = PlaybackBattery();
@@ -42,14 +42,16 @@ void _testBars({required bool appleTv}) {
         MaterialApp(
           theme: createAppTheme(accent, Brightness.light),
           builder: (_, child) => TvMode(
-            enabled: appleTv,
+            enabled: tv,
             appleTv: appleTv,
-            lightweightRendering: false,
+            lightweightRendering: tv && !appleTv,
+            reduceMotion: false,
             child: child!,
           ),
           home: MediaQuery(
             data: MediaQueryData(
               size: const Size(960, 540),
+              disableAnimations: tv && !appleTv,
               highContrast: highContrast,
             ),
             child: Center(
@@ -57,7 +59,7 @@ void _testBars({required bool appleTv}) {
                 key: scene,
                 child: SizedBox(
                   width: 360,
-                  height: 160,
+                  height: 220,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -68,7 +70,7 @@ void _testBars({required bool appleTv}) {
                         titleLogo: const SizedBox.shrink(),
                         cacheSpeed: speed,
                         battery: battery,
-                        castButton: appleTv
+                        castButton: tv
                             ? null
                             : IconButton(
                                 onPressed: () {},
@@ -119,14 +121,14 @@ void _testBars({required bool appleTv}) {
         find.byType(BackdropFilter),
       );
       expect(filters.where((f) => f.enabled), hasLength(highContrast ? 0 : 3));
-      if (appleTv && !highContrast) {
+      if (tv && !highContrast) {
         // The UIKit embedder only applies plain blur to a native video layer.
         final blur = ui.ImageFilter.blur(sigmaX: 1, sigmaY: 1);
         for (final filter in filters) {
           expect(filter.filter.runtimeType, blur.runtimeType);
         }
       }
-      final diameter = appleTv ? 64.0 : 48.0;
+      final diameter = tv ? 54.0 : 48.0;
       expect(tester.getSize(close), Size.square(diameter));
       expect(tester.getSize(transport), Size(360, diameter));
       final bounds = tester.getRect(find.byKey(scene));

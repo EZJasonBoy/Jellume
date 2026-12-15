@@ -84,10 +84,9 @@ extension _PlayerPageView on _PlayerPageState {
     final state = s?.player.state;
     final adjustingTiming = s != null && identical(s, _timingSession);
     final compact = playbackWindow.compact;
-    final capsules = PlaybackBar.usesCapsules(context);
     final scale = PlaybackBar.scaleOf(context);
     final localControls = !compact && casting == null;
-    final showBars = !menuOpen || !capsules;
+    final showBars = !menuOpen;
     final touchControls =
         localControls && !_tv && !TvMode.isTelevision(context);
     final fit = !compact && fill ? BoxFit.cover : BoxFit.contain;
@@ -299,16 +298,15 @@ extension _PlayerPageView on _PlayerPageState {
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: PlaybackBottomControls(
-                          padding: capsules
-                              ? const EdgeInsets.fromLTRB(12, 0, 12, 6) * scale
-                              : const EdgeInsets.all(28),
+                          padding:
+                              const EdgeInsets.fromLTRB(12, 0, 12, 6) * scale,
                           skip: skipEnabled && _canControlPlayback
                               ? menuOpen || adjustingTiming
                                     ? const SizedBox.shrink()
                                     : _skipButton(s)
                               : null,
                           visible: controls && showBars,
-                          behindMenu: _appleTv && menuOpen,
+                          behindMenu: _tv && menuOpen,
                           child: PlaybackControlSurface(
                             child: LayoutBuilder(
                               builder: (context, c) {
@@ -349,15 +347,13 @@ extension _PlayerPageView on _PlayerPageState {
                                               clockTime(value),
                                               style: TextStyle(
                                                 color: Colors.white,
-                                                shadows: capsules
-                                                    ? [
-                                                        Shadow(
-                                                          blurRadius: 4 * scale,
-                                                          color: Colors.black,
-                                                        ),
-                                                      ]
-                                                    : null,
-                                                fontSize: capsules ? 13 : 19,
+                                                shadows: [
+                                                  Shadow(
+                                                    blurRadius: 4 * scale,
+                                                    color: Colors.black,
+                                                  ),
+                                                ],
+                                                fontSize: 13,
                                                 fontWeight: FontWeight.w600,
                                                 fontFeatures: const [
                                                   FontFeature.tabularFigures(),
@@ -377,15 +373,11 @@ extension _PlayerPageView on _PlayerPageState {
                                               child: SliderTheme(
                                                 data: SliderTheme.of(context)
                                                     .copyWith(
-                                                      trackHeight: capsules
-                                                          ? 4 * scale
-                                                          : 6,
+                                                      trackHeight: 4 * scale,
                                                       thumbShape:
                                                           RoundSliderThumbShape(
                                                             enabledThumbRadius:
-                                                                capsules
-                                                                ? 6 * scale
-                                                                : 9,
+                                                                6 * scale,
                                                           ),
                                                       overlayShape:
                                                           RoundSliderOverlayShape(

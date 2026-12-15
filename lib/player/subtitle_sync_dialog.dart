@@ -21,7 +21,9 @@ Future<SyncOutcome?> showSubtitleSync(
 }) => showDialog<SyncOutcome>(
   context: context,
   useRootNavigator: false,
-  animationStyle: TvMode.animationStyleOf(context),
+  animationStyle: TvMode.reduceMotionOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   builder: (_) => _SyncDialog(session, target, autoApplyWhile),
 );
 

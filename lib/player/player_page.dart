@@ -187,10 +187,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _hostTheme = host;
       final base = playbackTheme(host);
       _playbackTheme = television
-          ? tvTheme(
-              base,
-              lightweightRendering: TvMode.usesLightweightRendering(context),
-            )
+          ? tvTheme(base, lightweightRendering: false)
           : base;
     }
 
@@ -929,7 +926,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             focusNode: _tvScreenFocus,
             // The video receives keys explicitly when the bars are hidden.
             // It must not be a stop between the timeline and the close button.
-            skipTraversal: _appleTv,
+            skipTraversal: true,
             onKeyEvent: _handleTvKey,
             child: Builder(builder: _buildPlayer),
           )

@@ -316,18 +316,11 @@ class CaptionOverlay extends StatelessWidget {
         builder: (context, box) {
           final height = box.maxHeight;
           final scale = PlaybackBar.scaleOf(context);
-          final capsules = PlaybackBar.usesCapsules(context);
           final size = (box.biggest.shortestSide * .051).clamp(15.0, 42.0);
           final edge = height * .05;
           // Leave space for both the title bar and the expanded transport panel.
-          final top = controls
-              ? (capsules ? 66 * scale : 88.0).clamp(0.0, height * .27)
-              : edge;
-          final bottomInset = TvMode.isAppleTv(context)
-              ? 96 * scale
-              : capsules
-              ? 122.0
-              : 150.0;
+          final top = controls ? (66 * scale).clamp(0.0, height * .27) : edge;
+          final bottomInset = TvMode.isTelevision(context) ? 96 * scale : 122.0;
           final bottom = controls && !adjustingTiming
               ? bottomInset.clamp(0.0, height * .40)
               : edge;

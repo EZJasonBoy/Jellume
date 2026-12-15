@@ -101,12 +101,10 @@ extension _PlayerPageOptions on _PlayerPageState {
     builder: (trigger) => ListTile(
       leading: Icon(icon),
       title: Text(title),
-      trailing: PlaybackBar.usesCapsules(trigger)
-          ? Icon(
-              CupertinoIcons.chevron_right,
-              size: 16 * PlaybackBar.scaleOf(trigger),
-            )
-          : null,
+      trailing: Icon(
+        CupertinoIcons.chevron_right,
+        size: 16 * PlaybackBar.scaleOf(trigger),
+      ),
       onTap: () => open(trigger),
     ),
   );

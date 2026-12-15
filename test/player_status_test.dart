@@ -401,7 +401,7 @@ void main() {
       }
     });
 
-    testWidgets('only the Apple TV header includes a close button', (
+    testWidgets('both TV headers have a focusable close button and a frosted status badge', (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
@@ -438,20 +438,18 @@ void main() {
         expect(status, findsOneWidget);
         expect(find.byType(BatteryIcon), findsNothing);
         expect(find.byIcon(Icons.cast), findsNothing);
-        if (!appleTv) {
-          expect(find.byType(IconButton), findsNothing);
-          expect(find.byType(BackdropFilter), findsNothing);
-          continue;
-        }
+        expect(find.byType(BackdropFilter), findsNWidgets(2));
+        final platform = appleTv ? 'ios' : 'android';
         final close = find.byType(IconButton);
         expect(tester.getSize(close), const Size.square(108));
         expect(tester.getSize(status).height, 108);
         expect(tester.getCenter(close).dy, tester.getCenter(status).dy);
         final glass = tester.widgetList<PlaybackGlass>(find.byType(PlaybackGlass));
         expect(glass.map((g) => g.bar), [PlaybackBar.status, PlaybackBar.status]);
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp, platform: 'ios');
+        expect(tester.getTopLeft(close), const Offset(107, 87));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp, platform: platform);
         await tester.pumpAndSettle();
-        await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: 'ios');
+        await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: platform);
         await tester.pumpAndSettle();
         expect(closed, isTrue);
       }

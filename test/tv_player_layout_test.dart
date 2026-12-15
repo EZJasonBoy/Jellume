@@ -8,67 +8,84 @@ import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('Apple TV controls keep their proportions at HD and 4K', (
-    tester,
-  ) async {
-    addTearDown(tester.view.reset);
-    final play = FocusNode();
-    addTearDown(play.dispose);
-    final transport = find.byType(PlaybackTransportControls);
-    Future<void> show({bool visible = true, bool menu = false}) =>
-        tester.pumpWidget(
-          TvMode(
-            enabled: true,
-            appleTv: true,
-            lightweightRendering: false,
-            reduceMotion: true,
-            child: MaterialApp(
-              home: Scaffold(
-                body: PlaybackControlsMotion(
-                  visible: visible,
-                  behindMenu: menu,
-                  child: PlaybackTransportControls(
-                    playing: true,
-                    showSwitch: true,
-                    rewindSeconds: 15,
-                    forwardSeconds: 15,
-                    playPauseFocusNode: play,
-                    onPlayPause: () {},
-                    onRewind: () {},
-                    onForward: () {},
-                  ),
+  testWidgets(
+    'TV controls share screen proportions and keep focus nodes behind a menu with reduced motion',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final play = FocusNode();
+      addTearDown(play.dispose);
+      final transport = find.byType(PlaybackTransportControls);
+      Future<void> show(
+        bool appleTv, {
+        bool visible = true,
+        bool menu = false,
+      }) => tester.pumpWidget(
+        TvMode(
+          enabled: true,
+          appleTv: appleTv,
+          lightweightRendering: !appleTv,
+          reduceMotion: true,
+          child: MaterialApp(
+            home: Scaffold(
+              body: PlaybackControlsMotion(
+                visible: visible,
+                behindMenu: menu,
+                child: PlaybackTransportControls(
+                  playing: true,
+                  showSwitch: true,
+                  rewindSeconds: 15,
+                  forwardSeconds: 15,
+                  playPauseFocusNode: play,
+                  onPlayPause: () {},
+                  onRewind: () {},
+                  onForward: () {},
                 ),
               ),
             ),
           ),
+        ),
+      );
+      for (final (appleTv, dpr, pixels) in [
+        (false, 2.0, const Size(1920, 1080)),
+        (false, 1.0, const Size(1280, 720)),
+        (false, 2.0, const Size(3840, 2160)),
+        (true, 1.0, const Size(1920, 1080)),
+        (true, 2.0, const Size(3840, 2160)),
+      ]) {
+        tester.view.devicePixelRatio = dpr;
+        tester.view.physicalSize = pixels;
+        await show(appleTv);
+        final diameter = pixels.height / dpr / 10;
+        final glass = tester.widget<PlaybackGlass>(find.byType(PlaybackGlass));
+        expect(glass.bar, PlaybackBar.transport);
+        expect(glass.radius, diameter / 2);
+        expect(tester.getSize(transport).height, diameter);
+        final pause = find.widgetWithIcon(
+          IconButton,
+          CupertinoIcons.pause_fill,
         );
-    for (final dpr in [1.0, 2.0]) {
-      tester.view.devicePixelRatio = dpr;
-      tester.view.physicalSize = const Size(1920, 1080) * dpr;
-      await show();
-      final glass = tester.widget<PlaybackGlass>(find.byType(PlaybackGlass));
-      expect(glass.bar, PlaybackBar.transport);
-      expect(glass.radius, 54);
-      expect(tester.getSize(transport).height, 108);
-      final pause = find.widgetWithIcon(IconButton, CupertinoIcons.pause_fill);
-      expect(tester.getSize(pause), const Size.square(108));
-      expect(tester.widget<IconButton>(pause).style, isNull);
-      final trigger = play.context;
-      expect(trigger, isNotNull);
-      await show(visible: false, menu: true);
-      expect(transport, findsNothing);
-      await show();
-      expect(play.context, same(trigger));
-      await show(visible: false);
-      expect(transport, findsNothing);
-      expect(play.parent, isNull);
-    }
-  });
+        expect(tester.getSize(pause), Size.square(diameter));
+        expect(tester.widget<IconButton>(pause).style, isNull);
+        final trigger = play.context;
+        expect(trigger, isNotNull);
+        await show(appleTv, visible: false, menu: true);
+        expect(transport, findsNothing);
+        await show(appleTv);
+        expect(play.context, same(trigger));
+        await show(appleTv, visible: false);
+        expect(transport, findsNothing);
+        expect(play.parent, isNull);
+      }
+    },
+  );
 
   for (final appleTv in [false, true]) {
     testWidgets('TV transport uses the shared icon row (appleTv=$appleTv)', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1920, 1080);
+      addTearDown(tester.view.reset);
       final play = FocusNode();
       final timeline = FocusNode();
       addTearDown(play.dispose);
@@ -120,7 +137,7 @@ void main() {
       );
       expect(find.text('5'), findsOneWidget);
       expect(find.text('10'), findsOneWidget);
-      expect(tester.getSize(row).height, 64);
+      expect(tester.getSize(row).height, 54);
       final labels = ['上一个视频', '快退 5 秒', '暂停', '快进 10 秒', '下一个视频'];
       final centers = labels
           .map((label) => tester.getCenter(find.byTooltip(label)))

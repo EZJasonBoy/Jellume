@@ -17,53 +17,38 @@ Future<void> showPlaybackMenuSheet(
     options: options,
     bottomSpacing: bottomSpacing,
   );
-  if (PlaybackBar.usesCapsules(context)) {
-    final anchor = DuoRouteGeometry.sheetAnchor(context, trigger ?? context);
-    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
-      await showGeneralDialog<void>(
-        context: context,
-        useRootNavigator: false,
-        anchorPoint: anchor,
-        barrierDismissible: true,
-        barrierLabel: MaterialLocalizations.of(context)
-            .modalBarrierDismissLabel,
-        barrierColor: Colors.transparent,
-        transitionDuration: TvMode.reduceMotionOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 200),
-        transitionBuilder: (_, animation, _, child) => SlideTransition(
-          position: Tween(
-            begin: const Offset(1, 0),
-            end: Offset.zero,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
-          child: child,
-        ),
-        pageBuilder: (_, _, _) => body,
-      );
-    } else {
-      await showModalBottomSheet<void>(
-        context: context,
-        anchorPoint: anchor,
-        isScrollControlled: true,
-        useSafeArea: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: Colors.transparent,
-        builder: (_) => body,
-      );
-    }
-    return;
+  final anchor = DuoRouteGeometry.sheetAnchor(context, trigger ?? context);
+  if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+    await showGeneralDialog<void>(
+      context: context,
+      useRootNavigator: false,
+      anchorPoint: anchor,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.transparent,
+      transitionDuration: TvMode.reduceMotionOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      transitionBuilder: (_, animation, _, child) => SlideTransition(
+        position: Tween(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
+        child: child,
+      ),
+      pageBuilder: (_, _, _) => body,
+    );
+  } else {
+    await showModalBottomSheet<void>(
+      context: context,
+      anchorPoint: anchor,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.transparent,
+      builder: (_) => body,
+    );
   }
-  final owner =
-      trigger != null && ModalRoute.of(trigger) is ModalBottomSheetRoute
-      ? trigger
-      : context;
-  await sheet<void>(
-    owner,
-    body,
-    trigger: trigger,
-    dark: true,
-    effect: GlassEffect.playback,
-  );
 }
 
 /// Hide only the current menu while the viewer checks the video underneath.
@@ -75,7 +60,9 @@ Future<void> showPlaybackAdjustment(BuildContext context, Widget panel) async {
       context: context,
       useRootNavigator: false,
       barrierColor: Colors.transparent,
-      animationStyle: TvMode.animationStyleOf(context),
+      animationStyle: TvMode.reduceMotionOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (_) => panel,
     );
   } finally {
@@ -144,85 +131,67 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
         SizedBox(height: widget.bottomSpacing * scale),
       ],
     );
-    if (PlaybackBar.usesCapsules(context)) {
-      final appleTv = TvMode.isAppleTv(context);
-      return Offstage(
-        offstage: _adjusting || ModalRoute.isCurrentOf(context) == false,
-        child: SafeArea(
-          minimum: EdgeInsets.all(8 * scale),
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: LayoutBuilder(
-              builder: (context, bounds) {
-                final side =
-                    MediaQuery.orientationOf(context) ==
-                        Orientation.landscape &&
-                    bounds.maxWidth >= 500;
-                final width = side
-                    ? (bounds.maxWidth * .40).clamp(286 * scale, 376 * scale)
-                    : bounds.maxWidth.clamp(0.0, 480.0);
-                return Align(
-                  alignment: side
-                      ? Alignment.centerRight
-                      : Alignment.bottomCenter,
-                  heightFactor: ModalRoute.of(context) is ModalBottomSheetRoute
-                      ? 1
-                      : null,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: width,
-                      minWidth: width,
-                      maxHeight: side
-                          ? bounds.maxHeight
-                          : bounds.maxHeight * .68,
-                    ),
-                    child: PlaybackGlass(
-                      dark: true,
-                      prominent: true,
-                      radius: 26 * scale,
-                      padding: EdgeInsets.zero,
-                      child: ListTileTheme.merge(
-                        minVerticalPadding: 6 * scale,
-                        horizontalTitleGap: 10 * scale,
-                        minLeadingWidth: 24 * scale,
-                        minTileHeight: appleTv ? 56 * scale : null,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 18 * scale,
-                        ),
-                        child: appleTv
-                            ? MediaQuery.withClampedTextScaling(
-                                minScaleFactor: scale,
-                                child: IconTheme.merge(
-                                  data: IconThemeData(size: 24 * scale),
-                                  child: body,
-                                ),
-                              )
-                            : body,
+    final tv = TvMode.isTelevision(context);
+    return Offstage(
+      offstage: _adjusting || ModalRoute.isCurrentOf(context) == false,
+      child: SafeArea(
+        minimum: tv
+            ? PlaybackBar.safeInsetsOf(context)
+            : const EdgeInsets.all(8),
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final side =
+                  MediaQuery.orientationOf(context) == Orientation.landscape &&
+                  bounds.maxWidth >= 500;
+              final width = side
+                  ? (bounds.maxWidth * .40).clamp(286 * scale, 376 * scale)
+                  : bounds.maxWidth.clamp(0.0, 480.0);
+              return Align(
+                alignment: side
+                    ? Alignment.centerRight
+                    : Alignment.bottomCenter,
+                heightFactor: ModalRoute.of(context) is ModalBottomSheetRoute
+                    ? 1
+                    : null,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: width,
+                    minWidth: width,
+                    maxHeight: side ? bounds.maxHeight : bounds.maxHeight * .68,
+                  ),
+                  child: PlaybackGlass(
+                    dark: true,
+                    prominent: true,
+                    radius: 26 * scale,
+                    padding: EdgeInsets.zero,
+                    child: ListTileTheme.merge(
+                      minVerticalPadding: 6 * scale,
+                      horizontalTitleGap: 10 * scale,
+                      minLeadingWidth: 24 * scale,
+                      minTileHeight: tv ? 56 * scale : null,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 18 * scale,
                       ),
+                      child: tv
+                          ? MediaQuery.withClampedTextScaling(
+                              minScaleFactor: scale,
+                              child: IconTheme.merge(
+                                data: IconThemeData(size: 24 * scale),
+                                child: body,
+                              ),
+                            )
+                          : body,
                     ),
                   ),
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
         ),
-      );
-    }
-
-    // Keep the parent scroll position and focused row behind the submenu.
-    // Only the active glass sheet and the original route's scrim are visible.
-    final theme = Theme.of(context);
-    return Offstage(
-      offstage: ModalRoute.isCurrentOf(context) == false,
-      child: Theme(
-        data: theme.copyWith(
-          bottomSheetTheme: theme.bottomSheetTheme.copyWith(
-            modalBarrierColor: Colors.transparent,
-          ),
-        ),
-        child: body,
       ),
     );
   }

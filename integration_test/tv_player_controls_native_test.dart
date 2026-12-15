@@ -10,6 +10,7 @@ import 'package:jellume/player/session.dart';
 import 'package:jellume/player/status_overlay.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/components.dart';
+import 'package:jellume/ui/playback_glass.dart';
 import 'package:jellume/ui/theme.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
@@ -62,15 +63,23 @@ void main() {
           enabled: true,
           appleTv: apple,
           lightweightRendering: !apple,
+          reduceMotion:
+              tester.platformDispatcher.accessibilityFeatures.disableAnimations,
           child: MaterialApp(
             scrollBehavior: const TvScrollBehavior(),
             theme: tvTheme(
               createAppTheme(Colors.white, Brightness.light),
               lightweightRendering: !apple,
             ),
-            builder: (_, child) => MediaQuery.withClampedTextScaling(
-              minScaleFactor: apple ? 1.42 : 1.12,
-              child: FocusTraversalGroup(policy: policy, child: child!),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                disableAnimations:
+                    !apple || MediaQuery.disableAnimationsOf(context),
+              ),
+              child: MediaQuery.withClampedTextScaling(
+                minScaleFactor: apple ? 1.42 : 1.12,
+                child: FocusTraversalGroup(policy: policy, child: child!),
+              ),
             ),
             home: const Scaffold(),
             initialRoute: '/player',
@@ -148,18 +157,27 @@ void main() {
     expect(playFocused(), isTrue);
     expect(find.byType(BatteryIcon), findsNothing);
     expect(button('DLNA 投屏'), findsNothing);
-    expect(button('关闭播放'), apple ? findsOneWidget : findsNothing);
+    expect(button('关闭播放'), findsOneWidget);
+    final bars = tester.widgetList<PlaybackGlass>(find.byType(PlaybackGlass));
+    expect(bars.map((glass) => glass.bar), [
+      PlaybackBar.status,
+      PlaybackBar.status,
+      PlaybackBar.transport,
+    ]);
+    final picture = tester.getRect(page);
+    final bar = tester.getRect(transport);
+    expect(bar.height, closeTo(picture.height * .10, 1));
+    expect(bar.left, closeTo(picture.width / 24 + picture.height / 40, 1));
+    expect(tester.getRect(slider).bottom, lessThanOrEqualTo(bar.top));
     await press(LogicalKeyboardKey.arrowUp);
     expect(focused(slider), isTrue);
     final before = session().player.state.position;
     await press(LogicalKeyboardKey.arrowRight);
     await waitFor('seek', () => session().player.state.position > before);
-    if (apple) {
-      await press(LogicalKeyboardKey.arrowUp);
-      expect(focused(button('关闭播放')), isTrue);
-      await press(LogicalKeyboardKey.arrowDown);
-      expect(focused(slider), isTrue);
-    }
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(focused(button('关闭播放')), isTrue);
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(focused(slider), isTrue);
     await press(LogicalKeyboardKey.arrowDown);
     expect(playFocused(), isTrue);
 
@@ -169,13 +187,14 @@ void main() {
     }
     await press(select);
     expect(focused(find.widgetWithText(ListTile, '本次播完停止')), isTrue);
-    if (apple) {
-      await waitFor(
-        'controls to leave the drawer',
-        () => transport.evaluate().isEmpty,
-      );
-      expect(find.byType(PlaybackStatusBadge), findsNothing);
-    }
+    await waitFor(
+      'controls to leave the drawer',
+      () => transport.evaluate().isEmpty,
+    );
+    expect(find.byType(PlaybackStatusBadge), findsNothing);
+    final drawer = tester.getRect(find.byType(PlaybackGlass));
+    expect(drawer.left, greaterThan(picture.center.dx));
+    expect(drawer.center.dy, closeTo(picture.center.dy, 1));
     await press(LogicalKeyboardKey.arrowDown);
     expect(focused(speed), isTrue);
     await press(select);
@@ -239,15 +258,10 @@ void main() {
     await waitFor('episode selection', () => ready(1) && playFocused());
     expect(last.closed, isTrue);
     expect(find.text('播放设置'), findsNothing);
-    if (apple) {
-      await press(LogicalKeyboardKey.arrowUp);
-      await press(LogicalKeyboardKey.arrowUp);
-      expect(focused(button('关闭播放')), isTrue);
-      await press(select);
-    } else {
-      await press(LogicalKeyboardKey.goBack);
-      await press(LogicalKeyboardKey.goBack);
-    }
+    await press(LogicalKeyboardKey.arrowUp);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(focused(button('关闭播放')), isTrue);
+    await press(select);
     await waitFor('exit', () => page.evaluate().isEmpty);
     expect(tester.takeException(), isNull);
   });

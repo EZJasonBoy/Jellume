@@ -185,10 +185,9 @@ class PlaybackStatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scale = PlaybackBar.scaleOf(context);
-    final appleTv = TvMode.isAppleTv(context);
-    final capsules = PlaybackBar.usesCapsules(context);
+    final tv = TvMode.isTelevision(context);
     return PlaybackGlass.controls(
-      bar: capsules ? PlaybackBar.status : null,
+      bar: PlaybackBar.status,
       radius: 24 * scale,
       padding: EdgeInsets.only(
         left: 15 * scale,
@@ -202,7 +201,7 @@ class PlaybackStatusBadge extends StatelessWidget {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Container(
-                  constraints: appleTv
+                  constraints: tv
                       ? BoxConstraints(minHeight: 48 * scale)
                       : null,
                   padding: EdgeInsets.symmetric(vertical: 9 * scale),
@@ -216,9 +215,7 @@ class PlaybackStatusBadge extends StatelessWidget {
                           key: const ValueKey('player-top-cache-speed'),
                           maxLines: 1,
                           softWrap: false,
-                          style: capsules
-                              ? _textStyle
-                              : _textStyle.copyWith(fontSize: 17),
+                          style: _textStyle,
                         ),
                       ),
                       ListenableBuilder(
@@ -290,10 +287,10 @@ class PlaybackTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appleTv = TvMode.isAppleTv(context);
-    final showClose = PlaybackBar.usesCapsules(context);
+    final tv = TvMode.isTelevision(context);
     final scale = PlaybackBar.scaleOf(context);
     return SafeArea(
+      minimum: PlaybackBar.safeInsetsOf(context),
       child: Align(
         alignment: Alignment.topCenter,
         child: PlaybackControlsMotion(
@@ -305,24 +302,22 @@ class PlaybackTopBar extends StatelessWidget {
               builder: (context, constraints) => Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  if (showClose) ...[
-                    PlaybackGlass.controls(
-                      bar: PlaybackBar.status,
-                      radius: 24 * scale,
-                      child: IconButton(
-                        tooltip: context.tr('关闭播放'),
-                        onPressed: onClose,
-                        style: appleTv
-                            ? PlaybackTransportControls.buttonStyle(
-                                context,
-                                close: true,
-                              )
-                            : null,
-                        icon: const Icon(CupertinoIcons.chevron_down),
-                      ),
+                  PlaybackGlass.controls(
+                    bar: PlaybackBar.status,
+                    radius: 24 * scale,
+                    child: IconButton(
+                      tooltip: context.tr('关闭播放'),
+                      onPressed: onClose,
+                      style: tv
+                          ? PlaybackTransportControls.buttonStyle(
+                              context,
+                              close: true,
+                            )
+                          : null,
+                      icon: const Icon(CupertinoIcons.chevron_down),
                     ),
-                    SizedBox(width: 12 * scale),
-                  ],
+                  ),
+                  SizedBox(width: 12 * scale),
                   Expanded(
                     child: Align(
                       alignment: Alignment.centerLeft,
@@ -336,8 +331,7 @@ class PlaybackTopBar extends StatelessWidget {
                       maxWidth: math.max(
                         0,
                         castButton == null
-                            ? constraints.maxWidth -
-                                  (showClose ? 72 * scale : 12)
+                            ? constraints.maxWidth - 72 * scale
                             : constraints.maxWidth * .60,
                       ),
                     ),

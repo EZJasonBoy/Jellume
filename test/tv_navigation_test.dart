@@ -6,6 +6,7 @@ import 'package:jellume/core/distribution.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/main.dart';
+import 'package:jellume/player/player_page_menu_sheet.dart';
 import 'package:jellume/ui/browse.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/detail.dart';
@@ -288,24 +289,25 @@ void main() {
       expect(controls, findsOneWidget);
       expect(
         find.descendant(of: controls, matching: find.byType(BackdropFilter)),
-        television ? findsNothing : findsOneWidget,
+        findsOneWidget,
       );
       if (television) {
-        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byType(BackdropFilter), findsOneWidget);
         expect(find.byType(liquid.GlassContainer), findsNothing);
       }
 
-      sheet<void>(
+      showPlaybackMenuSheet(
         tester.element(controls),
-        const Text('Playback options'),
-        effect: GlassEffect.playback,
+        title: 'Playback options',
+        options: const Text('Speed'),
       );
       await tester.pumpAndSettle();
       final options = find.text('Playback options');
       final menu = ModalRoute.of(tester.element(options))!;
-      expect(menu.transitionDuration == Duration.zero, television);
-      expect(menu.reverseTransitionDuration == Duration.zero, television);
-      if (television) expect(find.byType(BackdropFilter), findsNothing);
+      expect(menu.transitionDuration, const Duration(milliseconds: 200));
+      expect(menu.reverseTransitionDuration, const Duration(milliseconds: 200));
+      expect(find.byType(PlaybackGlass), findsNWidgets(2));
+      if (television) expect(find.byType(BackdropFilter), findsNWidgets(2));
     });
   }
 
