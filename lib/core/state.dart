@@ -7,6 +7,8 @@ import 'package:uuid/uuid.dart';
 
 import 'api.dart';
 import 'models.dart';
+import '../sync/trakt_api.dart';
+import '../sync/trakt_coordinator.dart';
 
 class PersistenceError extends StateError {
   PersistenceError(super.message);
@@ -16,6 +18,7 @@ class AppState extends ChangeNotifier {
   final SharedPreferences preferences;
   final bool supportsDirectMediaCodec;
   final FlutterSecureStorage secure;
+  late final TraktCoordinator trakt;
   List<Server> servers = [];
   String? activeId;
   int revision = 0;
@@ -55,8 +58,16 @@ class AppState extends ChangeNotifier {
   AppState(
     this.preferences, {
     FlutterSecureStorage? secure,
+    TraktApi? traktApi,
     this.supportsDirectMediaCodec = false,
-  }) : secure = secure ?? const FlutterSecureStorage();
+  }) : secure = secure ?? const FlutterSecureStorage() {
+    trakt = TraktCoordinator(
+      preferences,
+      traktApi ?? TraktApi(this.secure),
+      () => active,
+      api,
+    )..addListener(notifyListeners);
+  }
   static const defaults = {...defaultAppSettings, 'tvSkia': false};
   String get libraryCoverSource =>
       settings['libraryCoverSource'] == 'collage' ? 'collage' : 'server';
@@ -70,6 +81,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    trakt.dispose();
     for (final api in _apis.values) {
       api.close();
     }
@@ -146,6 +158,7 @@ class AppState extends ChangeNotifier {
     }
     final savedActive = preferences.get('activeServer');
     activeId = savedActive is String ? savedActive : null;
+    await trakt.load();
   }
 
   // Evaluate edits inside the queue so edits made during restore are applied
@@ -273,7 +286,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> select(Server server) async {
+    final previous = active;
     activeId = server.id;
+    if (!identical(previous, active)) trakt.select();
     notifyListeners();
     await preferences.setString('activeServer', server.id);
   }
@@ -362,11 +377,13 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyServers(List<Server> next) {
+    final previous = active;
     final retained = Set<Server>.identity()..addAll(next);
     for (final old in servers) {
       if (!retained.contains(old)) _apis.remove(old)?.close();
     }
     servers = next;
+    if (!identical(previous, active)) trakt.select();
     revision++;
     if (!_disposed) notifyListeners();
   }
@@ -468,10 +485,32 @@ class AppState extends ChangeNotifier {
       '${server.id}/${server.userId}/${server.deviceId}/${server.token.hashCode}/$itemId';
   Json? itemPatch(Server server, MediaItem item) =>
       userData[_userDataKey(server, item.id)];
+  MediaItem localItem(Server server, MediaItem item) {
+    final patch = itemPatch(server, item);
+    if (patch == null) return item;
+    if (trakt.appliesTo(server) && patch.containsKey('LastPlayedDate')) {
+      // The optimistic stop report must not mask a later play from another
+      // client. The favorite action is independent of playback timestamps.
+      final local = DateTime.tryParse(string(patch['LastPlayedDate']));
+      final fetched = DateTime.tryParse(
+        string(item.userData['LastPlayedDate']),
+      );
+      if (local != null &&
+          fetched != null &&
+          fetched.isAfter(local) &&
+          !fetched.isAfter(trakt.api.now().add(const Duration(minutes: 2)))) {
+        return patch.containsKey('IsFavorite')
+            ? item.withUserData({'IsFavorite': patch['IsFavorite']})
+            : item;
+      }
+    }
+    return item.withUserData(patch);
+  }
+
   MediaItem current(Server server, MediaItem item) =>
-      userData.containsKey(_userDataKey(server, item.id))
-      ? item.withUserData(userData[_userDataKey(server, item.id)]!)
-      : item;
+      trakt.preview(server, localItem(server, item));
+  Future<MediaPage> resumePage(Server server, int offset, RequestScope scope) =>
+      trakt.home(api(server), offset, scope, (item) => localItem(server, item));
   Future<void> toggleMediaStatus(
     Server server,
     MediaItem media,
@@ -487,7 +526,15 @@ class AppState extends ChangeNotifier {
     }
     scope.check();
     final field = favorite ? 'IsFavorite' : 'Played';
-    updateUserData(server, item, {field: next});
+    if (!favorite) trakt.mark(server, item);
+    updateUserData(server, item, {
+      field: next,
+      if (!favorite && trakt.appliesTo(server)) ...{
+        'PlaybackPositionTicks': 0,
+        'PlayedPercentage': next ? 100.0 : 0.0,
+        'LastPlayedDate': trakt.api.now().toUtc().toIso8601String(),
+      },
+    });
   }
 
   final Map<String, int> _historyRevisions = {};

@@ -113,6 +113,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
     _themeMode = appThemeMode(app.text('themeMode'));
     _language = app.text('language');
     ProgressRecovery(app).attach();
+    app.trakt.setForeground(true);
     app.addListener(_updateTheme);
     _reportWriteFailure();
   }
@@ -122,8 +123,10 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.app, app)) return;
     ProgressRecovery(oldWidget.app).detach();
+    oldWidget.app.trakt.setForeground(false);
     oldWidget.app.removeListener(_updateTheme);
     ProgressRecovery(app).attach();
+    app.trakt.setForeground(true);
     app.addListener(_updateTheme);
     _reportWriteFailure();
     _refreshTheme();
@@ -156,6 +159,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ProgressRecovery(app).setForeground(state == AppLifecycleState.resumed);
+    app.trakt.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(ArtworkCache.instance.flush().catchError((Object _) {}));
@@ -165,6 +169,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     ProgressRecovery(app).detach();
+    app.trakt.setForeground(false);
     observer.dispose();
     app.removeListener(_updateTheme);
     WidgetsBinding.instance.removeObserver(this);

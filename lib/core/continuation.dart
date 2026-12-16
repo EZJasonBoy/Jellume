@@ -70,12 +70,12 @@ MediaItem? continuationTarget(Iterable<MediaItem> items) {
   }
   if (latest == null) {
     return episodes
-            .where((item) => !item.played && item.positionTicks > 0)
+            .where((item) => item.positionTicks > 0)
             .firstOrNull ??
         episodes.where((item) => !item.played).firstOrNull ??
         episodes.firstOrNull;
   }
-  if (!latest.played && latest.positionTicks > 0) return latest;
+  if (latest.positionTicks > 0) return latest;
   return episodes
           .skipWhile((item) => item != latest)
           .where((item) => !item.played)

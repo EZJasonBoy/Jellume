@@ -18,6 +18,8 @@ import '../core/series_preferences.dart';
 import '../core/subtitles.dart';
 import '../core/tvos_playback.dart';
 import '../core/truehd_audio.dart';
+import '../sync/trakt_coordinator.dart';
+import '../sync/trakt_progress.dart';
 import 'apple_tv_player.dart';
 import 'cache_speed.dart';
 import 'hardware_decoding.dart';
@@ -101,6 +103,8 @@ class PlaybackSession extends ChangeNotifier {
       .skipMarkers(item.id, scope);
   final String? requestedSource;
   final bool restart;
+  final TraktPlan? traktPlan;
+  TraktPlayback? _trakt;
   late final Player player;
   VideoController get video => _video!;
   VideoController? _video;
@@ -228,6 +232,7 @@ class PlaybackSession extends ChangeNotifier {
     required this.item,
     this.requestedSource,
     this.restart = false,
+    this.traktPlan,
     this.strings = AppStrings.source,
     PlayerCacheStorage? cacheStorage,
     VideoControllerConfiguration? videoConfiguration,
@@ -285,13 +290,24 @@ class PlaybackSession extends ChangeNotifier {
     subscriptions.add(
       player.stream.completed.listen((done) {
         if (closed) return;
-        if (done) reportProgress();
+        if (done) {
+          reportProgress();
+          if (ready && _remotePaused == null && error == null) {
+            _trakt?.finish(lastPosition, _traktDuration, completed: true);
+          }
+        }
         notifyListeners();
       }),
     );
     subscriptions.add(
       player.stream.playing.listen((playing) {
         if (!playing) reportProgress();
+        if (ready &&
+            !closed &&
+            _remotePaused == null &&
+            !player.state.completed) {
+          _trakt?.update(lastPosition, _traktDuration, playing: playing);
+        }
         if (!closed) notifyListeners();
       }),
     );
@@ -407,11 +423,36 @@ class PlaybackSession extends ChangeNotifier {
           useBitratePreset: _mobileRequest.usePreset,
         );
 
+  Duration get _traktDuration {
+    if (player.state.duration > Duration.zero) return player.state.duration;
+    final ticks = number(source?['RunTimeTicks']).toInt();
+    return ticks > 0 ? Duration(microseconds: ticks ~/ 10) : item.duration;
+  }
+
+  Duration _initialPosition(Json? selected) {
+    if (restart || !app.flag('resumeFromLastPosition')) return Duration.zero;
+    final plan = traktPlan;
+    final runtime = number(selected?['RunTimeTicks']).toInt() ~/ 10000;
+    if (plan != null &&
+        app.trakt.isCurrent(plan) &&
+        plan.source != TraktSource.incompatible &&
+        !differentEdition(runtime, plan.server.runtimeMs)) {
+      return runtime > 0 && plan.source == TraktSource.trakt
+          ? plan.remote!.position(Duration(milliseconds: runtime))
+          : plan.position;
+    }
+    return Duration(
+      microseconds: app.localItem(server, item).positionTicks ~/ 10,
+    );
+  }
+
   void _reportStarted() {
     _reporter = PlaybackReporter(
       app.api(server),
       recovery: ProgressRecovery(app),
     )..start(reportBody);
+    _trakt ??= app.trakt.begin(traktPlan, _traktDuration);
+    _trakt?.update(lastPosition, _traktDuration, playing: player.state.playing);
   }
 
   Future<void> retry() => appleTvPlayer == null
@@ -950,6 +991,7 @@ class PlaybackSession extends ChangeNotifier {
         ? duration
         : position;
     hasValidPosition = true;
+    _trakt?.update(lastPosition, _traktDuration, playing: !paused);
   }
 
   void releaseCastPosition() => _remotePaused = null;
@@ -1004,21 +1046,21 @@ class PlaybackSession extends ChangeNotifier {
         _remotePaused == null &&
         player.state.completed &&
         error == null;
+    _trakt?.finish(lastPosition, _traktDuration, completed: completed);
     if (completed ||
         (hasValidPosition && (wasReady || appleTvPlayer != null))) {
       final duration = player.state.duration > Duration.zero
           ? player.state.duration
           : _lastDuration;
-      app.updateUserData(
-        server,
-        item,
-        playbackHistoryPatch(
+      app.updateUserData(server, item, {
+        ...playbackHistoryPatch(
           position: lastPosition,
           duration: duration,
           completed: completed,
           watchedAt: DateTime.now(),
         ),
-      );
+        if (traktPlan?.server.watched == true) 'Played': true,
+      });
     }
     try {
       await _decoderLogs?.cancel();

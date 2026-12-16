@@ -154,13 +154,7 @@ extension _MobilePlayback on PlaybackSession {
       final mediaUri = transcode
           ? api.resolveMedia(string(selected['TranscodingUrl']))
           : originalPlaybackUri(api, item.id, selected, playSessionId!);
-      final resume =
-          position ??
-          (!restart && app.flag('resumeFromLastPosition')
-              ? Duration(
-                  microseconds: app.current(server, item).positionTicks ~/ 10,
-                )
-              : Duration.zero);
+      final resume = position ?? _initialPosition(selected);
       await player.setVolume(100);
       if (closed || generation != _generation) return;
       if (!await _configureCache(generation)) return;

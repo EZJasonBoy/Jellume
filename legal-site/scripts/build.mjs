@@ -14,6 +14,9 @@ const contact = config.email ? `<a href="mailto:${escape(config.email)}">${escap
 const base = 'https://jellume.altriayu.uk';
 const date = escape(config.updated);
 
+const privacyDate = escape(config.privacyUpdated || config.updated);
+const traktNotice = 'Jellume uses Trakt but is not endorsed or certified by Trakt.';
+
 const privacy = [
   ['范围与负责方', 'Scope and responsibility',
     `<p>本政策说明 ${operator}（Jellume 的开发者）如何处理 Jellume 移动应用及本网站相关的信息。Jellume 是独立的 Jellyfin / Emby 客户端，不提供媒体内容或媒体服务器账号，也不隶属于 Jellyfin、Emby、Apple 或 Google。</p><p>本政策区分设备本地处理和你选择连接的服务。联系开发者：${contact}。</p>`,
@@ -39,6 +42,9 @@ const privacy = [
   ['未成年人及政策变更', 'Children and policy changes',
     `<p>Jellume 不面向低于当地适用数字同意年龄的儿童提供定向服务。未成年人应在监护人指导下使用，并遵守商店年龄规则。若你认为儿童向开发者提供了个人信息，请联系开发者处理。</p><p>功能或数据处理变化时，本政策可能更新，新版本会在本页标注日期；依法需要时会另行通知或取得同意。中英文内容旨在表达相同政策；若有歧义，请联系开发者澄清，适用法律赋予的权利不受影响。</p>`,
     `<p>Jellume is not directed to children below the applicable age of digital consent in their region. Minors should use it with a guardian's guidance and follow store age rules. If you believe a child has supplied personal information to the developer, please contact the developer.</p><p>This policy may change when features or data practices change. Updated versions will show a new date here, with further notice or consent where required by law. The Chinese and English texts aim to express the same policy. Contact the developer about ambiguity; rights granted by applicable law are unaffected.</p>`],
+  ['Trakt', 'Trakt',
+    `<p>在支持 Trakt 的版本中，只有你主动连接 Trakt 并为相应的媒体账号开启同步，Jellume 才会同步观看记录。应用通过设备码授权，直接向 Trakt 读取账号标识、用户名、播放进度和最近的观看记录。开启自动记录后，应用会向 Trakt 发送电影或单集的外部编号、播放进度和播放事件。匹配媒体时，应用可能用片名、剧名或外部编号在你选择的 Jellyfin 或 Emby 服务器上查询。应用不会向 Trakt 发送媒体服务器密码、登录令牌或视频文件。</p><p>Trakt 访问令牌和刷新令牌保存在设备安全存储中。同步偏好、进度快照和待重试事件保存在本机，不随 Jellume 云端备份迁移。在设置中断开 Trakt 后，应用会清除本机的 Trakt 连接和同步数据。断开连接不会删除 Trakt 或媒体服务器上的记录。你可以在相应服务中管理记录，或联系该服务申请删除。</p>`,
+    `<p>In versions that support Trakt, you choose whether to connect Trakt and which media accounts to sync. After you authorize Jellume with a device code, the app reads your Trakt account ID, username, playback progress and recent watch history directly from Trakt. If you enable automatic tracking, the app sends movie or episode identifiers, progress and playback events to Trakt. To find matching items, Jellume may look up titles or external identifiers on your selected Jellyfin or Emby server. Jellume never sends your media server password, login token or video files to Trakt.</p><p>Jellume stores Trakt access and refresh tokens in secure storage on your device. Sync preferences, progress snapshots and pending events stay on the device and are excluded from Jellume cloud backups. Disconnect Trakt in Settings to clear the local Trakt connection and sync data. This leaves records on Trakt and your media server intact. You can manage those records with the corresponding service or contact it to request deletion.</p>`],
 ];
 
 const terms = [
@@ -70,12 +76,13 @@ function shell(title, description, path, body) {
 
 function legalPage(kind, sections) {
   const isPrivacy = kind === 'privacy';
+  const updated = isPrivacy ? privacyDate : date;
   const zh = isPrivacy ? '隐私政策' : '使用条款';
   const en = isPrivacy ? 'Privacy Policy' : 'Terms of Use';
   const summary = isPrivacy ? '了解你的数据存在哪里、会与哪些服务交互，以及你可以做出的选择。' : '了解应用的使用范围，以及你与开发者的权利和责任。';
   const sectionList = (language) => sections.map((row, i) => `<section id="${language}-${i+1}"><h2>${i+1}. ${row[language === 'zh' ? 0 : 1]}</h2>${row[language === 'zh' ? 2 : 3]}</section>`).join('\n');
   const toc = (language) => `<nav class="toc" aria-label="${language === 'zh' ? '章节目录' : 'Contents'}">${sections.map((row,i) => `<a href="#${language}-${i+1}">${row[language === 'zh' ? 0 : 1]}</a>`).join('')}</nav>`;
-  return shell(`${zh} / ${en}`, `Jellume ${zh} / ${en}. Updated ${date}.`, `/${kind}`, `<p class="eyebrow">Jellume · Legal</p><h1>${zh}</h1><p class="lead" lang="en">${en}</p><p class="lead">${summary}</p><p class="meta">生效及更新日期 / Effective &amp; updated: <time datetime="${date}">${date}</time></p><div class="language" aria-label="语言 / Language"><span>阅读语言 / Read in</span><a href="#zh">简体中文</a><a href="#en" lang="en">English</a></div><article class="panel"><section id="zh" lang="zh-CN"><h2>${zh} · 简体中文</h2>${toc('zh')}${sectionList('zh')}<a class="back" href="#main">返回顶部 ↑</a></section><hr><section id="en" lang="en"><h2>${en} · English</h2>${toc('en')}${sectionList('en')}<a class="back" href="#main">Back to top ↑</a></section></article>`);
+  return shell(`${zh} / ${en}`, `Jellume ${zh} / ${en}. Updated ${updated}.`, `/${kind}`, `<p class="eyebrow">Jellume · Legal</p><h1>${zh}</h1><p class="lead" lang="en">${en}</p><p class="lead">${summary}</p><p class="meta">生效及更新日期 / Effective &amp; updated: <time datetime="${updated}">${updated}</time></p><div class="language" aria-label="语言 / Language"><span>阅读语言 / Read in</span><a href="#zh">简体中文</a><a href="#en" lang="en">English</a></div><article class="panel"><section id="zh" lang="zh-CN"><h2>${zh} · 简体中文</h2>${toc('zh')}${sectionList('zh')}<a class="back" href="#main">返回顶部 ↑</a></section><hr><section id="en" lang="en"><h2>${en} · English</h2>${toc('en')}${sectionList('en')}<a class="back" href="#main">Back to top ↑</a></section></article>`);
 }
 
 const out = resolve(root, 'dist');
@@ -85,7 +92,7 @@ await cp(resolve(root, 'public'), out, { recursive: true });
 await cp(resolve(root, '../assets/branding/jellume-icon.png'), resolve(out, 'icon.png'));
 await writeFile(resolve(out, 'privacy.html'), legalPage('privacy', privacy));
 await writeFile(resolve(out, 'terms.html'), legalPage('terms', terms));
-await writeFile(resolve(out, 'index.html'), shell('隐私与条款 / Privacy & Terms', 'Jellume privacy policy and terms of use. Jellume 隐私政策与使用条款。', '/', `<p class="eyebrow">Your private cinema</p><h1>Jellume</h1><p class="lead">你的私人影院，清晰透明的约定。</p><p class="lead" lang="en">Your personal cinema. Clear terms, transparent choices.</p><div class="cards"><a class="panel" href="/privacy"><p class="eyebrow">01 · Privacy</p><h2>隐私政策 ↗</h2><p lang="en">Privacy Policy</p><p>了解数据处理、本地存储和你的选择。</p></a><a class="panel" href="/terms"><p class="eyebrow">02 · Terms</p><h2>使用条款 ↗</h2><p lang="en">Terms of Use</p><p>了解应用的使用范围，以及你与开发者的权利和责任。</p></a></div><p class="meta">两份文件均提供简体中文和 English。<br><span lang="en">Both documents are available in Simplified Chinese and English.</span></p>`));
+await writeFile(resolve(out, 'index.html'), shell('隐私与条款 / Privacy & Terms', 'Jellume privacy policy and terms of use. Jellume 隐私政策与使用条款。', '/', `<p class="eyebrow">Your private cinema</p><h1>Jellume</h1><p class="lead">你的私人影院，清晰透明的约定。</p><p class="lead" lang="en">Your personal cinema. Clear terms, transparent choices.</p><div class="cards"><a class="panel" href="/privacy"><p class="eyebrow">01 · Privacy</p><h2>隐私政策 ↗</h2><p lang="en">Privacy Policy</p><p>了解数据处理、本地存储和你的选择。</p></a><a class="panel" href="/terms"><p class="eyebrow">02 · Terms</p><h2>使用条款 ↗</h2><p lang="en">Terms of Use</p><p>了解应用的使用范围，以及你与开发者的权利和责任。</p></a></div><p class="meta">两份文件均提供简体中文和 English。<br><span lang="en">Both documents are available in Simplified Chinese and English.</span></p><p class="notice" id="trakt" lang="en">${traktNotice}</p>`));
 await writeFile(resolve(out, '404.html'), shell('页面未找到 / Page not found', 'The requested Jellume page could not be found.', '/404', '<div class="panel"><p class="eyebrow">404</p><h1>页面未找到</h1><p lang="en">This page could not be found.</p><a href="/">返回首页 / Back to home</a></div>'));
-await writeFile(resolve(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/privacy', '/terms'].map(path => `<url><loc>${base}${path}</loc><lastmod>${date}</lastmod></url>`).join('')}</urlset>\n`);
+await writeFile(resolve(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/privacy', '/terms'].map(path => `<url><loc>${base}${path}</loc><lastmod>${path === '/terms' ? date : privacyDate}</lastmod></url>`).join('')}</urlset>\n`);
 console.log(`Built ${preview ? 'PREVIEW DRAFT' : 'production site'}: ${out}`);

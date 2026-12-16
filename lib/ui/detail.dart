@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,10 +13,12 @@ import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/presentation.dart';
 import '../player/player_page.dart';
+import '../sync/trakt_coordinator.dart';
 import 'browse.dart';
 import 'page_visibility.dart';
 import 'components.dart';
 import 'theme.dart';
+import 'trakt_resume.dart';
 import 'tv_mode.dart';
 
 part 'detail_layout.dart';
@@ -56,6 +60,7 @@ class _DetailPageState extends State<DetailPage>
   ScrollController? _episodeScroll;
   int? _historyRevision;
   bool _locate = true;
+  bool _preparing = false;
 
   @override
   void visibilityChanged(bool active) {
@@ -93,10 +98,16 @@ class _DetailPageState extends State<DetailPage>
       loading = true;
       error = null;
     });
-    final api = AppScope.read(context).api(widget.server);
+    final app = AppScope.read(context);
+    final api = app.api(widget.server);
     try {
       final item = await api.item(media.id, work);
       if (!mounted || work.cancelled) return;
+      if (!item.isSeries && app.trakt.appliesTo(widget.server)) {
+        unawaited(
+          app.trakt.preload(widget.server, work).onError<Cancelled>((_, _) {}),
+        );
+      }
       setState(() {
         media = item;
         loading = false;
@@ -172,7 +183,10 @@ class _DetailPageState extends State<DetailPage>
     MediaItem? preferred;
     if (_locating) {
       try {
-        final all = await seriesEpisodes(api, media.id, work);
+        final (all, _) = await (
+          seriesEpisodes(api, media.id, work),
+          app.trakt.preload(widget.server, work),
+        ).wait;
         if (!mounted || work.cancelled || app.active != widget.server) return;
         _series = all.where((e) => e.seriesId == media.id).toList();
         preferred = continuationTarget(
@@ -211,8 +225,8 @@ class _DetailPageState extends State<DetailPage>
       final index = episodes.indexWhere((e) => e.id == target.id);
       setState(() {
         _target = index < 0
-            ? target
-            : app.current(widget.server, episodes[index]);
+            ? _series.where((e) => e.id == target.id).firstOrNull ?? target
+            : episodes[index];
       });
       final scroll = _episodeScroll;
       if (!_browsingEpisodes &&
@@ -261,19 +275,28 @@ class _DetailPageState extends State<DetailPage>
 
   MediaItem? _seasonTarget() {
     final app = AppScope.read(context);
-    final current = episodes.map((e) => app.current(widget.server, e)).toList();
+    // Resolve the choice using projected progress, but preserve the server
+    // record for the next merge immediately before playback.
+    MediaItem? choose(Iterable<MediaItem> items) {
+      final target = continuationTarget(
+        items.map((e) => app.current(widget.server, e)),
+      );
+      return target == null
+          ? null
+          : items.where((e) => e.id == target.id).firstOrNull;
+    }
+
     if (app.flag('smartContinuation')) {
       final sameSeason = _series.where(
         (e) => e.data['SeasonId'] == seasonId || e.parentId == seasonId,
       );
-      final target =
-          continuationTarget(
-            sameSeason.map((e) => app.current(widget.server, e)),
-          ) ??
-          continuationTarget(current);
+      final target = choose(sameSeason) ?? choose(episodes);
       if (target != null) return target;
     }
-    return current.where((e) => !e.played).firstOrNull ?? current.firstOrNull;
+    return episodes
+            .where((e) => !app.current(widget.server, e).played)
+            .firstOrNull ??
+        episodes.firstOrNull;
   }
 
   void _episodesChanged() {
@@ -330,6 +353,7 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> play({bool restart = false, MediaItem? item}) async {
+    if (_preparing) return;
     if (TvMode.of(context) && ModalRoute.of(context)?.isCurrent != true) return;
     final app = AppScope.read(context);
     if (app.active != widget.server) return;
@@ -339,15 +363,46 @@ class _DetailPageState extends State<DetailPage>
         toast(context, context.tr('请先选择一季并加载剧集'));
         return;
       }
-      target = app.current(widget.server, _target!);
+      target = _target!;
     }
     final restoreRestart = restart && _restartFocus.hasFocus;
+    TraktPlan? plan;
+    if (app.trakt.appliesTo(widget.server)) {
+      final work = scope;
+      setState(() => _preparing = true);
+      try {
+        final selected = await resolveTraktStart(
+          context,
+          app,
+          widget.server,
+          target,
+          work,
+          restart: restart,
+          sourceId: target.id == media.id ? sourceId : null,
+        );
+        if (selected == null ||
+            !mounted ||
+            !isPageActive ||
+            app.active != widget.server ||
+            work.cancelled) {
+          return;
+        }
+        plan = selected.plan;
+        restart = selected.restart;
+      } on Cancelled {
+        return;
+      } finally {
+        if (mounted) setState(() => _preparing = false);
+      }
+    }
+    if (!mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => PlayerPage(
           server: widget.server,
           item: target,
+          traktPlan: plan,
           sourceId: target.id == media.id ? sourceId : null,
           restart: restart,
           queue:
@@ -422,6 +477,7 @@ class _DetailPageState extends State<DetailPage>
         s.cardSettingsRevision,
         s.flag('smartContinuation'),
         s.flag('resumeFromLastPosition'),
+        s.trakt.progressRevision,
       ),
     )!;
     final api = app.api(widget.server);
@@ -443,12 +499,14 @@ class _DetailPageState extends State<DetailPage>
     final tv = TvMode.of(context);
     final target = !item.isSeries
         ? item
-        : app.flag('smartContinuation')
-        ? _target
+        : app.flag('smartContinuation') && _target != null
+        ? app.current(widget.server, _target!)
         : null;
     final resume =
         app.flag('resumeFromLastPosition') && (target?.positionTicks ?? 0) > 0;
-    final playLabel = _playLabel(context, target, resume);
+    final playLabel = _preparing
+        ? (label: context.tr('正在核对进度'), semantics: context.tr('正在核对进度'))
+        : _playLabel(context, target, resume);
     final restartLabel = resume ? context.tr('从头观看') : null;
     final more = GlassNavigationButton(
       child: Builder(

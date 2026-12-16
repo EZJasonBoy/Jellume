@@ -64,15 +64,7 @@ extension _TvPlayback on PlaybackSession {
               .where((s) => target == null || s['Id'] == target)
               .firstOrNull;
     final resume =
-        position ??
-        (sameSource
-            ? lastPosition
-            : (!restart && app.flag('resumeFromLastPosition')
-                  ? Duration(
-                      microseconds:
-                          app.current(server, item).positionTicks ~/ 10,
-                    )
-                  : Duration.zero));
+        position ?? (sameSource ? lastPosition : _initialPosition(known));
     final remembered = app.flag('rememberAudioTrack')
         ? app.preferences.getString('audio/${server.id}/${known?['Id']}')
         : null;

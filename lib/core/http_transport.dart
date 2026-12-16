@@ -8,14 +8,54 @@ class Cancelled implements Exception {
 }
 
 class RequestScope {
+  RequestScope();
+
+  /// A bounded subrequest may be abandoned independently. Cancelling any
+  /// owner (e.g. the page or the selected account) aborts it immediately.
+  RequestScope.linked(Iterable<RequestScope> parents) {
+    for (final parent in parents) {
+      if (parent.cancelled) {
+        cancel();
+        break;
+      }
+      _parents.add(parent);
+      parent._children.add(this);
+    }
+  }
+
   bool cancelled = false;
+  final _parents = <RequestScope>{};
+  final _children = <RequestScope>{};
   final _requests = <Completer<void>>{};
+  Future<void> delay(Duration duration) async {
+    check();
+    final done = Completer<void>();
+    _requests.add(done);
+    final timer = Timer(duration, () {
+      if (!done.isCompleted) done.complete();
+    });
+    try {
+      await done.future;
+      check();
+    } finally {
+      timer.cancel();
+      _requests.remove(done);
+    }
+  }
+
   void check() {
     if (cancelled) throw const Cancelled();
   }
 
   void cancel() {
     cancelled = true;
+    for (final parent in _parents) {
+      parent._children.remove(this);
+    }
+    _parents.clear();
+    for (final child in _children.toList()) {
+      child.cancel();
+    }
     for (final request in _requests) {
       if (!request.isCompleted) request.complete();
     }
@@ -46,6 +86,7 @@ Future<Uint8List> readHttpBytes(
   bool redirects = true,
   bool requireOk = false,
   bool apiRedirectErrors = false,
+  void Function(int status, Map<String, String> headers)? onResponse,
 }) async {
   scope?.check();
   final abort = Completer<void>();
@@ -68,6 +109,7 @@ Future<Uint8List> readHttpBytes(
         await response.stream.listen(null).cancel();
         throw const Cancelled();
       }
+      onResponse?.call(response.statusCode, response.headers);
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
         final next = location == null ? null : target.resolve(location);

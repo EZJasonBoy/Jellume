@@ -150,19 +150,30 @@ class PressableCard extends StatelessWidget {
   final Widget child;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
-  final bool showTvFocus;
+  final bool showTvFocus, tvLongPress;
   const PressableCard({
     super.key,
     required this.child,
     required this.onTap,
     this.onLongPress,
     this.showTvFocus = true,
+    this.tvLongPress = false,
   });
 
   @override
   Widget build(BuildContext context) {
     if (TvMode.of(context)) {
-      return TvAction(onPressed: onTap, showFocus: showTvFocus, child: child);
+      final action = TvAction(
+        onPressed: onTap,
+        showFocus: showTvFocus,
+        child: child,
+      );
+      if (!tvLongPress || onLongPress == null) return action;
+      return TvLongPress(
+        onTap: onTap,
+        onLongPress: onLongPress!,
+        child: action,
+      );
     }
     return CupertinoButton(
       padding: EdgeInsets.zero,
@@ -185,7 +196,7 @@ class MediaCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final bool landscape, horizontal, badgesBelowArtwork;
-  final bool showEpisodeSeason;
+  final bool showEpisodeSeason, tvLongPress;
   const MediaCard({
     super.key,
     required this.server,
@@ -196,12 +207,17 @@ class MediaCard extends StatelessWidget {
     this.horizontal = false,
     this.badgesBelowArtwork = false,
     this.showEpisodeSeason = false,
+    this.tvLongPress = false,
   });
   @override
   Widget build(BuildContext context) {
     final app = AppScope.select(
       context,
-      (s) => (s.cardSettingsRevision, s.itemPatch(server, item)),
+      (s) => (
+        s.cardSettingsRevision,
+        s.itemPatch(server, item),
+        s.trakt.progressRevision,
+      ),
     )!;
     final media = app.current(server, item);
     final previews = previewUrls(app.api(server), media, app, landscape);
@@ -370,6 +386,7 @@ class MediaCard extends StatelessWidget {
         onTap: onTap,
         onLongPress: onLongPress,
         showTvFocus: horizontal,
+        tvLongPress: tvLongPress,
         child: horizontal
             ? LayoutBuilder(
                 builder: (context, constraints) {
@@ -445,6 +462,7 @@ Future<void> mediaActions(
   MediaItem item, {
   VoidCallback? onRestart,
   bool showFavorite = true,
+  bool fromFavorites = false,
 }) async {
   final app = AppScope.of(context);
   await sheet(
@@ -456,6 +474,7 @@ Future<void> mediaActions(
         item: item,
         onRestart: onRestart,
         showFavorite: showFavorite,
+        fromFavorites: fromFavorites,
       ),
     ),
   );
@@ -466,13 +485,14 @@ class _MediaActions extends StatefulWidget {
   final Server server;
   final MediaItem item;
   final VoidCallback? onRestart;
-  final bool showFavorite;
+  final bool showFavorite, fromFavorites;
   const _MediaActions({
     required this.app,
     required this.server,
     required this.item,
     this.onRestart,
     required this.showFavorite,
+    required this.fromFavorites,
   });
   @override
   State<_MediaActions> createState() => _MediaActionsState();
@@ -534,7 +554,14 @@ class _MediaActionsState extends State<_MediaActions> {
             leading: Icon(
               item.favorite ? CupertinoIcons.star_slash : CupertinoIcons.star,
             ),
-            title: Text(item.favorite ? context.tr('取消收藏') : context.tr('收藏')),
+            autofocus: widget.fromFavorites && TvMode.of(context),
+            title: Text(
+              item.favorite
+                  ? (widget.fromFavorites
+                        ? context.tr('移出收藏')
+                        : context.tr('取消收藏'))
+                  : context.tr('收藏'),
+            ),
             onTap: () => save(true),
           ),
         ListTile(

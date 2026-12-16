@@ -13,6 +13,8 @@ import '../core/continuation.dart';
 import '../core/state.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
+import '../sync/trakt_coordinator.dart';
+import '../ui/trakt_resume.dart';
 import '../ui/components.dart';
 import '../ui/playback_glass.dart';
 import '../ui/detail.dart';
@@ -50,6 +52,7 @@ class PlayerPage extends StatefulWidget {
   final MediaItem item;
   final String? sourceId;
   final bool restart;
+  final TraktPlan? traktPlan;
   final List<MediaItem> queue;
   final DlnaDiscovery Function() discoverRenderers;
   final BatteryDevice? batteryDevice;
@@ -59,6 +62,7 @@ class PlayerPage extends StatefulWidget {
     required this.item,
     this.sourceId,
     this.restart = false,
+    this.traktPlan,
     this.queue = const [],
     this.discoverRenderers = DlnaDiscovery.new,
     this.batteryDevice,
@@ -213,6 +217,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             item: item,
             requestedSource: widget.sourceId,
             restart: widget.restart,
+            traktPlan: widget.traktPlan,
             strings: context.strings,
             appleTv: _appleTv,
           )
@@ -802,11 +807,31 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : target;
       if (!mounted || exiting) return;
       if (app.active != widget.server) return await exit();
-      final targetItem = app.current(widget.server, full);
+      final targetItem = app.localItem(widget.server, full);
+      TraktStart? selected;
+      if (app.trakt.appliesTo(widget.server)) {
+        selected = await resolveTraktStart(
+          context,
+          app,
+          widget.server,
+          targetItem,
+          old.scope,
+        );
+        if (!mounted || exiting) return;
+        if (app.active != widget.server) return await exit();
+        if (selected == null) {
+          setState(() => switching = false);
+          if (_tv) _focusTvTransport();
+          armHide();
+          return;
+        }
+      }
       final replacement = PlaybackSession(
         app: app,
         server: widget.server,
         item: targetItem,
+        traktPlan: selected?.plan,
+        restart: selected?.restart ?? false,
         strings: context.strings,
         appleTv: _appleTv,
       );

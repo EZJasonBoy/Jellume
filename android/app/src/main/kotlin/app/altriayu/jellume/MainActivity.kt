@@ -148,8 +148,18 @@ class MainActivity : FlutterActivity() {
                     val info = packageManager.getPackageInfo(packageName, 0)
                     val build = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
                     result.success(mapOf("version" to info.versionName, "build" to build.toString()))
-                } else if (call.method == "openDiscussion") {
-                    val link = android.net.Uri.parse("https://t.me/AltriaJellume")
+                } else if (call.method == "openDiscussion" || call.method == "openTraktActivation") {
+                    val link = if (call.method == "openDiscussion") {
+                        android.net.Uri.parse("https://t.me/AltriaJellume")
+                    } else {
+                        val url = android.net.Uri.parse(call.arguments as? String ?: "")
+                        if (isTelevision() || url.scheme != "https" ||
+                            url.encodedAuthority !in setOf("auth.trakt.tv", "trakt.tv", "app.trakt.tv")) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        url
+                    }
                     val opened = try {
                         startActivity(Intent(Intent.ACTION_VIEW, link))
                         true

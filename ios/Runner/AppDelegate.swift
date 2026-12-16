@@ -27,6 +27,15 @@ import UIKit
       case "openDiscussion":
         let link = URL(string: "https://t.me/AltriaJellume")!
         UIApplication.shared.open(link, options: [:]) { result($0) }
+      case "openTraktActivation":
+        guard let raw = call.arguments as? String, let link = URL(string: raw),
+              link.scheme == "https", let host = link.host,
+              ["auth.trakt.tv", "trakt.tv", "app.trakt.tv"].contains(host),
+              link.user == nil, link.password == nil, link.port == nil else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(link, options: [:]) { result($0) }
       default:
         result(FlutterMethodNotImplemented)
       }

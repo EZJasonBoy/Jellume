@@ -20,6 +20,7 @@ import 'artwork_cache_settings.dart';
 import 'theme.dart';
 import 'settings_material.dart';
 import 'sync_page.dart';
+import 'trakt_settings.dart';
 import 'tv_mode.dart';
 
 part 'settings_tv_detail.dart';
@@ -605,6 +606,15 @@ class _SettingsDetailState extends State<SettingsDetail> {
           ),
         ]),
         _SettingSection(context.tr('设备之间'), [
+          ListTile(
+            leading: const Icon(CupertinoIcons.play_circle),
+            title: Text('Trakt', style: rowStyle),
+            trailing: const Icon(CupertinoIcons.chevron_right, size: 16),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TraktSettingsPage()),
+            ),
+          ),
           ListTile(
             leading: const Icon(CupertinoIcons.cloud),
             title: Text(context.tr('云端备份'), style: rowStyle),

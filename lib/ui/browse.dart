@@ -86,7 +86,9 @@ class _BrowsePageState extends State<BrowsePage>
   RequestScope facetScope = RequestScope();
   bool get facetMode => view == 'genres' || view == 'tags';
   bool get favorites =>
-      view == 'favorites' || filters['Filters'] == 'IsFavorite';
+      widget.params['Filters'] == 'IsFavorite' ||
+      view == 'favorites' ||
+      filters['Filters'] == 'IsFavorite';
   @override
   void initState() {
     super.initState();
@@ -788,7 +790,13 @@ class _BrowsePageState extends State<BrowsePage>
       landscape: episodeRows,
       showEpisodeSeason: episodeRows,
       onTap: () => openMedia(context, widget.server, items[i]),
-      onLongPress: () => mediaActions(context, widget.server, items[i]),
+      tvLongPress: widget.params['Filters'] == 'IsFavorite',
+      onLongPress: () => mediaActions(
+        context,
+        widget.server,
+        items[i],
+        fromFavorites: widget.params['Filters'] == 'IsFavorite',
+      ),
     );
     final viewport = CustomScrollView(
       key: PageStorageKey(

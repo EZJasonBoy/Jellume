@@ -43,7 +43,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
   HomeController? controller;
-  int? _historyRevision;
+  int? _historyRevision, _favoriteRevision, _traktRevision;
   @override
   bool get pageEnabled => widget.active;
   List<MediaItem> get libraries => controller?.libraries ?? [];
@@ -57,12 +57,31 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
     if (server == null) return;
     final app = AppScope.select(
       context,
-      (s) => (s.active, s.historyRevision(server)),
+      (s) => (
+        s.active,
+        s.historyRevision(server),
+        s.favoriteRevision,
+        s.trakt.revision,
+      ),
     )!;
     final revision = app.historyRevision(server);
-    final changed = _historyRevision != revision;
+    final changed =
+        _historyRevision != revision || _traktRevision != app.trakt.revision;
+    _traktRevision = app.trakt.revision;
     _historyRevision = revision;
+    final favoritesChanged = _favoriteRevision != app.favoriteRevision;
+    _favoriteRevision = app.favoriteRevision;
     if (controller != null) {
+      final favorites = rows[HomeController.favorites];
+      if (favoritesChanged && app.active == server && favorites != null) {
+        final count = favorites.items.length;
+        favorites.removeWhere((item) => !app.current(server, item).favorite);
+        if (favorites.items.length == count ||
+            (favorites.items.isEmpty && !favorites.complete)) {
+          if (favorites.refreshing) favorites.cancel();
+          unawaited(favorites.load(refresh: true));
+        }
+      }
       if (changed && app.active == server) {
         for (final key in ['resume', 'next']) {
           final pager = rows[key];
@@ -76,6 +95,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
     final preload = widget.topShelf != null && !isPageActive;
     final home = controller = HomeController(
       app.api(server),
+      resume: (offset, scope) => app.resumePage(server, offset, scope),
       active: isPageActive || preload,
     )..addListener(update);
     unawaited(
@@ -113,6 +133,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
       (s) => (
         s.active,
         s.revision,
+        s.favoriteRevision,
         s.historyRevision(server),
         s.flag('showPreviewImage'),
       ),
@@ -312,9 +333,12 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
                   return MediaSection(
                     key: ValueKey(entry.key),
                     isLatest: entry.key != 'next',
+                    isFavorites: entry.key == HomeController.favorites,
                     active: isPageActive,
                     server: server,
-                    title: entry.key == 'next'
+                    title: entry.key == HomeController.favorites
+                        ? 'Favourite'
+                        : entry.key == 'next'
                         ? context.tr('接下来')
                         : context.tr('最新{0}', [
                             libraries
@@ -374,7 +398,7 @@ class MediaSection extends StatefulWidget {
   final Server server;
   final String title;
   final MediaPager pager;
-  final bool landscape, active, isLatest;
+  final bool landscape, active, isLatest, isFavorites;
   const MediaSection({
     super.key,
     required this.server,
@@ -383,6 +407,7 @@ class MediaSection extends StatefulWidget {
     this.landscape = false,
     this.active = true,
     this.isLatest = false,
+    this.isFavorites = false,
   });
   @override
   State<MediaSection> createState() => _MediaSectionState();
@@ -433,6 +458,9 @@ class _MediaSectionState extends State<MediaSection> {
           server: widget.server,
           title: widget.title,
           isLatest: widget.isLatest,
+          params: widget.isFavorites
+              ? const {'Filters': 'IsFavorite'}
+              : const {},
           fetch: pager.fetch,
           pageSize: pager.batchSize,
         ),
@@ -546,6 +574,7 @@ class _MediaSectionState extends State<MediaSection> {
                         child: MediaCard(
                           server: widget.server,
                           item: pager.items[i],
+                          tvLongPress: widget.isFavorites,
                           landscape: widget.landscape,
                           onTap: () =>
                               openMedia(context, widget.server, pager.items[i]),
@@ -553,6 +582,7 @@ class _MediaSectionState extends State<MediaSection> {
                             context,
                             widget.server,
                             pager.items[i],
+                            fromFavorites: widget.isFavorites,
                           ),
                         ),
                       ),

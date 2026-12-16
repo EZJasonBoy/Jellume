@@ -10,6 +10,7 @@ class HomeController extends ChangeNotifier {
   static const _heroLimit = 10;
 
   final MediaApi api;
+  final PageFetcher? resume;
   List<MediaItem> libraries = [];
   final Map<String, MediaPager> rows = {};
   RequestScope _scope = RequestScope();
@@ -20,10 +21,18 @@ class HomeController extends ChangeNotifier {
   List<MediaItem>? _heroes;
   final Map<String, List<MediaItem>> _heroRows = {};
   Map<String, MediaItem> _heroesById = {};
-  HomeController(this.api, {this.active = true});
+  HomeController(this.api, {this.active = true, this.resume});
+
+  static const favorites = 'favorites';
+  List<String> get _keys => [
+    'resume',
+    'next',
+    favorites,
+    ...libraries.map((l) => l.id),
+  ];
 
   Iterable<MapEntry<String, MediaPager>> get sections sync* {
-    for (final key in ['resume', 'next', ...libraries.map((l) => l.id)]) {
+    for (final key in _keys) {
       if (rows.containsKey(key)) yield MapEntry(key, rows[key]!);
     }
   }
@@ -33,7 +42,11 @@ class HomeController extends ChangeNotifier {
     final byId = <String, MediaItem>{};
     _heroRows.clear();
     for (final entry in sections) {
-      if (entry.key == 'resume' || entry.key == 'next') continue;
+      if (entry.key == 'resume' ||
+          entry.key == 'next' ||
+          entry.key == favorites) {
+        continue;
+      }
       _heroRows[entry.key] = entry.value.items;
       for (final item in entry.value.items) {
         if (byId.length == _heroLimit) break;
@@ -57,13 +70,15 @@ class HomeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  static PageFetcher _fetcher(MediaApi api, String key, MediaItem? library) {
-    if (key == 'resume') return api.resume;
+  PageFetcher _fetcher(MediaApi api, String key, MediaItem? library) {
+    if (key == 'resume') return resume ?? api.resume;
     if (key == 'next') return api.nextUp;
-    final types = libraryTypes(library!);
+    final favorite = key == favorites;
     return (offset, scope) => api.query({
-      'ParentId': key,
-      'IncludeItemTypes': types,
+      if (favorite) 'Filters': 'IsFavorite' else 'ParentId': key,
+      'IncludeItemTypes': favorite
+          ? 'Movie,Series,Episode'
+          : libraryTypes(library!),
       'StartIndex': offset,
       'Limit': 24,
       'SortBy': 'DateCreated,SortName',
@@ -77,6 +92,7 @@ class HomeController extends ChangeNotifier {
     // Loading/error notifications do not require scanning every library again.
     if (key != 'resume' &&
         key != 'next' &&
+        key != favorites &&
         !identical(_heroRows[key], pager.items)) {
       _heroes = null;
       if (!loading && !disposed) notifyListeners();
@@ -104,7 +120,7 @@ class HomeController extends ChangeNotifier {
       // Discovery may remove or reorder libraries even if retained rows keep
       // the same items until their refresh requests complete.
       _heroes = null;
-      final keys = ['resume', 'next', ...libraries.map((l) => l.id)];
+      final keys = _keys;
       for (final key in rows.keys.where((k) => !keys.contains(k)).toList()) {
         rows.remove(key)!.dispose();
       }

@@ -667,3 +667,61 @@ class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
     ],
   );
 }
+
+class TvLongPress extends StatefulWidget {
+  const TvLongPress({
+    super.key,
+    required this.onTap,
+    required this.onLongPress,
+    required this.child,
+  });
+
+  final VoidCallback onTap, onLongPress;
+  final Widget child;
+
+  @override
+  State<TvLongPress> createState() => _TvLongPressState();
+}
+
+class _TvLongPressState extends State<TvLongPress> {
+  Timer? _timer;
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancel();
+    super.dispose();
+  }
+
+  KeyEventResult _handle(FocusNode node, KeyEvent event) {
+    if (event.logicalKey != LogicalKeyboardKey.select &&
+        event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.gameButtonA) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      _timer ??= Timer(const Duration(milliseconds: 500), () {
+        _timer = null;
+        if (node.hasFocus) widget.onLongPress();
+      });
+    } else if (event is KeyUpEvent && _timer != null) {
+      _cancel();
+      widget.onTap();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    onFocusChange: (focused) {
+      if (!focused) _cancel();
+    },
+    onKeyEvent: _handle,
+    child: widget.child,
+  );
+}

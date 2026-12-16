@@ -53,3 +53,9 @@ npm run deploy
 ## 商店资料
 
 把部署好的隐私政策网址填进 App Store Connect 和 Google Play Console。使用条款继续放在网站上公开。更新网站正文后，用商店资料里填的网址检查线上内容，并对照客户端的实际行为核对商店披露内容。
+
+提供 Trakt 功能的版本需在商店描述中保留以下英文声明，详见 [Trakt API 使用政策](https://developer.trakt.tv/docs/api-use-policy)。应用内声明位于「设置 → 通用 → Trakt」，官网声明位于 [Jellume 首页](https://jellume.altriayu.uk/#trakt)，数据处理说明见[隐私政策](https://jellume.altriayu.uk/privacy)。
+
+Jellume uses Trakt but is not endorsed or certified by Trakt.
+
+`site.json` 中的 `privacyUpdated` 单独控制隐私政策和首页的更新日期，使用条款沿用 `updated`。2026 年 12 月的 Trakt 网站更新保留了当时线上版本的购买和使用条款。仓库里的免费版文案与线上版本有差异，下次整站部署前请核对发布计划。

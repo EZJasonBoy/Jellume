@@ -96,7 +96,7 @@ class MediaApi {
   Uri get base => Uri.parse(server.address);
   String get uid => Uri.encodeComponent(server.userId);
   static const fields =
-      'Overview,PrimaryImageAspectRatio,DateCreated,MediaSources,MediaStreams,Chapters,ChildCount,RecursiveItemCount,SeriesName,People,Genres,Tags,Studios';
+      'Overview,PrimaryImageAspectRatio,DateCreated,MediaSources,MediaStreams,Chapters,ChildCount,RecursiveItemCount,SeriesName,People,Genres,Tags,Studios,ProviderIds';
   Json get authFields => {
     if (server.userId.isNotEmpty) 'UserId': server.userId,
     'Client': ClientIdentity.name,
@@ -378,7 +378,7 @@ class MediaApi {
         'StartIndex': offset,
         'Limit': episodePageSize,
         'EnableTotalRecordCount': true,
-        'Fields': 'Overview,PrimaryImageAspectRatio,SeriesName',
+        'Fields': 'Overview,PrimaryImageAspectRatio,SeriesName,ProviderIds',
       },
       scope: scope,
     ),
@@ -395,7 +395,7 @@ class MediaApi {
         'StartIndex': offset,
         'Limit': 100,
         'EnableTotalRecordCount': true,
-        'Fields': 'SeriesName',
+        'Fields': 'SeriesName,ProviderIds',
         'EnableImages': false,
       },
       scope: scope,
