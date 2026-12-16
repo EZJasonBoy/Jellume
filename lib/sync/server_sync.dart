@@ -128,6 +128,7 @@ typedef SettingsImportPlan = ({
 
 SettingsImportPlan planSettingsImport(Json local, Json? incoming) {
   final base = exportSettings(local);
+  if (local['tvSkia'] == true) base['tvSkia'] = true;
   if (incoming == null) {
     return (settings: base, total: 0, changed: 0, included: false);
   }

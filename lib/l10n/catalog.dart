@@ -770,6 +770,12 @@ const messageCatalog = <String, List<String>>{
     '減少視訊影格複製。若畫面異常，可關閉以恢復自動硬體解碼。下次播放時生效。',
     '映像フレームのコピーを減らします。映像に問題がある場合は、オフにすると自動ハードウェアデコードに戻ります。次回の再生から適用されます。',
   ],
+  'Skia 兼容模式': ['Skia compatibility mode', 'Skia 相容模式', 'Skia 互換モード'],
+  '播放花屏时可尝试开启。切换后，请在电视系统设置中强行停止 Jellume，再重新打开。': [
+    'Try this if video looks scrambled. After changing this setting, force stop Jellume in TV settings, then reopen it.',
+    '播放畫面異常時可嘗試開啟。切換後，請在電視系統設定中強制停止 Jellume，再重新開啟。',
+    '映像が乱れる場合にお試しください。変更後はテレビの設定で Jellume を強制停止し、もう一度開いてください。',
+  ],
   '优先硬件加速': ['Prefer hardware decoding', '優先硬體加速', 'ハードウェアデコードを優先'],
   '下次播放时生效': ['Applies on next playback', '下次播放時生效', '次回の再生時に適用'],
   '截图格式': ['Screenshot format', '截圖格式', 'スクリーンショット形式'],

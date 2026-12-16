@@ -57,7 +57,7 @@ class AppState extends ChangeNotifier {
     FlutterSecureStorage? secure,
     this.supportsDirectMediaCodec = false,
   }) : secure = secure ?? const FlutterSecureStorage();
-  static const defaults = defaultAppSettings;
+  static const defaults = {...defaultAppSettings, 'tvSkia': false};
   String get libraryCoverSource =>
       settings['libraryCoverSource'] == 'collage' ? 'collage' : 'server';
   bool flag(String key) => settings[key] == true;

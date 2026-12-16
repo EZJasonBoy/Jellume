@@ -28,6 +28,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
     private var exportResult: MethodChannel.Result? = null
@@ -62,6 +63,18 @@ class MainActivity : FlutterActivity() {
         val type = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
         return type == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    override fun getFlutterEngineFlags(): List<String> {
+        val flags = super.getFlutterEngineFlags()
+        if (!isTelevision()) return flags
+        val useSkia = runCatching {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val settings = prefs.getString("flutter.settings", null) ?: return flags
+            JSONObject(settings).opt("tvSkia") == true
+        }.getOrDefault(false)
+        if (!useSkia) return flags
+        return flags.filterNot { it.startsWith("--enable-impeller=") } + "--enable-impeller=false"
     }
 
     private fun activePlaybackTransport(): String? {
@@ -146,8 +159,6 @@ class MainActivity : FlutterActivity() {
                         false
                     }
                     result.success(opened)
-                } else if (call.method == "getModel") {
-                    result.success(Build.MODEL)
                 } else {
                     result.notImplemented()
                 }

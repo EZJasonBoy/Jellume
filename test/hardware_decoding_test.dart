@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/hardware_decoding.dart';
+import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -12,45 +13,88 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('only the verified physical TV opts into direct MediaCodec', () async {
-    const device = MethodChannel('app.altriayu.jellume/device');
-    const video = MethodChannel('com.alexmercerind/media_kit_video');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    var model = 'MiTV-MFZP0';
-    var emulator = false;
-    var modelChecks = 0, emulatorChecks = 0;
-    messenger.setMockMethodCallHandler(device, (call) async {
-      expect(call.method, 'getModel');
-      modelChecks++;
-      return model;
-    });
-    messenger.setMockMethodCallHandler(video, (call) async {
-      expect(call.method, 'Utils.IsEmulator');
-      emulatorChecks++;
-      return emulator;
-    });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(device, null);
-      messenger.setMockMethodCallHandler(video, null);
-    });
+  test(
+    'physical Android TVs use direct MediaCodec regardless of model',
+    () async {
+      const video = MethodChannel('com.alexmercerind/media_kit_video');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var emulator = false;
+      var emulatorChecks = 0;
+      messenger.setMockMethodCallHandler(video, (call) async {
+        expect(call.method, 'Utils.IsEmulator');
+        emulatorChecks++;
+        return emulator;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(video, null);
+      });
 
-    expect(await detectDirectMediaCodecSupport(androidTv: false), isFalse);
-    expect(modelChecks, 0);
-    model = 'MiTV-MFZP0 Pro';
-    expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
-    expect(emulatorChecks, 0);
-    model = 'MiTV-MFZP0';
-    expect(await detectDirectMediaCodecSupport(androidTv: true), isTrue);
-    emulator = true;
-    expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
-    messenger.setMockMethodCallHandler(video, null);
-    expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
-    messenger.setMockMethodCallHandler(
-      device,
-      (_) async => throw PlatformException(code: 'unavailable'),
-    );
-    expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
+      expect(await detectDirectMediaCodecSupport(androidTv: false), isFalse);
+      expect(emulatorChecks, 0);
+      expect(await detectDirectMediaCodecSupport(androidTv: true), isTrue);
+      emulator = true;
+      expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
+      messenger.setMockMethodCallHandler(video, null);
+      expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
+      messenger.setMockMethodCallHandler(
+        video,
+        (_) async => throw PlatformException(code: 'unavailable'),
+      );
+      expect(await detectDirectMediaCodecSupport(androidTv: true), isFalse);
+    },
+  );
+
+  testWidgets('Skia is local to Android TV and independent of decoding', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final app = AppState(prefs);
+    addTearDown(app.dispose);
+    await app.load();
+    final option = find.text('Skia 兼容模式');
+    Future<void> showVideo({bool tv = true, bool apple = false}) async {
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: TvMode(
+            enabled: tv,
+            appleTv: apple,
+            child: MaterialApp(
+              theme: tvTheme(ThemeData.dark()),
+              home: const SettingsDetail(group: 'video'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await showVideo();
+    expect(option, findsOneWidget);
+    expect(app.flag('tvSkia'), isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(app.flag('tvSkia'), isTrue);
+    expect(app.flag('preferHwDecode'), isTrue);
+    final restored = AppState(prefs);
+    addTearDown(restored.dispose);
+    await restored.load();
+    expect(restored.flag('tvSkia'), isTrue);
+    final backup = exportSettings(restored.settings);
+    expect(backup.containsKey('tvSkia'), isFalse);
+    final plan = planSettingsImport(restored.settings, backup);
+    expect(plan.settings['tvSkia'], isTrue);
+    await restored.resetSettings();
+    expect(restored.flag('tvSkia'), isFalse);
+    await showVideo(apple: true);
+    expect(option, findsNothing);
+    await showVideo(tv: false);
+    expect(option, findsNothing);
   });
 
   testWidgets(
@@ -105,6 +149,12 @@ void main() {
       addTearDown(reloaded.dispose);
       await reloaded.load();
       expect(reloaded.flag('preferDirectMediaCodec'), isFalse);
+      expect(playbackVideoConfiguration(reloaded).hwdec, isNull);
+      await reloaded.resetSettings();
+      expect(
+        playbackVideoConfiguration(reloaded).hwdec,
+        'mediacodec,auto-safe',
+      );
 
       await press(LogicalKeyboardKey.select);
       expect(playbackVideoConfiguration(app).hwdec, 'mediacodec,auto-safe');

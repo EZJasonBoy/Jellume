@@ -841,6 +841,13 @@ class _SettingsDetailState extends State<SettingsDetail> {
               context.tr('优先使用 MediaCodec 直接解码'),
               context.tr('减少视频帧复制。若画面异常，可关闭以恢复自动硬解。下次播放时生效。'),
             ),
+          if (TvMode.isTelevision(context) && !TvMode.isAppleTv(context))
+            toggle(
+              app,
+              'tvSkia',
+              context.tr('Skia 兼容模式'),
+              context.tr('播放花屏时可尝试开启。切换后，请在电视系统设置中强行停止 Jellume，再重新打开。'),
+            ),
           choices(
             app,
             'screenshotFormat',
