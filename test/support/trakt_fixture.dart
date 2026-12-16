@@ -62,9 +62,10 @@ http.Response response(Object value, [int status = 200]) => http.Response.bytes(
 );
 
 class _TraktTestApp extends AppState {
-  final FixtureApi library = FixtureApi();
+  final FixtureApi library;
   _TraktTestApp(
     super.preferences, {
+    required this.library,
     required super.secure,
     required super.traktApi,
   });
@@ -110,10 +111,11 @@ class TraktFixture {
 
   TraktApi api() => TraktApi(secure, client: MockClient(send), now: () => now);
 
-  Future<AppState> app({bool enabled = true}) async {
+  Future<AppState> app({bool enabled = true, FixtureApi? library}) async {
     final app =
         _TraktTestApp(
             await SharedPreferences.getInstance(),
+            library: library ?? FixtureApi(),
             secure: secure,
             traktApi: api(),
           )

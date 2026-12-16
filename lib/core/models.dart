@@ -185,10 +185,13 @@ class MediaItem {
   String get parentId => string(data['ParentId']);
   int get year => number(data['ProductionYear']).toInt();
   double get rating => number(data['CommunityRating']);
-  int get ticks =>
-      _mediaIndex(data['RunTimeTicks']) ??
-      _mediaIndex(sources.firstOrNull?['RunTimeTicks']) ??
-      0;
+  int get ticks {
+    final runtime = _mediaIndex(data['RunTimeTicks']) ?? 0;
+    return runtime > 0
+        ? runtime
+        : _mediaIndex(sources.firstOrNull?['RunTimeTicks']) ?? 0;
+  }
+
   Duration get duration => Duration(microseconds: ticks ~/ 10);
   late final Json userData = Map.unmodifiable(object(data['UserData']));
   int get positionTicks => _mediaIndex(userData['PlaybackPositionTicks']) ?? 0;

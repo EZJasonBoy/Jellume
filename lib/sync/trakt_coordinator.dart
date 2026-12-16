@@ -10,6 +10,7 @@ import 'trakt_progress.dart';
 import 'trakt_store.dart';
 
 part 'trakt_home.dart';
+part 'trakt_metadata.dart';
 part 'trakt_playback.dart';
 
 class TraktPlan {
@@ -20,6 +21,9 @@ class TraktPlan {
   final TraktSource source;
   final bool online;
   final int _generation;
+  // Some Emby libraries expose an absolute position but no duration on
+  // either the item or its media sources. Keep that position unscaled.
+  final Duration? _unmeasuredPosition;
   const TraktPlan._(
     this.media,
     this._itemId,
@@ -28,13 +32,54 @@ class TraktPlan {
     this.source,
     this.online,
     this._generation,
+    this._unmeasuredPosition,
   );
 
-  Duration get position => (source == TraktSource.trakt ? remote! : server)
-      .position(Duration(milliseconds: server.runtimeMs));
+  bool get needsRuntime => _unmeasuredPosition != null;
 
-  TraktPlan choose(TraktSource choice) =>
-      TraktPlan._(media, _itemId, server, remote, choice, online, _generation);
+  Duration get position {
+    final duration = Duration(milliseconds: server.runtimeMs);
+    if (source == TraktSource.trakt) return remote!.position(duration);
+    return _unmeasuredPosition ?? server.position(duration);
+  }
+
+  TraktPlan choose(TraktSource choice) => TraktPlan._(
+    media,
+    _itemId,
+    server,
+    remote,
+    choice,
+    online,
+    _generation,
+    _unmeasuredPosition,
+  );
+
+  /// A Trakt runtime is sufficient for a preview, never for scrobbling.
+  /// Recompute the local percentage using the measured duration before
+  /// acknowledging a snapshot. A different cut keeps the server position.
+  TraktPlan? measured(Duration duration) {
+    if (source == TraktSource.incompatible ||
+        differentEdition(duration.inMilliseconds, server.runtimeMs)) {
+      return null;
+    }
+    final local = _unmeasuredPosition;
+    if (local == null) return this;
+    if (duration.inMilliseconds <= 0 ||
+        local > duration ||
+        differentEdition(duration.inMilliseconds, remote?.runtimeMs ?? 0)) {
+      return null;
+    }
+    return TraktPlan._(
+      media,
+      _itemId,
+      server.measured(local, duration),
+      remote,
+      source,
+      online,
+      _generation,
+      null,
+    );
+  }
 }
 
 /// One connection per device, with separate opt-in, snapshots and retries for
@@ -195,7 +240,7 @@ class TraktCoordinator extends ChangeNotifier {
   void _failed(Object error) {
     if (_disposed || error is Cancelled) return;
     lastError = error is TraktFailure ? error : TraktFailure.unavailable;
-    notifyListeners();
+    _changed();
   }
 
   Future<TraktIndex> _pull({bool force = false}) {
@@ -376,7 +421,17 @@ class TraktCoordinator extends ChangeNotifier {
     final key = media.keys.first;
     final base = store.snapshots[key];
     final remote = _index == null ? base?.remote : _index!.lookup(media);
-    var local = WatchPoint.server(item);
+    final missingRuntime = item.ticks <= 0;
+    final estimate =
+        missingRuntime &&
+            resume &&
+            remote != null &&
+            remote.percent > 0 &&
+            remote.runtimeMs > 0 &&
+            item.positionTicks <= remote.runtimeMs * 10000
+        ? remote.runtimeMs
+        : 0;
+    var local = WatchPoint.server(item, fallbackRuntimeMs: estimate);
     final markedAt = store.manual[key];
     final manual =
         markedAt != null &&
@@ -401,6 +456,14 @@ class TraktCoordinator extends ChangeNotifier {
       manualAt: manual,
       eventAt: event ? pending.at : null,
     );
+    if (source == TraktSource.incompatible &&
+        missingRuntime &&
+        local.runtimeMs == 0 &&
+        (remote == null || remote.percent == 0 || !resume)) {
+      // With no remote pause to apply, first views and rewatches can still
+      // be recorded once the player learns the duration.
+      source = TraktSource.server;
+    }
     if (!resume && (source == TraktSource.trakt || source == TraktSource.ask)) {
       source = TraktSource.server;
     }
@@ -412,6 +475,11 @@ class TraktCoordinator extends ChangeNotifier {
       source,
       online,
       _generation,
+      !missingRuntime
+          ? null
+          : event
+          ? local.position(Duration(milliseconds: local.runtimeMs))
+          : Duration(microseconds: item.positionTicks ~/ 10),
     );
   }
 
@@ -424,7 +492,7 @@ class TraktCoordinator extends ChangeNotifier {
       return local;
     }
     final point = plan.source == TraktSource.trakt ? plan.remote! : plan.server;
-    final ticks = point.position(local.duration).inMicroseconds * 10;
+    final ticks = plan.position.inMicroseconds * 10;
     if ((local.positionTicks - ticks).abs() < 10) return local;
     return local.withUserData({
       'PlaybackPositionTicks': ticks,

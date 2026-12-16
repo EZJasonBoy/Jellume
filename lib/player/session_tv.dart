@@ -159,6 +159,8 @@ extension _TvPlayback on PlaybackSession {
               shouldPlay,
               current,
               softwareOnly,
+              initial: position == null && !sameSource,
+              work: work,
             );
           } catch (failure) {
             if (!current()) {
@@ -213,8 +215,10 @@ extension _TvPlayback on PlaybackSession {
     Duration resume,
     bool shouldPlay,
     bool Function() current,
-    bool softwareOnly,
-  ) async {
+    bool softwareOnly, {
+    required bool initial,
+    required RequestScope work,
+  }) async {
     final streams = objects(plan.source['MediaStreams'])
         .where((s) => s['Type'] == 'Audio');
     final local = plan.stage == TvPlaybackStage.local;
@@ -244,9 +248,12 @@ extension _TvPlayback on PlaybackSession {
         ? plan.uri
         : await _serveOriginal(plan.uri, plan.source, cache: cache);
     if (!current()) return;
-    await player.open(
-      Media(url.toString(), start: resume),
+    await _openMedia(
+      url,
+      resume,
       play: shouldPlay && directAudio == null,
+      initial: initial,
+      work: work,
     );
     if (directAudio == null || !current()) return;
     var selected = directAudio;

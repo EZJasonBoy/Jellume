@@ -78,6 +78,55 @@ void main() {
     },
   );
 
+  test('a seek cancels a range without retrying its closed connection', () async {
+    final more = Completer<void>();
+    final done = Completer<void>();
+    server.listen((req) async {
+      final range = req.headers.value('range');
+      ranges.add(range);
+      final out = req.response;
+      out.statusCode = 206;
+      if (range == 'bytes=0-') {
+        out.headers.set('content-range', 'bytes 0-1048575/1048576');
+        out.contentLength = 1048576;
+        final socket = await out.detachSocket();
+        try {
+          socket.add(Uint8List(32768));
+          await socket.flush();
+          await more.future;
+          // Force the relay to notice the player abandoned this range.
+          for (var i = 0; i < 12; i++) {
+            socket.add(Uint8List(32768));
+            await socket.flush();
+          }
+        } on SocketException {
+          // The consumer discarded this range.
+        } finally {
+          socket.destroy();
+          if (!done.isCompleted) done.complete();
+        }
+        return;
+      }
+      out.headers.set('content-range', 'bytes 800000-800002/1048576');
+      out.contentLength = 3;
+      out.add([1, 2, 3]);
+      await out.close();
+    });
+    final downstream = await Socket.connect(url.host, url.port);
+    downstream.write(
+      'GET ${url.path} HTTP/1.1\r\nHost: ${url.authority}\r\nRange: bytes=0-\r\n\r\n',
+    );
+    await downstream.flush();
+    await downstream.first.timeout(const Duration(seconds: 2));
+    downstream.destroy();
+    more.complete();
+    await done.future.timeout(const Duration(seconds: 2));
+    final next = await http.get(url, headers: {'Range': 'bytes=800000-800002'});
+    expect(next.bodyBytes, [1, 2, 3]);
+    await Future<void>.delayed(const Duration(milliseconds: 230));
+    expect(ranges, ['bytes=0-', 'bytes=800000-800002']);
+  });
+
   for (final mode in ['wrong range', 'stalled', 'closed']) {
     test('stops recovery when $mode', () async {
       final started = Completer<void>();

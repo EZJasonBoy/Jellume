@@ -49,6 +49,7 @@ extension TraktHomeSync on TraktCoordinator {
       final merged = preview(server, raw);
       if (plan != null &&
           fresh &&
+          !plan.needsRuntime &&
           plan.source != TraktSource.ask &&
           plan.source != TraktSource.playing &&
           plan.source != TraktSource.incompatible) {
@@ -183,7 +184,7 @@ extension TraktHomeSync on TraktCoordinator {
           if (!current()) return;
           for (final item in result.items) {
             final id = TraktMedia.fromItem(item);
-            if (id == null || item.ticks <= 0) continue;
+            if (id == null) continue;
             for (final entry in wanted) {
               if (!id.matches(entry.media)) continue;
               (candidates[entry.media.keys.first] ??= {})[item.id] = item;

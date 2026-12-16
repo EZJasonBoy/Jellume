@@ -77,19 +77,32 @@ class WatchPoint {
     this.lastWatched,
   });
 
-  factory WatchPoint.server(MediaItem item) {
+  factory WatchPoint.server(MediaItem item, {int fallbackRuntimeMs = 0}) {
     final at = traktDate(item.userData['LastPlayedDate']);
+    final ticks = item.ticks > 0 ? item.ticks : fallbackRuntimeMs * 10000;
     return WatchPoint(
-      percent: item.ticks > 0
-          ? (100 * item.positionTicks / item.ticks).clamp(0.0, 100.0)
+      percent: ticks > 0
+          ? (100 * item.positionTicks / ticks).clamp(0.0, 100.0)
           : 0,
       watched: item.played,
       plays: number(item.userData['PlayCount']).toInt(),
-      runtimeMs: item.duration.inMilliseconds,
+      runtimeMs: ticks ~/ 10000,
       at: at,
       lastWatched: item.played && item.positionTicks == 0 ? at : null,
     );
   }
+
+  WatchPoint measured(Duration position, Duration runtime) => WatchPoint(
+    percent: (100 * position.inMicroseconds / runtime.inMicroseconds).clamp(
+      0.0,
+      100.0,
+    ),
+    runtimeMs: runtime.inMilliseconds,
+    at: at,
+    watched: watched,
+    plays: plays,
+    lastWatched: lastWatched,
+  );
 
   factory WatchPoint.decode(Json data) => WatchPoint(
     percent: number(data['progress']).clamp(0.0, 100.0),

@@ -1,5 +1,35 @@
 part of 'detail.dart';
 
+Widget _traktInformation(BuildContext context, TraktMatch status, Json? ids) {
+  final label = switch (status) {
+    TraktMatch.missingId => context.tr('服务器未提供可匹配的影片编号'),
+    TraktMatch.conflictingIds => context.tr('影片编号不一致'),
+    TraktMatch.missingRuntime => context.tr('服务器未提供片长'),
+    TraktMatch.differentEdition => context.tr('片长相差超过 5%，已暂停自动续播'),
+    TraktMatch.checking => context.tr('正在核对进度'),
+    TraktMatch.unavailable => context.tr('暂时无法获取续播记录'),
+    TraktMatch.noPosition => context.tr('未找到对应的续播记录'),
+    TraktMatch.matched => context.tr('已匹配续播进度'),
+    TraktMatch.estimated => context.tr('已估算续播位置，播放前核对片长'),
+    TraktMatch.choose => context.tr('播放前选择续播位置'),
+    TraktMatch.server => context.tr('采用当前服务器的进度'),
+  };
+  final parts = [
+    'Trakt',
+    label,
+    if (ids?['tmdb'] != null) 'TMDB ${ids!['tmdb']}',
+    if (ids?['imdb'] != null) 'IMDb ${ids!['imdb']}',
+    if (ids?['tvdb'] != null) 'TVDB ${ids!['tvdb']}',
+  ];
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Text(
+      parts.join(' · '),
+      style: TextStyle(color: secondaryText(context)),
+    ),
+  );
+}
+
 Map<String, String> _sourceOptions(BuildContext context, List<Json> sources) {
   String name(Json source) {
     final title = string(source['Name']).trim();

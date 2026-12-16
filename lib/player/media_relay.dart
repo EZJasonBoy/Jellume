@@ -284,7 +284,7 @@ class MediaRelay {
         // on the direct stream so cancellation reaches the HTTP subscription.
         final bytes = sampling
             ? response.timeout(_rangeIdleTimeout)
-            : _mediaBytes(client, incoming, response);
+            : _mediaBytes(client, incoming, response, () => downstreamClosed);
         await out.addStream(
           bytes.map((chunk) {
             if (sampling) {
@@ -331,6 +331,7 @@ class MediaRelay {
     HttpClient client,
     HttpRequest incoming,
     HttpClientResponse response,
+    bool Function() downstreamClosed,
   ) async* {
     final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
         .firstMatch(response.headers.value('content-range') ?? '');
@@ -371,7 +372,9 @@ class MediaRelay {
           rethrow;
         }
       }
-      if (_closed || cursor > last) return;
+      // A seek can abandon a range while the relay itself stays open.
+      // out.done has already closed this request's upstream client.
+      if (_closed || downstreamClosed() || cursor > last) return;
       if (cursor <= end) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to

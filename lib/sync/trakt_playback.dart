@@ -65,12 +65,11 @@ class TraktPlayback {
 
 extension TraktPlaybackSync on TraktCoordinator {
   TraktPlayback? begin(TraktPlan? plan, Duration duration) {
+    plan = plan?.measured(duration);
     if (plan == null ||
         !isCurrent(plan) ||
         !enabled ||
-        plan.source == TraktSource.ask ||
-        plan.source == TraktSource.incompatible ||
-        differentEdition(duration.inMilliseconds, plan.server.runtimeMs)) {
+        plan.source == TraktSource.ask) {
       return null;
     }
     final key = plan.media.keys.first;

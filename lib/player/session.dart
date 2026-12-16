@@ -105,6 +105,7 @@ class PlaybackSession extends ChangeNotifier {
   final bool restart;
   final TraktPlan? traktPlan;
   TraktPlayback? _trakt;
+  bool _unverifiedTraktResume = false;
   late final Player player;
   VideoController get video => _video!;
   VideoController? _video;
@@ -283,7 +284,16 @@ class PlaybackSession extends ChangeNotifier {
       }),
     );
     subscriptions.add(
-      player.stream.duration.listen((_) {
+      player.stream.duration.listen((duration) {
+        if (!closed &&
+            ready &&
+            _reporter != null &&
+            _trakt == null &&
+            traktPlan?.needsRuntime == true &&
+            duration > Duration.zero &&
+            !player.state.completed) {
+          _startTrakt();
+        }
         if (!closed && app.flag('skipSegmentButton')) notifyListeners();
       }),
     );
@@ -437,6 +447,9 @@ class PlaybackSession extends ChangeNotifier {
         app.trakt.isCurrent(plan) &&
         plan.source != TraktSource.incompatible &&
         !differentEdition(runtime, plan.server.runtimeMs)) {
+      // An estimated Trakt position is only for the UI. Until the decoder
+      // measures the file, preserve the server's absolute position.
+      if (plan.needsRuntime) return plan.choose(TraktSource.server).position;
       return runtime > 0 && plan.source == TraktSource.trakt
           ? plan.remote!.position(Duration(milliseconds: runtime))
           : plan.position;
@@ -446,11 +459,84 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
+  /// Resolve an estimated resume point once, while the first open is paused.
+  /// Never seek an active player when a late duration or Trakt update arrives.
+  Future<void> _openMedia(
+    Uri url,
+    Duration resume, {
+    required bool play,
+    required bool initial,
+    required RequestScope work,
+  }) async {
+    final plan = traktPlan;
+    final verify =
+        initial &&
+        !restart &&
+        app.flag('resumeFromLastPosition') &&
+        plan != null &&
+        plan.needsRuntime &&
+        plan.source == TraktSource.trakt &&
+        app.trakt.isCurrent(plan);
+    if (verify) _unverifiedTraktResume = true;
+    await player.open(
+      Media(url.toString(), start: resume),
+      play: play && !verify,
+    );
+    work.check();
+    lastPosition = resume;
+    if (!verify) return;
+    final duration = await _openingDuration(work);
+    work.check();
+    if (!_sameAccount) throw const Cancelled();
+    final measured = plan.measured(duration);
+    if (measured != null &&
+        app.trakt.isCurrent(plan) &&
+        app.flag('resumeFromLastPosition') &&
+        !player.state.playing) {
+      final target = measured.position;
+      await player.seek(target);
+      work.check();
+      if (!_sameAccount) throw const Cancelled();
+      lastPosition = target;
+      _unverifiedTraktResume = false;
+    }
+    if (play) await player.play();
+  }
+
+  Future<Duration> _openingDuration(RequestScope work) async {
+    if (player.state.duration > Duration.zero) return player.state.duration;
+    final wait = RequestScope.linked([work]);
+    final ready = Completer<Duration>();
+    // Decoder fallback can emit a recoverable error before a valid duration.
+    // Stop waiting only for a measurement, cancellation or the deadline.
+    final lengths = player.stream.duration.listen((value) {
+      if (value > Duration.zero && !ready.isCompleted) ready.complete(value);
+    });
+    try {
+      return await Future.any([
+        ready.future,
+        wait
+            .delay(const Duration(seconds: 8))
+            .then((_) => player.state.duration),
+      ]);
+    } finally {
+      wait.cancel();
+      await lengths.cancel();
+    }
+  }
+
   void _reportStarted() {
     _reporter = PlaybackReporter(
       app.api(server),
       recovery: ProgressRecovery(app),
     )..start(reportBody);
+    _startTrakt();
+  }
+
+  void _startTrakt() {
+    // If verification failed we played the server's older position. A late
+    // duration must not let it overwrite the pause we were unable to apply.
+    if (_unverifiedTraktResume) return;
     _trakt ??= app.trakt.begin(traktPlan, _traktDuration);
     _trakt?.update(lastPosition, _traktDuration, playing: player.state.playing);
   }

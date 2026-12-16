@@ -7,11 +7,12 @@ const root = path.resolve(__dirname, '../.tmp/fixture');
 const events = [];
 const userData = new Map();
 let control = {delayViews:0,delayItems:0};
-const source = id => ({Id:`source-${id}`,Name:'H.264 · 720P 测试版本',Container:'mp4',RunTimeTicks:600000000,SupportsDirectPlay:true,SupportsDirectStream:true,
+const runtime = id => id === control.missingRuntimeFor ? undefined : 600000000;
+const source = id => ({Id:`source-${id}`,Name:'H.264 · 720P 测试版本',Container:'mp4',RunTimeTicks:runtime(id),SupportsDirectPlay:true,SupportsDirectStream:true,
   MediaStreams:[{Index:0,Type:'Video',Codec:'h264',Width:1280,Height:720,RealFrameRate:24},{Index:1,Type:'Audio',Codec:'aac',Language:'eng',DisplayTitle:'English · AAC'}]});
 const movie = i => ({Id:`movie-${i}`,Name:i===0?'星际漫游':`远方的故事 ${String(i+1).padStart(2,'0')}`,Type:'Movie',ProductionYear:2026-i%8,
   Overview:'这是一段本地生成的合成媒体。用于验证真实 iOS 应用的媒体浏览、玻璃界面、续播、字幕音轨与播放进度；没有使用真实服务器或私人媒体。',
-  RunTimeTicks:600000000,CommunityRating:8.8-i%4*.2,Genres:['科幻','冒险'],Tags:['精选'],ImageTags:{Primary:`art-${i%6}`,Thumb:`art-${i%6}`},BackdropImageTags:[`art-${i%6}`],
+  RunTimeTicks:runtime(`movie-${i}`),CommunityRating:8.8-i%4*.2,Genres:['科幻','冒险'],Tags:['精选'],ImageTags:{Primary:`art-${i%6}`,Thumb:`art-${i%6}`},BackdropImageTags:[`art-${i%6}`],
   UserData:{PlaybackPositionTicks:i===0?50000000:0,Played:false,IsFavorite:false,...userData.get(`movie-${i}`)},
   MediaSources:[source(`movie-${i}`)],People:[{Id:'person-1',Name:'测试导演',Type:'Director',PrimaryImageTag:'art-1'},{Id:'person-2',Name:'测试演员',Role:'旅行者',Type:'Actor',PrimaryImageTag:'art-2'}],
   Chapters:[{Name:'启程',StartPositionTicks:0,ImageTag:'art-0'},{Name:'远方',StartPositionTicks:200000000,ImageTag:'art-2'}]});

@@ -212,7 +212,7 @@ Future<void> exerciseTrakt(
                 context,
                 app,
                 fixtureServer,
-                movie(seconds: 900, at: fixture.now),
+                movie(seconds: 900, at: fixture.now, minutes: 0),
                 RequestScope(),
               );
             },
@@ -230,6 +230,8 @@ Future<void> exerciseTrakt(
       'conflict focus',
       () => focused(control('conflict-server')),
     );
+    expect(find.textContaining('15:00'), findsOneWidget);
+    expect(find.textContaining('42:00'), findsOneWidget);
     debugPrintSynchronously('TRAKT_CONFLICT_READY');
     await press(
       'down',
@@ -257,6 +259,8 @@ Future<void> exerciseTrakt(
   } else {
     await tap(find.text('Play'));
     await wait('conflict', () => exists(control('conflict-trakt')));
+    expect(find.textContaining('15:00'), findsOneWidget);
+    expect(find.textContaining('42:00'), findsOneWidget);
     await tap(control('conflict-trakt'));
     await wait('apply Trakt', () => choice != null);
   }

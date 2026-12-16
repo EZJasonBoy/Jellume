@@ -198,8 +198,13 @@ extension _MobilePlayback on PlaybackSession {
       }
       _listenForDecoderFailures(generation, url);
       _mobileOpened = true;
-      await player.open(Media(url.toString(), start: resume), play: play);
-      lastPosition = resume;
+      await _openMedia(
+        url,
+        resume,
+        play: play,
+        initial: position == null,
+        work: scope,
+      );
       if (closed || generation != _generation) {
         return;
       }

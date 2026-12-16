@@ -482,6 +482,13 @@ class _DetailPageState extends State<DetailPage>
     )!;
     final api = app.api(widget.server);
     final item = app.current(widget.server, media);
+    final match = !loading && error == null
+        ? app.trakt.match(widget.server, app.localItem(widget.server, media))
+        : null;
+    final hasSource =
+        item.sources.isNotEmpty ||
+        objects(item.data['MediaStreams']).isNotEmpty ||
+        number(item.data['Size']) > 0;
     final selectedSeason = seasonId;
     final backdrop = app.flag('showPreviewImage')
         ? api.artwork(item, 'Backdrop', 1920)
@@ -1109,9 +1116,7 @@ class _DetailPageState extends State<DetailPage>
               ),
             ),
           ),
-        if (item.sources.isNotEmpty ||
-            objects(item.data['MediaStreams']).isNotEmpty ||
-            number(item.data['Size']) > 0)
+        if (hasSource || match != null)
           SliverSafeArea(
             minimum: bodyMargin,
             top: false,
@@ -1130,7 +1135,13 @@ class _DetailPageState extends State<DetailPage>
                       ),
                     ),
                     const SizedBox(height: 10),
-                    if (item.sources.isEmpty)
+                    if (match != null)
+                      _traktInformation(
+                        context,
+                        match.status,
+                        match.media?.ids,
+                      ),
+                    if (hasSource && item.sources.isEmpty)
                       SourceInformation(source: item.data, expanded: true)
                     else
                       for (final source in item.sources)

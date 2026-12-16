@@ -79,7 +79,9 @@ class TraktConflictSheet extends StatelessWidget {
       final date = at == null
           ? ''
           : ' · ${at.year}-${two(at.month)}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}';
-      final position = point?.position(item.duration) ?? Duration.zero;
+      final position = point == null
+          ? Duration.zero
+          : plan.choose(source).position;
       final title = position == Duration.zero
           ? context.tr('从头播放')
           : context.tr('继续 {0}', [clockTime(position)]);
