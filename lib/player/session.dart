@@ -489,18 +489,48 @@ class PlaybackSession extends ChangeNotifier {
     work.check();
     if (!_sameAccount) throw const Cancelled();
     final measured = plan.measured(duration);
-    if (measured != null &&
-        app.trakt.isCurrent(plan) &&
-        app.flag('resumeFromLastPosition') &&
-        !player.state.playing) {
-      final target = measured.position;
-      await player.seek(target);
-      work.check();
-      if (!_sameAccount) throw const Cancelled();
-      lastPosition = target;
+    if (measured != null && await _seekBeforePlay(measured, work)) {
+      lastPosition = measured.position;
       _unverifiedTraktResume = false;
     }
+    work.check();
+    if (!_sameAccount) throw const Cancelled();
     if (play) await player.play();
+  }
+
+  // mpv can publish the duration while it is still seeking to Media.start.
+  // Completion of the seek command alone doesn't confirm the playback head
+  // moved. Only start reporting the Trakt position after observing it.
+  Future<bool> _seekBeforePlay(TraktPlan plan, RequestScope work) async {
+    final backend = player.platform;
+    final target = plan.position;
+    final timer = Stopwatch()..start();
+    var attempts = 0;
+    var nextAttempt = Duration.zero;
+    while (timer.elapsed < const Duration(seconds: 5)) {
+      work.check();
+      final seeking =
+          backend is NativePlayer &&
+          await backend.getProperty('seeking') == 'yes';
+      work.check();
+      if (!_sameAccount ||
+          !app.trakt.isCurrent(plan) ||
+          !app.flag('resumeFromLastPosition') ||
+          player.state.playing) {
+        return false;
+      }
+      if (!seeking) {
+        final distance = (player.state.position - target).abs();
+        if (distance < const Duration(seconds: 1)) return true;
+        if (attempts < 2 && timer.elapsed >= nextAttempt) {
+          await player.seek(target);
+          attempts++;
+          nextAttempt = timer.elapsed + const Duration(milliseconds: 500);
+        }
+      }
+      await work.delay(const Duration(milliseconds: 40));
+    }
+    return false;
   }
 
   Future<Duration> _openingDuration(RequestScope work) async {

@@ -59,6 +59,7 @@ class _DelayedPlayer extends AppleTvPlayer {
     : super(configuration: configuration);
   final opened = Completer<void>();
   final seeks = <Duration>[];
+  int ignoredSeeks = 0;
   @override
   Future<Json?> capabilities() async => {};
   @override
@@ -82,6 +83,7 @@ class _DelayedPlayer extends AppleTvPlayer {
   @override
   Future<void> seek(Duration duration) async {
     seeks.add(duration);
+    if (seeks.length <= ignoredSeeks) return;
     state = state.copyWith(position: duration);
   }
 
@@ -343,6 +345,36 @@ void main() {
       expect(player.seeks, isEmpty);
       expect(remote.scrobbles, isEmpty);
     });
+    test('only confirms a seek after the playback head really moved', () async {
+      player.ignoredSeeks = 1;
+      player.measure(runtime);
+      await drain();
+      expect(player.seeks, [seek]);
+      expect(session.lastPosition, localPosition);
+      expect(player.state.playing, isFalse);
+      expect(remote.scrobbles, isEmpty);
+      await opening;
+      expect(player.seeks, [seek, seek]);
+      expect(player.state.position, seek);
+      expect(session.lastPosition, seek);
+      await app.trakt.drained;
+      expect(remote.scrobbles.single.url.path, '/scrobble/start');
+    });
+    test(
+      'an ignored seek never reports a position the player did not reach',
+      () async {
+        player.ignoredSeeks = 2;
+        player.measure(runtime);
+        await opening;
+        expect(player.seeks, [seek, seek]);
+        expect(player.state.position, localPosition);
+        expect(session.lastPosition, localPosition);
+        expect(player.state.playing, isTrue);
+        await session.stop();
+        await app.trakt.drained;
+        expect(remote.scrobbles, isEmpty);
+      },
+    );
     test(
       'a recoverable decoder error does not discard the resume point',
       () async {

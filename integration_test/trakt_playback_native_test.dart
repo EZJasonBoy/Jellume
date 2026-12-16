@@ -266,8 +266,16 @@ void main() {
             resumed.ready &&
             resumed.hasValidPosition &&
             resumed.player.state.playing &&
+            (resumed.player.state.position - expected).abs().inSeconds < 5 &&
             (resumed.lastPosition - expected).abs().inSeconds < 5 &&
             (differentCut || actions().last == 'start'),
+      );
+      // A startup seek can briefly be reported and then overwritten by the
+      // decoder's initial position. Check the actual playhead again.
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(
+        (resumed.player.state.position - expected).abs().inSeconds,
+        lessThan(5),
       );
       await resumed.stop();
       await app.trakt.drained;
