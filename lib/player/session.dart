@@ -128,6 +128,8 @@ class PlaybackSession extends ChangeNotifier {
   int _generation = 0;
   int get mediaGeneration => _generation;
   TvPlaybackPlan? _tvPlan;
+  String? _tvFailureDetail;
+  String? get playbackFailureDetail => error == null ? null : _tvFailureDetail;
   MediaRelay? _originalRelay;
 
   RequestScope? _tvScope;
@@ -205,7 +207,10 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
-  StreamSubscription<PlayerLog>? _audioErrors;
+  StreamSubscription<PlayerLog>? _decoderLogs;
+  Timer? _videoRecoveryTimer;
+  String? _originalHwdec;
+  bool _softwareRetry = false;
   String? _mobileAudioChoice;
   int _audioChoiceRevision = 0;
   bool _audioPending = false, _subtitlePending = false;
@@ -989,6 +994,7 @@ class PlaybackSession extends ChangeNotifier {
     _subtitleGeneration++;
     _generation++;
     _mobileScope.cancel();
+    _videoRecoveryTimer?.cancel();
     appleTvPlayer?.cancelOpening();
     _tvScope?.cancel();
     _reporter?.pauseTimer();
@@ -1015,7 +1021,7 @@ class PlaybackSession extends ChangeNotifier {
       );
     }
     try {
-      await _audioErrors?.cancel();
+      await _decoderLogs?.cancel();
       for (final subscription in subscriptions) {
         await subscription.cancel();
       }

@@ -263,6 +263,7 @@ extension _PlayerPageView on _PlayerPageState {
                         effect: GlassEffect.playback,
                         title: context.tr('播放失败'),
                         message: readableError(s.error!, context.strings),
+                        footnote: s.playbackFailureDetail,
                         retry: s.error is FormatException ? null : s.retry,
                         actionLabel: s.error is FormatException
                             ? context.tr('播放设置')

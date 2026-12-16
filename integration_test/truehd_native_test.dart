@@ -1,7 +1,4 @@
 import 'dart:convert';
-
-import 'support/static_media.dart';
-
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -9,10 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
+import 'package:jellume/player/hardware_decoding.dart';
 import 'package:jellume/player/session.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/static_media.dart';
 
 // Run bash tool/generate_truehd_fixture.sh and node tool/fixture_server.cjs.
 void main() {
@@ -136,13 +136,92 @@ void main() {
       );
     }
 
+    // Emulators normally disable hwdec. Exercise the same requested policy
+    // without requiring a physical MediaCodec or VideoToolbox implementation.
+    if (Platform.isAndroid && await mpv.getProperty('hwdec') == 'no') {
+      // Do not start the emulator's unsupported H.264 MediaCodec.
+      await mpv.setProperty('hwdec-codecs', 'hevc');
+    }
+    await mpv.setProperty('hwdec', 'auto-safe');
+    await mpv.setProperty(mobileSoftwareFallbackOption, 'no');
     await session.open();
     await waitForCodec('truehd');
+    expect(await mpv.getProperty(mobileSoftwareFallbackOption), 'yes');
+    final policy = await mpv.getProperty('hwdec');
+
+    final videoDecoders = await mpv.getProperty('vd');
+    await session.seek(const Duration(seconds: 2));
+    await session.player.pause();
+    final caption = SubtitleTrack.data(
+      '1\n00:00:00,000 --> 00:00:16,000\nTest\n',
+      title: 'Recovery',
+    );
+    await session.selectSubtitle(caption);
+    Future<void> rejectVideo() async {
+      final failure = session.player.stream.log.firstWhere(isVideoDecoderError);
+      // Suppress H.264 briefly so mpv rejects the video track. Restore the
+      // decoder list before the delayed software retry.
+      await mpv.setProperty('vid', 'no');
+      await mpv.setProperty('vd', 'vp9,-');
+      await mpv.setProperty('vid', 'auto');
+      await failure.timeout(const Duration(seconds: 5));
+      await mpv.setProperty('vd', videoDecoders);
+    }
+
+    await rejectVideo();
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (await mpv.getProperty('hwdec') == 'no' &&
+          await mpv.getProperty('video-format') == 'h264' &&
+          await mpv.getProperty('current-tracks/sub/title') == 'Recovery') {
+        break;
+      }
+    }
+    final properties = {
+      for (final key in [
+        'hwdec',
+        'hwdec-current',
+        'vid',
+        'video-format',
+        'idle-active',
+        'pause',
+        'time-pos',
+      ])
+        key: await mpv.getProperty(key),
+    };
+    expect(
+      properties['hwdec'],
+      'no',
+      reason: '$properties ${session.diagnostics}',
+    );
+    expect(
+      properties['video-format'],
+      'h264',
+      reason: '$properties ${session.diagnostics}',
+    );
+    expect(properties['pause'], 'yes');
+    expect(await mpv.getProperty('current-tracks/sub/title'), 'Recovery');
+    expect(double.parse(properties['time-pos']!), closeTo(2, 0.5));
+    expect(await mpv.getProperty('audio-codec-name'), 'truehd');
+    expect(
+      session.diagnostics.where((s) => s == 'mpv video retry hwdec=no'),
+      hasLength(1),
+    );
+    await rejectVideo();
+    for (var i = 0; i < 20 && session.error == null; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(session.error, isA<FormatException>());
+    expect(
+      session.diagnostics.where((s) => s == 'mpv video retry hwdec=no'),
+      hasLength(1),
+    );
     expect(requests, hasLength(1));
     await session.seek(const Duration(seconds: 3));
     await mpv.setProperty('ad', 'ac3,aac,-');
     await session.open(position: const Duration(seconds: 3));
     await waitForCodec('ac3');
+    expect(await mpv.getProperty('hwdec'), policy);
     expect(requests, hasLength(3));
     expect(requests.last['EnableDirectPlay'], true);
     final original = session.audioTracks.singleWhere(

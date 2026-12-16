@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/ai_service.dart';
@@ -122,6 +123,8 @@ class _Player extends AppleTvPlayer {
   }
 
   bool failOpen = false;
+  final hardware = <bool>[];
+  final failures = <Object>[];
   Duration? pausedPosition;
   List<AudioTrack> nativeTracks = [];
   @override
@@ -136,6 +139,8 @@ class _Player extends AppleTvPlayer {
   Future<void> open(Playable playable, {bool play = true}) async {
     final media = playable as Media;
     starts.add((position: media.start, play: play));
+    hardware.add(preferHardware);
+    if (failures.isNotEmpty) throw failures.removeAt(0);
     if (failOpen) throw const FormatException('decode failed');
     localAudioTracks.addAll({
       2: AudioTrack('1', 'English', 'eng'),
@@ -401,6 +406,101 @@ void main() {
       expect(session.error, isNull);
       expect(player.forwardCacheMiB, 192);
       expect(player.backCacheMiB, 64);
+    },
+  );
+
+  TvLocalFailure failure(String stage, int code) => TvLocalFailure.from(
+    PlatformException(
+      code: 'local-playback',
+      message: 'https://invalid.example/secret',
+      details: {'stage': stage, 'mpv': code, 'uri': 'secret'},
+    ),
+    'open',
+  );
+
+  test(
+    'video open failure retries the pinned original once in software',
+    () async {
+      api.source['Container'] = 'mkv';
+      player.failures.add(failure('output', -15));
+      await session.open(position: const Duration(seconds: 14));
+      expect(session.ready, isTrue);
+      expect(player.hardware, [true, false]);
+      expect(app.flag('preferHwDecode'), isTrue);
+      expect(session.reportBody()['MediaSourceId'], 'disc');
+      expect(session.reportBody()['PlayMethod'], 'DirectPlay');
+      expect(player.starts.last.position, const Duration(seconds: 14));
+      expect(session.playbackFailureDetail, isNull);
+      expect(session.diagnostics.join(), isNot(contains('secret')));
+      expect(
+        api.events.where((e) => e.path == '/Sessions/Playing'),
+        hasLength(1),
+      );
+    },
+  );
+
+  test('runtime video retry preserves pause, selection and rejects stale callbacks', () async {
+    api.source['Container'] = 'mkv';
+    await session.open();
+    await session.seek(const Duration(seconds: 34));
+    await session.selectSubtitle(SubtitleTrack('1', 'PGS', 'chi'));
+    await player.pause();
+    final old = player.onTerminalError!;
+    old(failure('video', -20));
+    await drain();
+    expect(player.hardware, [true, false]);
+    expect(player.starts.last, (
+      position: const Duration(seconds: 34),
+      play: false,
+    ));
+    expect(player.state.track.subtitle.id, '1');
+    expect(session.audioTrackId, 'server:2');
+    old(failure('video', -20));
+    await drain();
+    expect(session.ready, isTrue);
+    player.onTerminalError!(failure('video', -20));
+    await drain();
+    expect(player.hardware, [true, false]);
+    expect(session.playbackFailureDetail, contains('mpv video -20'));
+    expect(session.playbackFailureDetail, contains('SW'));
+    expect(api.events.where((e) => e.path.endsWith('/Stopped')), hasLength(2));
+  });
+
+  test(
+    'a second open error ends recovery and retains the final reason',
+    () async {
+      api.source['Container'] = 'mkv';
+      player.failures.addAll([failure('video', -20), failure('output', -15)]);
+      await session.open();
+      expect(player.hardware, [true, false]);
+      expect(session.playbackFailureDetail, contains('mpv output -15'));
+      expect(session.ready, isFalse);
+      expect(api.events, isEmpty);
+    },
+  );
+
+  test(
+    'disabled hardware and non-video errors never trigger software retry',
+    () async {
+      api.source['Container'] = 'mkv';
+      for (final error in [
+        failure('audio', -14),
+        failure('format', -17),
+        failure('load', -13),
+        failure('secret', -1),
+        TvLocalFailure.from(TimeoutException('secret'), 'load'),
+      ]) {
+        player.failures.add(error);
+        await session.open();
+        expect(session.error, same(error));
+        expect(session.playbackFailureDetail, isNot(contains('secret')));
+      }
+      app.settings['preferHwDecode'] = false;
+      player.failures.add(failure('video', -20));
+      await session.open();
+      expect(player.hardware, [true, true, true, true, true, false]);
+      expect(session.error, isA<TvLocalFailure>());
+      expect(session.diagnostics.join(), isNot(contains('secret')));
     },
   );
 

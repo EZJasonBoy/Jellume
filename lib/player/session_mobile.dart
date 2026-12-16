@@ -15,6 +15,7 @@ extension _MobilePlayback on PlaybackSession {
       position: position,
       usePreset: usePreset,
     );
+    _videoRecoveryTimer?.cancel();
     _mobileScope.cancel();
     final work = _mobileScope = RequestScope();
     resetCaptions();
@@ -47,8 +48,8 @@ extension _MobilePlayback on PlaybackSession {
     bool play,
     bool usePreset,
   ) async {
-    await _audioErrors?.cancel();
-    _audioErrors = null;
+    await _decoderLogs?.cancel();
+    _decoderLogs = null;
     _errorTimer?.cancel();
     _reporter?.pauseTimer();
     _cacheSpeedMonitor.reset();
@@ -172,15 +173,28 @@ extension _MobilePlayback on PlaybackSession {
         await player.setAudioTrack(AudioTrack(audioChoice, null, null));
         if (closed || generation != _generation) return;
       }
-      if (_usesSourceTracks) {
-        _listenForTrueHdFailure(generation);
-      }
       final url = transcode
           ? mediaUri
           : await _serveOriginal(mediaUri, selected);
       if (closed || generation != _generation) return;
       final backend = player.platform;
       if (backend is NativePlayer) {
+        // Read the effective platform policy after media_kit has applied its
+        // device checks, including Android's emulator override.
+        _originalHwdec ??= await backend.getProperty('hwdec');
+        if (closed || generation != _generation) return;
+        // A TrueHD recovery is still the same playback attempt.
+        if (_softwareRetry && audioChoice == null) {
+          await backend.setProperty('hwdec', _originalHwdec!);
+          if (closed || generation != _generation) return;
+          await backend.setProperty('vid', 'auto');
+          _softwareRetry = false;
+          if (closed || generation != _generation) return;
+        }
+        if (_mobileHardwareEnabled) {
+          await backend.setProperty(mobileSoftwareFallbackOption, 'yes');
+          if (closed || generation != _generation) return;
+        }
         // Restore media_kit's default when switching back to server HLS.
         await backend.setProperty(
           'network-timeout',
@@ -188,6 +202,7 @@ extension _MobilePlayback on PlaybackSession {
         );
         if (closed || generation != _generation) return;
       }
+      _listenForDecoderFailures(generation, url);
       _mobileOpened = true;
       await player.open(Media(url.toString(), start: resume), play: play);
       lastPosition = resume;
@@ -237,8 +252,26 @@ extension _MobilePlayback on PlaybackSession {
     }
   }
 
-  void _listenForTrueHdFailure(int generation) {
-    _audioErrors = player.stream.log.listen((event) {
+  bool get _mobileHardwareEnabled =>
+      _originalHwdec != null &&
+      _originalHwdec!.isNotEmpty &&
+      _originalHwdec != 'no';
+
+  void _listenForDecoderFailures(int generation, Uri url) {
+    _decoderLogs = player.stream.log.listen((event) {
+      if (closed || generation != _generation) return;
+      if (isVideoDecoderError(event) &&
+          _mobileHardwareEnabled &&
+          item.data['MediaType'] != 'Audio' &&
+          _videoRecoveryTimer?.isActive != true) {
+        // Give libmpv's in-place software fallback priority. Serialize a
+        // terminal retry with stop, audio recovery and source changes.
+        _videoRecoveryTimer = Timer(const Duration(milliseconds: 400), () {
+          if (closed || generation != _generation) return;
+          _opening = _opening.then((_) => _recoverVideo(generation, url));
+        });
+      }
+      if (!_usesSourceTracks) return;
       // A corrupt individual packet or a transient audio-device error does
       // not establish that the selected TrueHD decoder failed to initialize.
       if (event.level != 'error' ||
@@ -250,6 +283,93 @@ extension _MobilePlayback on PlaybackSession {
       }
       unawaited(_recoverTrueHd(generation, _audioChoiceRevision));
     });
+  }
+
+  Future<void> _recoverVideo(int generation, Uri url) async {
+    bool current() => !closed && ready && generation == _generation;
+    final native = player.platform;
+    if (!current() ||
+        native is! NativePlayer ||
+        player.state.completed ||
+        _originalRelay?.upstreamFailure != null) {
+      return;
+    }
+    try {
+      final idle = await native.getProperty('idle-active') == 'yes';
+      final vid = await native.getProperty('vid');
+      // A selected video is still running, including when mpv recovered
+      // internally. Never reload solely because of an error log.
+      if (!current() || (!idle && vid != 'no')) return;
+      if (_softwareRetry) {
+        // A rejected software track can leave audio playing indefinitely.
+        // Position changes from audio must not dismiss this terminal error.
+        error = const FormatException('视频解码或媒体连接失败，请重试或更换媒体版本');
+        _errorTimer?.cancel();
+        _notifyPlaybackChanged();
+        return;
+      }
+      final state = player.state;
+      final checkpoint = lastPosition;
+      _softwareRetry = true;
+      _errorTimer?.cancel();
+      if (diagnostics.length >= 20) diagnostics.removeAt(0);
+      diagnostics.add('mpv video retry hwdec=no');
+      await native.setProperty('hwdec', 'no');
+      if (!current()) return;
+      // mpv marks a rejected track as unusable until the file is reloaded.
+      await player.stop();
+      if (!current()) return;
+      await native.setProperty('vid', 'auto');
+      if (!current()) return;
+      // Reuse the existing relay or HLS session. The server must not see a
+      // second negotiation, a bitrate change or duplicate start reports.
+      final sub = state.track.subtitle;
+      final cached = _syncSources[sub.id];
+      final file = cached?.correction?.$2 ?? cached?.file;
+      await player.open(
+        Media(url.toString(), start: checkpoint),
+        play: state.playing,
+      );
+      if (!current()) return;
+      if (state.track.audio.id != 'auto') {
+        await player.setAudioTrack(state.track.audio);
+        if (!current()) return;
+      }
+      if (sub.id != 'auto') {
+        // sub-add requires a loaded file. A previous external subtitle's
+        // numeric ID cannot be reused across reloads.
+        if (file != null || sub.uri || sub.data) {
+          for (var i = 0; i < 50 && current(); i++) {
+            if (player.state.tracks.video.any(
+              (t) => int.tryParse(t.id) != null,
+            )) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          if (!current()) return;
+        }
+        await player.setSubtitleTrack(
+          file == null
+              ? sub
+              : SubtitleTrack.uri(
+                  file.uri.toString(),
+                  title: sub.title,
+                  language: sub.language,
+                ),
+        );
+        if (!current()) return;
+      }
+      await _restoreSubtitleDelay();
+      if (!current()) return;
+      await _subtitleVisibility.sync();
+      if (current()) _notifyPlaybackChanged();
+    } catch (_) {
+      if (current()) {
+        error = const _DecoderFailure();
+        _notifyPlaybackChanged();
+      }
+    }
   }
 
   Future<void> _recoverTrueHd(int generation, int revision) async {

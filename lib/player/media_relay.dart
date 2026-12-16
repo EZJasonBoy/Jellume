@@ -44,9 +44,22 @@ class MediaRelay {
   final _clients = <HttpClient>{};
   final void Function(String)? onDiagnostic;
   int _gets = 0, _heads = 0, _denied = 0;
-  String _upstream = 'none';
+  int? _httpStatus;
+  String? _transportError;
+  String get upstreamStatus =>
+      _transportError ?? (_httpStatus == null ? 'none' : 'HTTP-$_httpStatus');
+
+  Object? get upstreamFailure {
+    if (_transportError == 'timeout') return TimeoutException('media');
+    if (_transportError == 'TLS' || _transportError == 'socket') {
+      return const SocketException('media');
+    }
+    final status = _httpStatus;
+    return status != null && status >= 300 ? ApiException(status) : null;
+  }
+
   String get diagnostic =>
-      'GET=$_gets HEAD=$_heads denied=$_denied source=$_upstream';
+      'GET=$_gets HEAD=$_heads denied=$_denied source=$upstreamStatus';
   final firstRead = Completer<void>();
   HttpServer? _server;
   bool _closed = false;
@@ -141,6 +154,7 @@ class MediaRelay {
   Future<void> _serve(HttpRequest incoming) async {
     final out = incoming.response;
     HttpClient? upstream;
+    var downstreamClosed = false;
     try {
       if (_closed ||
           incoming.connectionInfo?.remoteAddress.address != _peer ||
@@ -169,9 +183,10 @@ class MediaRelay {
         ..connectionTimeout = const Duration(seconds: 10);
       _clients.add(client);
       unawaited(
-        out.done
-            .then<void>((_) {}, onError: (Object _) {})
-            .whenComplete(() => client.close(force: true)),
+        out.done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+          downstreamClosed = true;
+          client.close(force: true);
+        }),
       );
       if (_cache != null && incoming.method == 'GET') {
         final served = await _cache.serve(
@@ -232,7 +247,6 @@ class MediaRelay {
           throw const FormatException();
         }
       }
-      _upstream = 'HTTP-${response.statusCode}';
       if (_gets + _heads <= 5 || response.statusCode >= 400) {
         onDiagnostic?.call('relay-response $diagnostic');
       }
@@ -285,8 +299,9 @@ class MediaRelay {
         );
       }
     } catch (error) {
-      if (!_closed) {
-        _upstream = switch (error) {
+      // A seek or decoder teardown also cancels the upstream socket.
+      if (!_closed && !downstreamClosed) {
+        _transportError = switch (error) {
           TimeoutException() => 'timeout',
           HandshakeException() => 'TLS',
           SocketException() => 'socket',
@@ -422,6 +437,8 @@ class MediaRelay {
       if (!_followRedirects ||
           hop >= _maxRedirects ||
           !_redirectCodes.contains(response.statusCode)) {
+        _transportError = null;
+        _httpStatus = response.statusCode;
         return response;
       }
       final location = response.headers.value(HttpHeaders.locationHeader);

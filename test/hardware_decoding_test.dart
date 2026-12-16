@@ -8,10 +8,26 @@ import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('only video decoder failures trigger a recovery check', () {
+    bool matches(String prefix, String text, [String level = 'error']) =>
+        isVideoDecoderError(
+          PlayerLog(prefix: prefix, level: level, text: text),
+        );
+    expect(matches('vd', 'Could not open codec.'), isTrue);
+    expect(matches('ffmpeg/video', 'MediaCodec failure'), isTrue);
+    expect(matches('ffmpeg/video', 'VideoToolbox failure'), isTrue);
+    expect(matches('vd', 'fallback complete', 'info'), isFalse);
+    expect(matches('ad', 'Could not open codec.'), isFalse);
+    expect(matches('stream', 'HTTP 403'), isFalse);
+    expect(matches('ffmpeg/video', 'corrupt packet'), isFalse);
+    expect(matches('cplayer', 'Failed to open file'), isFalse);
+  });
 
   test(
     'physical Android TVs use direct MediaCodec regardless of model',
@@ -165,7 +181,7 @@ void main() {
         playbackVideoConfiguration(app).enableHardwareAcceleration,
         isFalse,
       );
-      expect(playbackVideoConfiguration(app).hwdec, isNull);
+      expect(playbackVideoConfiguration(app).hwdec, 'no');
       await press(LogicalKeyboardKey.select);
       expect(option, findsOneWidget);
       expect(playbackVideoConfiguration(app).hwdec, 'mediacodec,auto-safe');

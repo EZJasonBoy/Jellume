@@ -10,6 +10,49 @@ import 'package:video_player/video_player.dart' as av;
 import '../core/http_transport.dart';
 import '../core/models.dart';
 
+/// Only fixed stage names and numeric mpv errors cross the diagnostic boundary.
+class TvLocalFailure extends FormatException {
+  final String stage;
+  final int? code;
+  const TvLocalFailure._(this.stage, this.code)
+    : super(
+        stage == 'timeout' ? '连接超时，请检查网络后重试' : '本机无法播放这个媒体版本，请更换版本或手动选择固定码率',
+      );
+
+  factory TvLocalFailure.from(Object error, String operation) {
+    if (error is TimeoutException) {
+      return const TvLocalFailure._('timeout', null);
+    }
+    if (error is PlatformException && error.code == 'local-playback') {
+      final data = error.details;
+      if (data is Map) {
+        final stage = data['stage'];
+        final code = data['mpv'];
+        if (stage is String &&
+            const {
+              'create',
+              'surface',
+              'option',
+              'init',
+              'load',
+              'video',
+              'output',
+              'audio',
+              'format',
+              'play',
+              'control',
+            }.contains(stage)) {
+          return TvLocalFailure._(stage, code is int ? code : null);
+        }
+      }
+    }
+    return TvLocalFailure._(operation, null);
+  }
+
+  bool get videoFailure => stage == 'video' || stage == 'output';
+  String get diagnostic => 'mpv $stage${code == null ? "" : " $code"}';
+}
+
 /// Lets the shared playback session use AVPlayer on tvOS.
 class AppleTvPlayer extends PlatformPlayer {
   AppleTvPlayer({required super.configuration});
@@ -34,6 +77,8 @@ class AppleTvPlayer extends PlatformPlayer {
   }
 
   bool playbackRequested = true;
+  String? _decoder;
+  String get decoder => _decoder ?? (preferHardware ? 'HW requested' : 'SW');
   bool _opened = false, _failed = false;
   Future<Map<String, dynamic>?> capabilities() async {
     try {
@@ -174,6 +219,8 @@ class AppleTvPlayer extends PlatformPlayer {
   Future<void> _openLocal(Media media, bool play) async {
     final id = _localId = ++AppleTvPlayer._nextLocalId;
     final cancel = _cancelOpening = Completer<void>();
+    _decoder = null;
+    var operation = 'open';
     Future<void> load() async {
       await AppleTvPlayer._mpv.invokeMethod<void>('open', {
         'id': id,
@@ -183,11 +230,13 @@ class AppleTvPlayer extends PlatformPlayer {
         'backMiB': backCacheMiB,
         'start': (media.start ?? Duration.zero).inMicroseconds / 1e6,
       });
+      operation = 'load';
       while (_localId == id && !cancel.isCompleted) {
         if (await _readLocalState(id)) break;
         await Future<void>.delayed(const Duration(milliseconds: 75));
       }
       if (_localId != id || cancel.isCompleted) throw const Cancelled();
+      operation = 'tracks';
       final raw = await AppleTvPlayer._mpv.invokeListMethod<dynamic>('tracks', {
         'id': id,
       });
@@ -218,6 +267,7 @@ class AppleTvPlayer extends PlatformPlayer {
         tracks: Tracks(audio: localAudioTracks.values.toList(), subtitle: subs),
       );
       tracksController.add(state.tracks);
+      operation = 'control';
       await _localControl('speed', _rate);
       await _localControl('volume', _volume);
       if (play) await this.play();
@@ -230,9 +280,11 @@ class AppleTvPlayer extends PlatformPlayer {
         polling = true;
         try {
           await _readLocalState(id);
-        } catch (_) {
+        } catch (error) {
           timer.cancel();
-          if (_localId == id) onTerminalError?.call(null);
+          if (_localId == id) {
+            onTerminalError?.call(TvLocalFailure.from(error, 'play'));
+          }
         } finally {
           polling = false;
         }
@@ -244,10 +296,10 @@ class AppleTvPlayer extends PlatformPlayer {
         load().timeout(const Duration(seconds: 25)),
         cancel.future.then<void>((_) => throw const Cancelled()),
       ]);
-    } catch (_) {
+    } catch (error) {
       await stop();
       if (cancel.isCompleted) throw const Cancelled();
-      throw const FormatException('本机无法播放这个媒体版本，请更换版本或手动选择固定码率');
+      throw TvLocalFailure.from(error, operation);
     } finally {
       _cancelOpening = null;
     }
@@ -259,6 +311,11 @@ class AppleTvPlayer extends PlatformPlayer {
       {'id': id},
     );
     if (_localId != id || data == null || data['ready'] != true) return false;
+    final mode = data['decoder'];
+    if ((mode == 'videotoolbox' || mode == 'software') && mode != _decoder) {
+      _decoder = mode as String;
+      onDiagnostic?.call('mpv decoder=$_decoder');
+    }
     Duration time(String key) =>
         Duration(microseconds: ((data[key] as num) * 1e6).round());
     final old = state;

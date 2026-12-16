@@ -8,6 +8,34 @@ extension _TvPlayback on PlaybackSession {
     debugPrint('Jellume tvOS: $message');
   }
 
+  // Snapshot the relay before teardown. Never attach a URL or raw native log.
+  ({bool retry, Object? cause}) _tvFailure(
+    Object? failure,
+    TvPlaybackPlan plan,
+  ) {
+    if (plan.stage != TvPlaybackStage.local || failure is! TvLocalFailure) {
+      return (retry: false, cause: failure);
+    }
+    final tv = appleTvPlayer!;
+    final relay = _originalRelay;
+    final detail = [
+      failure.diagnostic,
+      tv.decoder,
+      if (relay != null && relay.upstreamStatus != 'none') relay.upstreamStatus,
+    ].join(' · ');
+    _tvDiagnostic('$detail ${relay?.diagnostic ?? ""}');
+    final transport = relay?.upstreamFailure;
+    if (tv.preferHardware &&
+        tv.decoder != 'software' &&
+        failure.videoFailure &&
+        transport == null) {
+      _tvDiagnostic('retry local video with software decoding');
+      return (retry: true, cause: null);
+    }
+    _tvFailureDetail = detail;
+    return (retry: false, cause: transport ?? failure);
+  }
+
   Future<void> _scheduleTvOpen({
     int? maxBitrate,
     String? sourceId,
@@ -15,8 +43,10 @@ extension _TvPlayback on PlaybackSession {
     TvPlaybackStage? minimumStage = TvPlaybackStage.direct,
     int? audioIndex,
     Object? terminalCause,
+    bool softwareOnly = false,
   }) {
     if (closed) return Future.value();
+    if (terminalCause == null) _tvFailureDetail = null;
     resetCaptions();
     importedCaptions.clear();
     final generation = ++_generation;
@@ -92,10 +122,9 @@ extension _TvPlayback on PlaybackSession {
           );
           if (!current()) {
             // Retire any fixed-bitrate session that became stale during negotiation.
-            await _finishReport(
-              {'PlaySessionId': plan.playSessionId},
-              plan.requiresEncodingCleanup,
-            );
+            await _finishReport({
+              'PlaySessionId': plan.playSessionId,
+            }, plan.requiresEncodingCleanup);
             return;
           }
           _tvPlan = plan;
@@ -115,22 +144,43 @@ extension _TvPlayback on PlaybackSession {
           };
           tv.onTerminalError = (cause) {
             if (!current() || !identical(_tvPlan, plan)) return;
+            final decision = _tvFailure(cause, plan);
             unawaited(
               _scheduleTvOpen(
                 sourceId: pinned,
                 maxBitrate: maxBitrate,
                 position: lastPosition,
-                minimumStage: cause == null ? plan.nextStage : null,
-                terminalCause: cause,
+                minimumStage: decision.retry
+                    ? TvPlaybackStage.local
+                    : (cause == null ? plan.nextStage : null),
+                softwareOnly: decision.retry,
+                terminalCause: decision.cause,
                 audioIndex: _tvAudioIndex,
               ),
             );
           };
           _tvDiagnostic(plan.diagnostic);
           try {
-            await _openTvPlayer(plan, resume, shouldPlay, current);
+            await _openTvPlayer(
+              plan,
+              resume,
+              shouldPlay,
+              current,
+              softwareOnly,
+            );
           } catch (failure) {
+            if (!current()) {
+              await _retireTvRoute();
+              return;
+            }
+            final decision = _tvFailure(failure, plan);
             await _retireTvRoute();
+            if (decision.retry) {
+              softwareOnly = true;
+              stage = TvPlaybackStage.local;
+              continue;
+            }
+            if (!identical(decision.cause, failure)) throw decision.cause!;
             if (failure is Cancelled ||
                 failure is ApiException ||
                 failure is SocketException ||
@@ -171,12 +221,13 @@ extension _TvPlayback on PlaybackSession {
     Duration resume,
     bool shouldPlay,
     bool Function() current,
+    bool softwareOnly,
   ) async {
     final streams = objects(plan.source['MediaStreams'])
         .where((s) => s['Type'] == 'Audio');
     final local = plan.stage == TvPlaybackStage.local;
     appleTvPlayer!.useLocalDecoder = local;
-    appleTvPlayer!.preferHardware = app.flag('preferHwDecode');
+    appleTvPlayer!.preferHardware = !softwareOnly && app.flag('preferHwDecode');
     TvDiskCache? cache;
     if (local) {
       final forward = PlayerCachePolicy.clampMB(

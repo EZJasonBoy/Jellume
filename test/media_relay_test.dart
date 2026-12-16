@@ -9,6 +9,29 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/player/media_relay.dart';
 
 void main() {
+  test('local media rejection keeps only the upstream status', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    origin.listen((req) {
+      req.response.statusCode = HttpStatus.forbidden;
+      req.response.close();
+    });
+    final url = 'http://127.0.0.1:${origin.port}';
+    final api = MediaApi(Server.fromJson({'id': 'lab', 'address': url}));
+    addTearDown(api.close);
+    final relay = MediaRelay.local(
+      api,
+      Uri.parse('$url/video?api_key=secret'),
+      {'Container': 'mkv'},
+    );
+    addTearDown(relay.close);
+    final response = await http.get(await relay.open());
+    expect(response.statusCode, 403);
+    expect((relay.upstreamFailure as ApiException).status, 403);
+    expect(relay.upstreamStatus, 'HTTP-403');
+    expect(relay.diagnostic, isNot(contains('secret')));
+  });
+
   test(
     'local relay follows cross-origin 302 redirects without leaking credentials',
     () async {
@@ -74,6 +97,8 @@ void main() {
       final url = await relay.open();
       final res = await http.get(url, headers: {'Range': 'bytes=0-3'});
       expect(res.statusCode, HttpStatus.partialContent);
+      expect(relay.upstreamStatus, 'HTTP-206');
+      expect(relay.upstreamFailure, isNull);
       expect(res.bodyBytes, [10, 20, 30, 40]);
       expect(res.headers['content-range'], 'bytes 0-3/10');
 

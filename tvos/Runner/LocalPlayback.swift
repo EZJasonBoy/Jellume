@@ -7,7 +7,21 @@ private final class VideoSurface: UIView, FlutterPlatformView {
   func view() -> UIView { self }
 }
 
-private struct LocalPlaybackError: Error {}
+private struct LocalPlaybackError: Error {
+  let stage: String
+  let code: Int32?
+
+  init(_ stage: String = "control", _ code: Int32? = nil) {
+    self.stage = stage
+    self.code = code
+  }
+
+  var details: [String: Any] {
+    var result: [String: Any] = ["stage": stage]
+    if let code { result["mpv"] = Int(code) }
+    return result
+  }
+}
 
 // UI ownership stays on the main thread. All libmpv calls for a player are
 // serialized off the main thread, including teardown during a pending load.
@@ -17,7 +31,8 @@ private final class LocalDecoder {
   private var handle: OpaquePointer?
   private var loaded = false
   private var completed = false
-  private var failed = false
+  private var failure: LocalPlaybackError?
+  private var videoError = false
   private var externalSubtitle: String?
 
   init() {
@@ -27,19 +42,21 @@ private final class LocalDecoder {
 
   func open(_ args: [String: Any], surfaceID: Int64) throws {
     guard let url = args["uri"] as? String, let mpv = mpv_create() else {
-      throw LocalPlaybackError()
+      throw LocalPlaybackError("create")
     }
     handle = mpv
+    let hardwareRequested = args["hardware"] as? Bool != false
     var wid = surfaceID
-    guard mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &wid) >= 0 else {
-      throw LocalPlaybackError()
-    }
+    let surfaceResult = mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &wid)
+    guard surfaceResult >= 0 else { throw LocalPlaybackError("surface", surfaceResult) }
     // Large windows live in the loopback relay. Never allocate them in libmpv.
     let forward = min(192, max(1, args["forwardMiB"] as? Int ?? 128))
     let back = min(64, max(1, args["backMiB"] as? Int ?? 32))
     var options = [
       "vo": "gpu-next", "gpu-api": "vulkan", "gpu-context": "moltenvk",
-      "hwdec": args["hardware"] as? Bool == false ? "no" : "videotoolbox",
+      "hwdec": hardwareRequested ? "videotoolbox" : "no",
+      // Let mpv recover in place before considering a new playback session.
+      "hwdec-software-fallback": "1",
       "tls-verify": "yes", "load-unsafe-playlists": "no", "autoload-files": "no",
       "target-colorspace-hint": "yes", "pause": "yes", "keep-open": "yes",
       "swapchain-depth": "2", "cache": "yes", "cache-on-disk": "no",
@@ -54,9 +71,12 @@ private final class LocalDecoder {
       options["sub-font"] = "Noto Sans SC"
     }
     for (key, value) in options {
-      guard mpv_set_option_string(mpv, key, value) >= 0 else { throw LocalPlaybackError() }
+      let rc = mpv_set_option_string(mpv, key, value)
+      guard rc >= 0 else { throw LocalPlaybackError(key == "hwdec" ? "video" : "option", rc) }
     }
-    guard mpv_initialize(mpv) >= 0 else { throw LocalPlaybackError() }
+    let rc = mpv_initialize(mpv)
+    guard rc >= 0 else { throw LocalPlaybackError("init", rc) }
+    mpv_request_log_messages(mpv, "error")
     try command(["loadfile", url])
   }
 
@@ -64,7 +84,8 @@ private final class LocalDecoder {
     let strings = args.map { strdup($0) }
     defer { strings.forEach { free($0) } }
     var argv = strings.map { $0.map { UnsafePointer<CChar>($0) } } + [nil]
-    guard mpv_command(handle, &argv) >= 0 else { throw LocalPlaybackError() }
+    let rc = mpv_command(handle, &argv)
+    guard rc >= 0 else { throw LocalPlaybackError(args.first == "loadfile" ? "load" : "control", rc) }
   }
 
   private func string(_ name: String) -> String? {
@@ -83,16 +104,42 @@ private final class LocalDecoder {
     while let event = mpv_wait_event(handle, 0), event.pointee.event_id != MPV_EVENT_NONE {
       switch event.pointee.event_id {
       case MPV_EVENT_FILE_LOADED: loaded = true
+      case MPV_EVENT_LOG_MESSAGE:
+        // Never export raw log text, which may contain the URL or credentials.
+        if let log = event.pointee.data?.assumingMemoryBound(to: mpv_event_log_message.self),
+           let prefix = log.pointee.prefix {
+          let module = String(cString: prefix)
+          if module == "vd" || module == "ffmpeg/video" { videoError = true }
+        }
       case MPV_EVENT_END_FILE:
         if let end = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self) {
-          failed = end.pointee.reason == MPV_END_FILE_REASON_ERROR
+          if end.pointee.reason == MPV_END_FILE_REASON_ERROR {
+            let code = end.pointee.error
+            let stage: String
+            switch code {
+            case -13: stage = "load"
+            case -14: stage = "audio"
+            case -15: stage = "output"
+            case -16, -17, -18: stage = "format"
+            default: stage = videoError ? "video" : (loaded ? "play" : "load")
+            }
+            failure = LocalPlaybackError(stage, code)
+          }
           completed = end.pointee.reason == MPV_END_FILE_REASON_EOF
         }
       default: break
       }
     }
-    guard !failed else { throw LocalPlaybackError() }
+    if let failure { throw failure }
+    // An error line by itself can be recoverable. Only report loss of video
+    // when mpv has actually deselected the failed track.
+    if loaded && videoError && !completed && string("vid") == "no" {
+      throw LocalPlaybackError("video")
+    }
+    let decoder = loaded && number("dwidth") > 0 ? string("hwdec-current") : nil
+    if decoder == "no" || decoder == "videotoolbox" { videoError = false }
     return [
+      "decoder": decoder == "videotoolbox" ? "videotoolbox" : (decoder == "no" ? "software" : "pending"),
       "ready": loaded, "completed": completed || string("eof-reached") == "yes",
       "position": number("time-pos"), "duration": number("duration"),
       "width": number("dwidth"), "height": number("dheight"),
@@ -159,7 +206,10 @@ final class LocalPlayback: NSObject, FlutterPlatformViewFactory {
           }
           DispatchQueue.main.async { result(response) }
         } catch {
-          DispatchQueue.main.async { result(FlutterError(code: "local-playback", message: "Local playback failed", details: nil)) }
+          let details = (error as? LocalPlaybackError)?.details
+          DispatchQueue.main.async {
+            result(FlutterError(code: "local-playback", message: "Local playback failed", details: details))
+          }
         }
       }
     }

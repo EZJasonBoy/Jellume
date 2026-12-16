@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../core/state.dart';
@@ -24,6 +25,23 @@ VideoControllerConfiguration playbackVideoConfiguration(AppState app) {
       app.flag('preferDirectMediaCodec');
   return VideoControllerConfiguration(
     enableHardwareAcceleration: hardware,
-    hwdec: preferDirect ? 'mediacodec,auto-safe' : null,
+    // NativeVideoController otherwise selects auto on iOS even when disabled.
+    hwdec: !hardware ? 'no' : (preferDirect ? 'mediacodec,auto-safe' : null),
   );
 }
+
+/// Only decoder errors warrant probing the video track. mpv can recover
+/// from a bad packet or switch to software before this check runs.
+bool isVideoDecoderError(PlayerLog log) {
+  if (log.level != 'error' && log.level != 'fatal') return false;
+  if (log.prefix == 'vd' || log.prefix.startsWith('vd/')) return true;
+  if (log.prefix == 'cplayer') {
+    return log.text.contains('Failed to initialize video chain');
+  }
+  if (log.prefix != 'ffmpeg/video') return false;
+  final message = log.text.toLowerCase();
+  return message.contains('mediacodec') || message.contains('videotoolbox');
+}
+
+/// The bundled Android and iOS mpv builds use the older option name.
+const mobileSoftwareFallbackOption = 'vd-lavc-software-fallback';
