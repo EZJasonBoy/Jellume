@@ -29,6 +29,16 @@
 | :---: | :---: | :---: | :---: |
 | ![Jellume 首页的精选推荐与继续观看](assets/readme/home.jpg) | ![Jellume 的 Jellyfin 和 Emby 连接列表](assets/readme/servers.jpg) | ![Jellume 的观看记录与已看状态](assets/readme/history.jpg) | ![Jellume 的分类设置页](assets/readme/settings.jpg) |
 
+## Star History
+
+<a href="https://www.star-history.com/?type=date&repos=eater-altria%2FJellume">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=eater-altria/Jellume&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=eater-altria/Jellume&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=eater-altria/Jellume&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ## 开始使用
 
 Jellume 是免费的 iOS 和 Android 客户端，用 Flutter 开发，通过 media_kit / mpv 播放。使用前请准备自己的 Jellyfin 或 Emby 服务器和账号。移动端可以独立运行和构建，不依赖桌面参考项目。
