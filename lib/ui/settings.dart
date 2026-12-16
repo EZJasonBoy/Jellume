@@ -255,69 +255,63 @@ class SettingsPage extends StatelessWidget {
   Widget _mobileList(BuildContext context) => Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 720),
-      child: Padding(
-        padding: EdgeInsets.only(bottom: bottomInset),
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 8),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 8, 22, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      context.tr('设置'),
-                      style: const TextStyle(
-                        fontSize: 34,
-                        fontWeight: FontWeight.w700,
-                        height: 1.18,
-                      ),
+      child: ListView(
+        padding: EdgeInsets.only(bottom: bottomInset + 8),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 8, 22, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    context.tr('设置'),
+                    style: const TextStyle(
+                      fontSize: 34,
+                      fontWeight: FontWeight.w700,
+                      height: 1.18,
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    context.tr('让观看，更合你的心意'),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: secondaryText(context),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  context.tr('让观看，更合你的心意'),
+                  style: TextStyle(fontSize: 14, color: secondaryText(context)),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Column(
-                children: [
-                  for (final section in _sections) ...[
-                    SettingsGroup(
-                      divided: true,
-                      children: [
-                        for (final entry in section.entries)
-                          if (_available(context, entry.key))
-                            _row(context, entry),
-                      ],
-                    ),
-                    if (!identical(section, _sections.last))
-                      const SizedBox(height: 18),
-                  ],
-                  const SizedBox(height: 17),
-                  Text(
-                    'Jellume',
-                    style: TextStyle(
-                      color: secondaryText(context),
-                      fontSize: 16,
-                      letterSpacing: .2,
-                      fontWeight: FontWeight.w600,
-                    ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Column(
+              children: [
+                for (final section in _sections) ...[
+                  SettingsGroup(
+                    divided: true,
+                    children: [
+                      for (final entry in section.entries)
+                        if (_available(context, entry.key))
+                          _row(context, entry),
+                    ],
                   ),
+                  if (!identical(section, _sections.last))
+                    const SizedBox(height: 18),
                 ],
-              ),
+                const SizedBox(height: 17),
+                Text(
+                  'Jellume',
+                  style: TextStyle(
+                    color: secondaryText(context),
+                    fontSize: 16,
+                    letterSpacing: .2,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     ),
   );

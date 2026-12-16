@@ -42,12 +42,16 @@ class _TabBarGlassState extends State<TabBarGlass> {
         )
       : _buildLens(context);
 
+  // The live iOS glass already draws the rim around the entire bar.
+  bool get _drawBarEdge =>
+      !widget.liveLens || Theme.of(context).platform != TargetPlatform.iOS;
+
   Widget _buildLens(BuildContext context) => Listener(
     onPointerDown: (_) => touch(true),
     onPointerCancel: (_) => touch(false),
     onPointerUp: (_) => touch(false),
     child: DecoratedBox(
-      decoration: tabBarPlatter(context),
+      decoration: tabBarPlatter(context, drawEdge: _drawBarEdge),
       child: Stack(
         children: [
           if (widget.liveLens || MediaQuery.highContrastOf(context))
@@ -64,7 +68,9 @@ class _TabBarGlassState extends State<TabBarGlass> {
             Positioned.fill(
               child: IgnorePointer(
                 child: CustomPaint(
-                  foregroundPainter: _LensEdge(isDark(context)),
+                  foregroundPainter: _drawBarEdge
+                      ? _LensEdge(isDark(context))
+                      : null,
                   child: widget.liveLens
                       ? Padding(
                           padding: const EdgeInsets.all(4),

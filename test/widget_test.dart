@@ -10,6 +10,44 @@ import 'package:jellume/ui/disconnected_page.dart';
 import 'package:jellume/ui/tab_bar_glass.dart';
 
 void main() {
+  testWidgets('only live iOS tabs omit the extra bar rim', (tester) async {
+    for (final (platform, live, edge) in [
+      (TargetPlatform.iOS, true, false),
+      (TargetPlatform.iOS, false, true),
+      (TargetPlatform.android, true, true),
+      (TargetPlatform.android, false, true),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          theme: ThemeData(platform: platform),
+          home: Center(
+            child: TabBarGlass(
+              index: 0,
+              count: 5,
+              liveLens: live,
+              child: const SizedBox(width: 350, height: 66),
+            ),
+          ),
+        ),
+      );
+      final bar = find.byType(TabBarGlass);
+      final platter = find.descendant(
+        of: bar,
+        matching: find.byType(DecoratedBox),
+      );
+      final box =
+          tester.widget<DecoratedBox>(platter).decoration as BoxDecoration;
+      expect(box.border != null, edge);
+      expect(box.gradient, isNotNull);
+      final paints = tester.widgetList<CustomPaint>(
+        find.descendant(of: bar, matching: find.byType(CustomPaint)),
+      );
+      expect(paints.any((p) => p.foregroundPainter != null), edge);
+      expect(paints.any((p) => p.painter != null), live);
+    }
+  });
+
   testWidgets('settings groups and footer fit above the floating tabs', (
     tester,
   ) async {
@@ -31,7 +69,18 @@ void main() {
           .map((group) => group.children.length),
       [2, 3, 5, 1],
     );
-    await tester.ensureVisible(find.text('Jellume'));
+    final list = find.ancestor(
+      of: find.text('关于'),
+      matching: find.byType(ListView),
+    );
+    expect(tester.getBottomLeft(list).dy, 822);
+    expect(
+      tester
+          .getRect(find.byType(SettingsGroup).last)
+          .overlaps(tester.getRect(find.byType(TabBarGlass))),
+      isTrue,
+    );
+    await tester.drag(list, const Offset(0, -400));
     await tester.pumpAndSettle();
     expect(find.text('关于').hitTestable(), findsOneWidget);
     expect(

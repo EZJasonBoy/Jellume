@@ -90,7 +90,7 @@ BoxDecoration tvSurfaceDecoration(
 }
 
 /// A single optical backing for the tab bar, shared by its live and reduced-motion renderers.
-BoxDecoration tabBarPlatter(BuildContext context) {
+BoxDecoration tabBarPlatter(BuildContext context, {required bool drawEdge}) {
   final dark = isDark(context);
   final highContrast = MediaQuery.highContrastOf(context);
   const reflection = Colors.white;
@@ -111,10 +111,12 @@ BoxDecoration tabBarPlatter(BuildContext context) {
             ],
             stops: const [0, .46, 1],
           ),
-    border: Border.all(
-      color: reflection.withValues(alpha: dark ? .34 : .85),
-      width: 1.2,
-    ),
+    border: drawEdge
+        ? Border.all(
+            color: reflection.withValues(alpha: dark ? .34 : .85),
+            width: 1.2,
+          )
+        : null,
     boxShadow: highContrast
         ? null
         : [
