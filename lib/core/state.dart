@@ -101,11 +101,13 @@ class AppState extends ChangeNotifier {
     _storageUnavailable = false;
     settingsWriteError = null;
     Object? saved;
+    Object? savedActive;
     Json? loadedSettings;
     try {
       _pendingRollback = await secure.read(key: _rollbackKey);
       await _recover();
       saved = await secure.read(key: 'servers');
+      savedActive = preferences.get('activeServer');
       final raw = preferences.get('settings');
       loadedSettings = raw == null ? null : object(_decode(raw));
     } on PersistenceError catch (error) {
@@ -113,6 +115,9 @@ class AppState extends ChangeNotifier {
       settingsWriteError = error;
       final previous = object(_decode(_pendingRollback));
       saved = previous['servers'];
+      savedActive = previous.containsKey('activeServer')
+          ? previous['activeServer']
+          : preferences.get('activeServer');
       loadedSettings = object(previous['settings']);
     } catch (_) {
       // With no trustworthy snapshot, do not overwrite either store.
@@ -156,7 +161,6 @@ class AppState extends ChangeNotifier {
             .toList();
       }
     }
-    final savedActive = preferences.get('activeServer');
     activeId = savedActive is String ? savedActive : null;
     await trakt.load();
   }
@@ -276,6 +280,9 @@ class AppState extends ChangeNotifier {
         );
         await _writeAiTarget(previous['aiTarget'] as String?);
       }
+      if (previous.containsKey('activeServer')) {
+        await _writeSelection(previous['activeServer'] as String?);
+      }
       await _writeSettings(previous['settings'] as Json);
       await secure.delete(key: _rollbackKey);
       _pendingRollback = null;
@@ -285,13 +292,33 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> select(Server server) async {
+  Future<void> _writeSelection(String? id) async {
+    if (preferences.get('activeServer') == id) return;
+    try {
+      final ok = id == null
+          ? await preferences.remove('activeServer')
+          : await preferences.setString('activeServer', id);
+      if (ok) return;
+    } catch (_) {
+      // A platform error may contain the new value.
+    }
+    try {
+      await preferences.reload();
+    } catch (_) {
+      throw PersistenceError('设置保存失败，无法重新读取本机设置');
+    }
+    throw PersistenceError('设置保存失败');
+  }
+
+  Future<void> select(Server server) => _enqueue(() async {
+    if (!servers.contains(server) || _disposed) return;
+    await _writeSelection(server.id);
+    if (_disposed) return;
     final previous = active;
     activeId = server.id;
     if (!identical(previous, active)) trakt.select();
     notifyListeners();
-    await preferences.setString('activeServer', server.id);
-  }
+  });
 
   Future<void> saveServers(List<Server> next, {int? expectedRevision}) {
     final baseRevision = expectedRevision ?? revision;
@@ -310,6 +337,8 @@ class AppState extends ChangeNotifier {
     ({String services, String target})? nextAi,
     int? expectedRevision,
     int? expectedSettingsRevision,
+    ({String? previous, String? next})? selection,
+    RequestScope? scope,
   }) {
     final baseRevision = expectedRevision ?? revision;
     final baseSettingsRevision = expectedSettingsRevision ?? settingsRevision;
@@ -318,49 +347,74 @@ class AppState extends ChangeNotifier {
         ? null
         : Map<String, dynamic>.unmodifiable({...defaults, ...nextSettings});
     return _enqueue(() async {
-      if (revision != baseRevision) {
+      scope?.check();
+      if (revision != baseRevision ||
+          (selection != null &&
+              (selection.previous != active?.id ||
+                  (selection.next == null
+                      ? serverSnapshot.isNotEmpty
+                      : !serverSnapshot.any((s) => s.id == selection.next))))) {
         throw const FormatException('本机服务器列表已改变，请重新预览');
       }
-      if ((settingsSnapshot != null || nextAi != null) &&
+      if ((settingsSnapshot != null || nextAi != null || selection != null) &&
           settingsRevision != baseSettingsRevision) {
         throw const FormatException('本机设置已改变，请重新预览');
       }
-      if (settingsSnapshot == null && nextAi == null) {
+      if (settingsSnapshot == null &&
+          nextAi == null &&
+          selection == null &&
+          scope == null) {
         await _persistServers(serverSnapshot);
         return;
       }
+      final serversChanged =
+          selection == null || !listEquals(servers, serverSnapshot);
+      final selectionChanged = selection != null && selection.next != activeId;
       // Only secure storage may hold the previous account credentials.
       // Removing the undo record commits all writes.
       try {
         final undo = jsonEncode({
           'servers': _encodeServers(servers),
           'settings': settings,
+          if (selectionChanged) 'activeServer': activeId,
           if (nextAi != null) ...{
             'aiServices': await secure.read(key: _aiServicesKey),
             'aiTarget': aiTarget,
           },
         });
+        scope?.check();
         await secure.write(key: _rollbackKey, value: undo);
         _pendingRollback = undo;
-        await secure.write(
-          key: 'servers',
-          value: _encodeServers(serverSnapshot),
-        );
+        if (serversChanged) {
+          await secure.write(
+            key: 'servers',
+            value: _encodeServers(serverSnapshot),
+          );
+        }
         if (nextAi != null) {
           await secure.write(key: _aiServicesKey, value: nextAi.services);
           await _writeAiTarget(nextAi.target);
         }
         if (settingsSnapshot != null) await _writeSettings(settingsSnapshot);
+        if (selectionChanged) await _writeSelection(selection.next);
+        scope?.check();
         await secure.delete(key: _rollbackKey);
         _pendingRollback = null;
-      } catch (_) {
+      } catch (error) {
         await _recover();
+        if (error is Cancelled) rethrow;
         throw PersistenceError('备份保存失败');
       }
-      _applySettings(
-        settingsSnapshot == null ? settings : {...settingsSnapshot},
-      );
-      _applyServers(serverSnapshot);
+      if (settingsSnapshot != null || nextAi != null) {
+        _applySettings(
+          settingsSnapshot == null ? settings : {...settingsSnapshot},
+        );
+      }
+      if (serversChanged || selectionChanged) {
+        _applyServers(serverSnapshot, selection: selection);
+      } else if (!_disposed) {
+        notifyListeners();
+      }
     });
   }
 
@@ -376,13 +430,17 @@ class AppState extends ChangeNotifier {
     _applyServers(next);
   }
 
-  void _applyServers(List<Server> next) {
+  void _applyServers(
+    List<Server> next, {
+    ({String? previous, String? next})? selection,
+  }) {
     final previous = active;
     final retained = Set<Server>.identity()..addAll(next);
     for (final old in servers) {
       if (!retained.contains(old)) _apis.remove(old)?.close();
     }
     servers = next;
+    if (selection != null) activeId = selection.next;
     if (!identical(previous, active)) trakt.select();
     revision++;
     if (!_disposed) notifyListeners();
@@ -399,6 +457,44 @@ class AppState extends ChangeNotifier {
     bool registerDevice = false,
   }) async {
     final baseRevision = revision;
+    final server = await authenticateServer(
+      name: name,
+      address: address,
+      protocol: protocol,
+      username: username,
+      password: password,
+      scope: scope,
+      existing: existing,
+      registerDevice: registerDevice,
+    );
+    scope.check();
+    final next = [...servers];
+    final index = next.indexWhere((s) => s.id == server.id);
+    if (index < 0) {
+      next.add(server);
+    } else {
+      next[index] = server;
+    }
+    await saveServers(
+      next,
+      expectedRevision: existing != null ? baseRevision : null,
+    );
+    await select(server);
+    return server;
+  }
+
+  /// Login can be staged on the TV without changing the active account.
+  Future<Server> authenticateServer({
+    required String name,
+    required String address,
+    required String protocol,
+    required String username,
+    required String password,
+    required RequestScope scope,
+    Server? existing,
+    bool registerDevice = false,
+  }) async {
+    scope.check();
     final entry = normalizeAddress(address).toString();
     final mediaEntry = normalizeAddress(address, stripWebPath: true).toString();
     final sameEntry =
@@ -412,6 +508,14 @@ class AppState extends ChangeNotifier {
             newProtocol: protocol,
             stripWebPath: true,
           ).toString();
+    final reuse =
+        existing != null && !registerDevice && !existing.importedSession;
+    final deviceId = reuse
+        ? existing.deviceId
+        : protocol == 'emby'
+        ? await _embyDeviceId(normalized, username, existing?.deviceId, scope)
+        : const Uuid().v4();
+    scope.check();
     final draft = Server(
       id: existing?.id ?? const Uuid().v4(),
       name: name,
@@ -421,9 +525,7 @@ class AppState extends ChangeNotifier {
       userName: username,
       token: '',
       authorizationOnly: sameEntry && existing.authorizationOnly,
-      deviceId: registerDevice || existing?.importedSession == true
-          ? const Uuid().v4()
-          : existing?.deviceId ?? const Uuid().v4(),
+      deviceId: deviceId,
       clientName: existing?.clientName ?? '',
     );
     final api = MediaApi(draft);
@@ -450,7 +552,7 @@ class AppState extends ChangeNotifier {
       metadata.close();
     }
     scope.check();
-    final server = Server(
+    return Server(
       id: draft.id,
       name: name.trim().isEmpty
           ? string(info['ServerName'], Uri.parse(normalized).host)
@@ -466,19 +568,41 @@ class AppState extends ChangeNotifier {
       version: string(info['Version']),
       remoteServerId: string(info['Id'], string(result['ServerId'])),
     );
-    final next = [...servers];
-    final index = next.indexWhere((s) => s.id == server.id);
-    if (index < 0) {
-      next.add(server);
-    } else {
-      next[index] = server;
-    }
-    await saveServers(
-      next,
-      expectedRevision: existing != null ? baseRevision : null,
+  }
+
+  // Emby administrators can approve a device after a denied login. Only a
+  // random installation namespace is stored before login. Including the old
+  // device in a replacement request keeps retries stable until the user saves.
+  Future<String> _embyDeviceId(
+    String address,
+    String username,
+    String? oldDevice,
+    RequestScope scope,
+  ) async {
+    const key = 'emby.device.namespace.v1';
+    const uuid = Uuid();
+    late String namespace;
+    await _enqueue(() async {
+      scope.check();
+      try {
+        final saved = await secure.read(key: key);
+        scope.check();
+        if (saved != null && Uuid.isValidUUID(fromString: saved)) {
+          namespace = saved;
+        } else {
+          namespace = uuid.v4();
+          await secure.write(key: key, value: namespace);
+        }
+      } on Cancelled {
+        rethrow;
+      } catch (_) {
+        throw PersistenceError('服务器连接保存失败');
+      }
+    });
+    return uuid.v5(
+      namespace,
+      jsonEncode([address, username.trim(), oldDevice]),
     );
-    await select(server);
-    return server;
   }
 
   String _userDataKey(Server server, String itemId) =>

@@ -31,7 +31,8 @@ void main() {
           .widget<TextButton>(find.widgetWithText(TextButton, '设置'))
           .focusNode!;
       expect(tab.hasPrimaryFocus, isTrue);
-      expect(find.byType(TvAction), findsNWidgets(appleTv ? 9 : 10));
+      expect(find.byType(TvAction), findsNWidgets(appleTv ? 10 : 11));
+      expect(find.text('远程配置'), findsOneWidget);
       expect(find.text('手势'), findsNothing);
       expect(find.text('视频'), appleTv ? findsNothing : findsOneWidget);
 

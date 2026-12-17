@@ -18,7 +18,8 @@ import video_player_tvos
       switch call.method {
       case "appInfo":
         let info = Bundle.main.infoDictionary
-        result(["version": info?["CFBundleShortVersionString"] as? String ?? "—",
+        result(["device": UIDevice.current.name,
+                "version": info?["CFBundleShortVersionString"] as? String ?? "—",
                 "build": info?["CFBundleVersion"] as? String ?? "—"])
       case "openRepository":
         let link = URL(string: "https://github.com/eater-altria/Jellume")!

@@ -166,7 +166,10 @@ class MainActivity : FlutterActivity() {
                     @Suppress("DEPRECATION")
                     val info = packageManager.getPackageInfo(packageName, 0)
                     val build = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
-                    result.success(mapOf("version" to info.versionName, "build" to build.toString()))
+                    val device = if (isTelevision()) runCatching {
+                        android.provider.Settings.Global.getString(contentResolver, "device_name")
+                    }.getOrNull() ?: Build.MODEL else Build.MODEL
+                    result.success(mapOf("version" to info.versionName, "build" to build.toString(), "device" to device))
                 } else if (call.method == "openRepository" || call.method == "openDiscussion" || call.method == "openTraktActivation") {
                     val link = if (call.method == "openRepository") {
                         android.net.Uri.parse("https://github.com/eater-altria/Jellume")

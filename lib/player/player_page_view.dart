@@ -474,11 +474,8 @@ extension _PlayerPageView on _PlayerPageState {
                                             },
                                       onRewind:
                                           !switching &&
-                                              (_tv ||
-                                                  s.app.flag(
-                                                    'showSkipButtons',
-                                                  ) ||
-                                                  c.maxWidth > 600)
+                                              (s.app.flag('showSkipButtons') ||
+                                                  (!_tv && c.maxWidth > 600))
                                           ? () {
                                               s.seek(
                                                 s.player.state.position -
@@ -491,11 +488,8 @@ extension _PlayerPageView on _PlayerPageState {
                                           : null,
                                       onForward:
                                           !switching &&
-                                              (_tv ||
-                                                  s.app.flag(
-                                                    'showSkipButtons',
-                                                  ) ||
-                                                  c.maxWidth > 600)
+                                              (s.app.flag('showSkipButtons') ||
+                                                  (!_tv && c.maxWidth > 600))
                                           ? () {
                                               s.seek(
                                                 s.player.state.position +

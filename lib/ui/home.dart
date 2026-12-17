@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/strings.dart';
 import '../core/api.dart';
 import '../core/models.dart';
+import '../core/state.dart';
 import '../core/pagination.dart';
 import '../core/home_controller.dart';
 import '../core/top_shelf.dart';
@@ -168,9 +169,13 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
                         trailing: s.id == server.id
                             ? const Icon(CupertinoIcons.checkmark)
                             : null,
-                        onTap: () {
-                          app.select(s);
+                        onTap: () async {
                           Navigator.pop(context);
+                          try {
+                            await app.select(s);
+                          } on PersistenceError {
+                            // The app displays the storage error.
+                          }
                         },
                       ),
                     ),

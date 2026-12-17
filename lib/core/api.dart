@@ -13,7 +13,24 @@ import 'subtitles.dart';
 import 'http_transport.dart';
 export 'http_transport.dart' show ApiException, Cancelled, RequestScope;
 
+/// A rejected sign-in has no expired saved session. Keep the HTTP status
+/// without passing server response text to the UI.
+final class LoginException extends ApiException {
+  const LoginException(super.status);
+
+  String get message => switch (status) {
+    401 => '登录失败，请检查用户名和密码（HTTP 401）',
+    403 => '服务器拒绝登录，请检查账号权限或设备授权（HTTP 403）',
+    429 => '登录请求过于频繁，请稍后再试（HTTP 429）',
+    _ => super.toString(),
+  };
+
+  @override
+  String toString() => message;
+}
+
 String readableError(Object error, [AppStrings strings = AppStrings.source]) {
+  if (error is LoginException) return strings.text(error.message);
   if (error is ApiException) {
     return strings.text(
       error.status == 401 || error.status == 403
@@ -190,13 +207,21 @@ class MediaApi {
     String password,
     RequestScope scope,
   ) async {
-    final result = object(
-      await post(
-        '/Users/AuthenticateByName',
-        body: {'Username': username, 'Pw': password, 'Password': password},
-        scope: scope,
-      ),
-    );
+    final Json result;
+    try {
+      result = object(
+        await post(
+          '/Users/AuthenticateByName',
+          body: {'Username': username, 'Pw': password, 'Password': password},
+          scope: scope,
+        ),
+      );
+    } on ApiException catch (error) {
+      if (const {401, 403, 429}.contains(error.status)) {
+        throw LoginException(error.status);
+      }
+      rethrow;
+    }
     if (string(object(result['User'])['Id']).trim().isEmpty ||
         string(result['AccessToken']).trim().isEmpty) {
       throw const FormatException('服务器登录响应无效');

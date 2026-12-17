@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/strings.dart';
 import 'components.dart';
+import 'remote_configuration.dart';
 import 'tv_mode.dart';
 
 enum DisconnectedTab { home, servers, search }
@@ -142,12 +143,35 @@ class DisconnectedPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 32),
-            Builder(
-              builder: (trigger) => FilledButton(
-                style: FilledButton.styleFrom(minimumSize: const Size(200, 52)),
-                onPressed: () => onAdd(trigger),
-                child: Text(context.tr('添加服务器')),
-              ),
+            Wrap(
+              spacing: 16,
+              runSpacing: 12,
+              children: [
+                Builder(
+                  builder: (trigger) => FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(200, 52),
+                    ),
+                    onPressed: () => onAdd(trigger),
+                    child: Text(context.tr('添加服务器')),
+                  ),
+                ),
+                if (tab == DisconnectedTab.servers &&
+                    TvMode.isTelevision(context))
+                  OutlinedButton.icon(
+                    style: ButtonStyle(
+                      minimumSize: const WidgetStatePropertyAll(Size(200, 52)),
+                      side: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.focused)
+                            ? BorderSide(color: tvFocusColor(theme), width: 3)
+                            : null,
+                      ),
+                    ),
+                    onPressed: () => RemoteConfigurationPage.open(context),
+                    icon: const Icon(Icons.qr_code_2),
+                    label: Text(context.tr('使用手机配置')),
+                  ),
+              ],
             ),
           ],
         ),

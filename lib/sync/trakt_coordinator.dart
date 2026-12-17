@@ -106,6 +106,8 @@ class TraktCoordinator extends ChangeNotifier {
   Future<void> _sending = Future.value();
   final _sessions = <String, TraktPlayback>{};
   bool get enabled => _store?.enabled == true;
+  bool get recordPreference => _store?.record ?? true;
+  bool get resumePreference => _store?.resume ?? true;
   bool get record => enabled && _store!.record;
   bool get resume => enabled && _store!.resume;
   int get pending => _store?.pending.length ?? 0;

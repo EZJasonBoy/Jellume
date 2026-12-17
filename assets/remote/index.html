@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="referrer" content="same-origin" />
+    <title>Jellume</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path
+            d="M7 7Q7 1 12 4L27 13Q32 16 27 19L12 28Q7 31 7 25Z"
+            stroke="currentColor"
+            stroke-width="2.6"
+          />
+          <path d="M12 11Q12 9 14 10L22 15Q24 16 22 17L14 22Q12 23 12 21Z" fill="currentColor" />
+        </svg>
+        Jellume
+      </div>
+      <div id="peer"></div>
+    </header>
+    <nav hidden></nav>
+    <main>
+      <div class="startup" role="status">
+        <span class="loader"></span>
+        <p class="slow">请重新扫描电视上的二维码</p>
+      </div>
+    </main>
+    <footer hidden></footer>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

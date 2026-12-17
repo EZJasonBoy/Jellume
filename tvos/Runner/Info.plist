@@ -15,7 +15,7 @@
     <true/>
   </dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Connect to your Jellyfin, Emby and WebDAV servers on the local network.</string>
+  <string>Connect to your Jellyfin, Emby and WebDAV servers and let your phone configure this Apple TV on the local network.</string>
   <key>CFBundleExecutable</key>
   <string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key>

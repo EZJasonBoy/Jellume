@@ -31,6 +31,17 @@ const tvBackCacheSetting = 'tvBackCacheMiB';
 const tvForwardCacheDefault = 128;
 const tvBackCacheDefault = 32;
 
+const accentPresets = [
+  0xffffffff,
+  0xff0a84ff,
+  0xff30b0c7,
+  0xff34c759,
+  0xffbf5af2,
+  0xffff6482,
+  0xffff453a,
+  0xff7d7aff,
+];
+
 const defaultAppSettings = <String, dynamic>{
   'accentColor': 0xffffffff,
   'themeMode': 'system',

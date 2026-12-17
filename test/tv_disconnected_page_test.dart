@@ -43,6 +43,14 @@ void main() {
 
       final add = find.widgetWithText(FilledButton, '添加服务器');
       expect(focused(find.widgetWithText(TextButton, '服务器')), isTrue);
+      final remote = find.widgetWithText(OutlinedButton, '使用手机配置');
+      expect(remote, findsOneWidget);
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(focused(add), isTrue);
+      await press(LogicalKeyboardKey.arrowRight);
+      expect(focused(remote), isTrue);
+      await press(LogicalKeyboardKey.arrowUp);
+      expect(focused(find.widgetWithText(TextButton, '服务器')), isTrue);
       await press(LogicalKeyboardKey.arrowLeft);
       Rect? firstPanel;
       for (final title in ['故事，从连接开始', '连接你的媒体世界', '还没有连接服务器']) {
@@ -57,6 +65,7 @@ void main() {
         expect(tester.getTopLeft(heading).dx, tester.getTopLeft(add).dx);
         if (title != '还没有连接服务器') {
           expect(find.byType(TvKeyboardTarget), findsNothing);
+          expect(remote, title == '连接你的媒体世界' ? findsOneWidget : findsNothing);
           await press(LogicalKeyboardKey.arrowRight);
         }
       }

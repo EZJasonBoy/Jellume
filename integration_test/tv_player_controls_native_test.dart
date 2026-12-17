@@ -155,6 +155,28 @@ void main() {
     await waitFor('pause on the video', () => !session().player.state.playing);
     await press(LogicalKeyboardKey.arrowDown);
     expect(playFocused(), isTrue);
+    expect(button('快退 15 秒'), findsNothing);
+    expect(button('快进 15 秒'), findsNothing);
+    await press(LogicalKeyboardKey.goBack);
+    expect(transport, findsNothing);
+    final start = session().player.state.position;
+    await press(LogicalKeyboardKey.arrowRight);
+    await waitFor(
+      'remote seek with buttons hidden',
+      () =>
+          session().player.state.position > start + const Duration(seconds: 5),
+    );
+    await press(LogicalKeyboardKey.arrowLeft);
+    await waitFor(
+      'remote rewind with buttons hidden',
+      () =>
+          session().player.state.position < start + const Duration(seconds: 5),
+    );
+    await app.setSetting('showSkipButtons', true);
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(playFocused(), isTrue);
+    expect(button('快退 15 秒'), findsOneWidget);
+    expect(button('快进 15 秒'), findsOneWidget);
     expect(find.byType(BatteryIcon), findsNothing);
     expect(button('DLNA 投屏'), findsNothing);
     expect(button('关闭播放'), findsOneWidget);

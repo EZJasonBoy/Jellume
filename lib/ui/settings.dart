@@ -14,6 +14,7 @@ import '../core/models.dart';
 import '../core/direct_update.dart';
 import '../core/distribution.dart';
 import 'link_qr.dart';
+import 'remote_configuration.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
 import '../player/playback_fullscreen.dart';
@@ -152,6 +153,10 @@ class SettingsPage extends StatelessWidget {
   final DistributionPolicy? distribution;
   const SettingsPage({super.key, this.bottomInset = 0, this.distribution});
   void _openGroup(BuildContext context, String group) {
+    if (group == 'remote') {
+      RemoteConfigurationPage.open(context);
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute<void>(
@@ -162,9 +167,13 @@ class SettingsPage extends StatelessWidget {
   }
 
   Widget _tvGrid(BuildContext context) {
-    final groups = settingGroups.entries
-        .where((entry) => _available(context, entry.key))
-        .toList();
+    final groups = [
+      for (final entry in settingGroups.entries) ...[
+        if (entry.key == 'about' && TvMode.isTelevision(context))
+          const MapEntry('remote', ('远程配置', CupertinoIcons.qrcode)),
+        if (_available(context, entry.key)) entry,
+      ],
+    ];
     final theme = Theme.of(context).textTheme;
     final scaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(

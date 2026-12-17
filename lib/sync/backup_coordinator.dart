@@ -101,6 +101,7 @@ class BackupCoordinator {
       nextSettings: settings.included ? settings.settings : null,
       expectedRevision: _revision,
       expectedSettingsRevision: _settingsRevision,
+      scope: scope,
     );
     return failures;
   }

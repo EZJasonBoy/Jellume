@@ -4,16 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'tv_mode.dart';
 
-const accentPresets = [
-  0xffffffff,
-  0xff0a84ff,
-  0xff30b0c7,
-  0xff34c759,
-  0xffbf5af2,
-  0xffff6482,
-  0xffff453a,
-  0xff7d7aff,
-];
+export '../core/models.dart' show accentPresets;
 
 Color contrastingForeground(Color background) =>
     background.computeLuminance() > .179 ? Colors.black : Colors.white;

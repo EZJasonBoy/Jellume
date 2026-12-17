@@ -76,9 +76,17 @@ class ServersPage extends StatelessWidget {
             ),
           ),
           trailing: tv ? Text(server.label) : menu,
-          onTap: () {
-            app.select(server);
-            open(server);
+          onTap: () async {
+            try {
+              await app.select(server);
+            } on PersistenceError {
+              return; // The app displays the storage error.
+            }
+            if (context.mounted &&
+                ModalRoute.isCurrentOf(context) == true &&
+                identical(app.active, server)) {
+              open(server);
+            }
           },
         );
         return Padding(
