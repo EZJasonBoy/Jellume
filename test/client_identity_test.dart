@@ -56,6 +56,7 @@ void main() {
   late Object authResult;
   late int loginStatus, publicStatus;
   late bool redirectLogin;
+  String? failureText;
   Completer<void>? publicEntered, publicRelease;
   const password = 'fixture password "中文"';
 
@@ -77,6 +78,7 @@ void main() {
     };
     loginStatus = publicStatus = 200;
     redirectLogin = false;
+    failureText = null;
     publicEntered = publicRelease = null;
     fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     origin = 'http://127.0.0.1:${fixture.port}';
@@ -96,7 +98,7 @@ void main() {
         if (redirectLogin) {
           req.response.headers.set('location', '/redirect-target');
         }
-        req.response.write(jsonEncode(authResult));
+        req.response.write(failureText ?? jsonEncode(authResult));
       } else if (req.uri.path.endsWith('/System/Info/Public')) {
         publicEntered?.complete();
         await publicRelease?.future;
@@ -360,6 +362,94 @@ void main() {
     expect(calls.length, 2);
     expect(app.servers, isEmpty);
     expect(await app.secure.read(key: 'servers'), isNull);
+  });
+
+  String loginDevice(WireCall call) => RegExp(r'DeviceId="([^"]+)"')
+      .firstMatch(call.headers['x-emby-authorization']!)!
+      .group(1)!;
+
+  Future<ApiException> rejected(Future<Server> login) async {
+    try {
+      await login;
+      fail('Expected a rejected login');
+    } on ApiException catch (error) {
+      return error;
+    }
+  }
+
+  test('an Emby approval still matches after a retry and app restart', () async {
+    loginStatus = 403;
+    failureText = 'User is not allowed access from this device.';
+    final error = await rejected(connect('emby'));
+    expect(calls, hasLength(1));
+    final denied = loginDevice(calls.single);
+    expect(app.servers, isEmpty);
+    expect(await app.secure.read(key: 'servers'), isNull);
+    final saved = await app.secure.readAll();
+    expect(saved.toString(), isNot(contains(password)));
+    expect(saved.toString(), isNot(contains(origin)));
+    expect(saved.toString(), isNot(contains('tester')));
+    app.dispose();
+    app = AppState(await SharedPreferences.getInstance());
+    await app.load();
+    loginStatus = 200;
+    failureText = null;
+    final server = await connect('emby', path: '/proxy/emby/');
+    expect(loginDevice(calls[1]), denied);
+    expect(server.deviceId, denied);
+    expect(calls.where((c) => c.method == 'POST'), hasLength(2));
+    expect(readableError(error), contains('设备'));
+    expect(readableError(error), isNot(contains('请重新登录')));
+  });
+
+  test('new Emby devices are scoped to a server path and a local account', () async {
+    loginStatus = 403;
+    await rejected(connect('emby'));
+    await rejected(connect('emby', path: '/other'));
+    await rejected(app.connect(
+      name: '',
+      address: '$origin/proxy',
+      protocol: 'emby',
+      username: 'another-user',
+      password: password,
+      scope: RequestScope(),
+    ));
+    await rejected(connect('emby', path: '/proxy/web/index.html'));
+    expect(calls, hasLength(4));
+    expect(calls.take(3).map(loginDevice).toSet(), hasLength(3));
+    expect(loginDevice(calls.last), loginDevice(calls.first));
+  });
+
+  test('a denied registration preserves the active local device and session', () async {
+    final original = await connect('emby');
+    final snapshot = await app.secure.read(key: 'servers');
+    loginStatus = 403;
+    await rejected(connect('emby', existing: original, registerDevice: true));
+    final pending = loginDevice(calls.last);
+    expect(pending, isNot(original.deviceId));
+    await rejected(connect('emby', existing: original, registerDevice: true));
+    expect(loginDevice(calls.last), pending);
+    await rejected(connect('emby', existing: original));
+    expect(loginDevice(calls.last), original.deviceId);
+    expect(app.active, same(original));
+    expect(await app.secure.read(key: 'servers'), snapshot);
+  });
+
+  test('login errors never echo the server body or encourage repeated logins', () async {
+    for (final status in [401, 403, 429]) {
+      loginStatus = status;
+      failureText = 'Proxy restriction: synthetic-secret, $origin';
+      final before = calls.length;
+      final error = await rejected(connect('emby'));
+      expect(calls.length, before + 1);
+      expect(error.status, status);
+      for (final message in [readableError(error), error.toString()]) {
+        expect(message, contains('HTTP $status'));
+        expect(message, isNot(contains('请重新登录')));
+        expect(message, isNot(contains('synthetic-secret')));
+        expect(message, isNot(contains(origin)));
+      }
+    }
   });
 
   test(
