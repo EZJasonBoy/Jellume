@@ -16,6 +16,7 @@ import '../core/playback_quality.dart';
 import '../sync/trakt_coordinator.dart';
 import '../ui/trakt_resume.dart';
 import '../ui/components.dart';
+import '../ui/http_confirmation.dart';
 import '../ui/playback_glass.dart';
 import '../ui/detail.dart';
 import '../ui/theme.dart';
@@ -621,6 +622,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
+  String? _approvedDanmakuAddress;
+
   Future<void> loadDanmaku({Json? choice, bool search = false}) async {
     final s = session!;
     final service = danmakuService;
@@ -653,6 +656,29 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       } else {
         final base = s.app.text('danmakuApiUrl');
         if (base.isEmpty) throw const FormatException('请先在设置 → 弹幕中填写 API 地址');
+        final endpoint = normalizeAddress(base);
+        if (endpoint.scheme == 'http' && _approvedDanmakuAddress != base) {
+          // Automatic matching can start in didChangeDependencies.
+          await WidgetsBinding.instance.endOfFrame;
+          work.check();
+          if (!mounted || exiting || s.app.active != widget.server) {
+            throw const Cancelled();
+          }
+          final accepted = await confirmHttp(
+            context,
+            endpoint.origin,
+            warning: '连接到 {0} 时，视频文件名和搜索内容可能被截获。建议改用 HTTPS。是否继续？',
+          );
+          work.check();
+          if (!mounted ||
+              exiting ||
+              s.app.active != widget.server ||
+              s.app.text('danmakuApiUrl') != base ||
+              !accepted) {
+            throw const Cancelled();
+          }
+          _approvedDanmakuAddress = base;
+        }
         final selected =
             choice ?? (search ? null : await service.match(base, media));
         if (selected != null) {

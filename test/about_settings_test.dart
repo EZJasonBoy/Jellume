@@ -67,8 +67,9 @@ void main() {
     expect(calls, ['abis', 'openRelease']);
   });
 
-  for (final tv in [false, true]) {
-    testWidgets('About shows installed version and opens discussion (TV $tv)', (
+  for (final mode in ['mobile', 'Android TV', 'Apple TV']) {
+    final tv = mode != 'mobile';
+    testWidgets('About shows version and opens public links ($mode)', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -76,10 +77,15 @@ void main() {
       addTearDown(app.dispose);
       const device = MethodChannel('app.altriayu.jellume/device');
       final messenger = tester.binding.defaultBinaryMessenger;
+      final urls = <String>[];
       var launches = 0, repositories = 0;
       messenger.setMockMethodCallHandler(device, (call) async {
         if (call.method == 'appInfo') {
           return {'version': '9.8.7', 'build': '765'};
+        }
+        if (call.method == 'openLegalPage') {
+          urls.add(call.arguments as String);
+          return urls.length == 1;
         }
         if (call.method == 'openRepository') {
           repositories++;
@@ -98,6 +104,7 @@ void main() {
           state: app,
           child: TvMode(
             enabled: tv,
+            appleTv: mode == 'Apple TV',
             child: MaterialApp(
               home: Scaffold(
                 body: tv
@@ -166,6 +173,42 @@ void main() {
         expect(find.byType(AlertDialog), findsNothing);
         expect(FocusManager.instance.primaryFocus, action);
       }
+      for (final (label, path) in [('隐私政策', 'privacy'), ('使用条款', 'terms')]) {
+        final url = 'https://jellume.altriayu.uk/$path';
+        if (tv) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        } else {
+          await tester.ensureVisible(find.text(label));
+        }
+        await tester.pumpAndSettle();
+        final origin = FocusManager.instance.primaryFocus;
+        if (tv) {
+          await tester.sendKeyEvent(
+            LogicalKeyboardKey.select,
+            platform: 'android',
+          );
+        } else {
+          await tester.tap(find.text(label));
+        }
+        await tester.pumpAndSettle();
+        if (tv || path == 'terms') {
+          expect(find.text(url), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          if (tv) expect(FocusManager.instance.primaryFocus, origin);
+        } else {
+          expect(find.byType(GlassConfirmation), findsNothing);
+        }
+      }
+      expect(
+        urls,
+        tv
+            ? isEmpty
+            : [
+                'https://jellume.altriayu.uk/privacy',
+                'https://jellume.altriayu.uk/terms',
+              ],
+      );
     });
   }
 }

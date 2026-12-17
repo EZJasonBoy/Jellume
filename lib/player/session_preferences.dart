@@ -95,8 +95,10 @@ extension SessionPreferences on PlaybackSession {
     try {
       final ai = preset.choices.any((c) => c.target != null);
       if (ai && !preset.authorized) return;
-      final service = ai ? preset.service(await AiSettings(app).load()) : null;
-      if (ai && service == null ||
+      final store = AiSettings(app);
+      final saved = ai ? preset.service(await store.load()) : null;
+      final service = saved == null ? null : store.authorized(saved);
+      if (ai && (service == null || preset.consentId != service.consentId) ||
           !remembersSeasonSubtitles ||
           generation != _generation ||
           revision != _subtitleGeneration ||
@@ -108,6 +110,7 @@ extension SessionPreferences on PlaybackSession {
         final current = savedCaptions;
         if (current == null ||
             !current.authorized ||
+            current.consentId != preset.consentId ||
             current.serviceId != preset.serviceId ||
             !listEquals(current.choices, preset.choices)) {
           return;

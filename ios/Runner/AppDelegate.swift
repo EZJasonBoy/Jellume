@@ -24,6 +24,14 @@ import UIKit
         let info = Bundle.main.infoDictionary
         result(["version": info?["CFBundleShortVersionString"] as? String ?? "—",
                 "build": info?["CFBundleVersion"] as? String ?? "—"])
+      case "openLegalPage":
+        guard let raw = call.arguments as? String,
+              ["https://jellume.altriayu.uk/privacy", "https://jellume.altriayu.uk/terms"].contains(raw),
+              let link = URL(string: raw) else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(link, options: [:]) { result($0) }
       case "openRepository":
         let link = URL(string: "https://github.com/eater-altria/Jellume")!
         UIApplication.shared.open(link, options: [:]) { result($0) }

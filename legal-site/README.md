@@ -2,9 +2,14 @@
 
 双语静态网站，使用 Cloudflare Workers Static Assets，目标域名为 `jellume.altriayu.uk`。只上传生成的 `dist/`；不上传 Flutter 工程、配置凭据或用户资料。没有网站账号、表单、脚本、广告或主动设置的 Cookie。
 
-2026-10-23 已通过 CLI 发布到 [首页](https://jellume.altriayu.uk/)、[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)。公开开发者与邮箱已由运营者确认为 Altria Yu / `yualtria3@gmail.com`。已验证公共 DNS 及真实 Cloudflare 端点的 HTTPS 200；本机代理存在建站前旧解析时，普通浏览器连接可能需等待缓存更新。远端 Git 自动构建尚未连接。
+站点包括[首页](https://jellume.altriayu.uk/)、[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)。公开开发者与邮箱已由运营者确认为 Altria Yu / `yualtria3@gmail.com`。2026-12-18 已将三页中英文修订发布到 Cloudflare，版本为 `7f04b99b-ecc1-4f53-acb2-33408b9b7a5a`。已通过 HTTPS 核对线上三页和站点地图与本地构建一致，双语目录锚点、日期及 404 响应正常。
 
-2026-10-25 已同步并发布中英文七天免费体验说明：Apple 确认零元领取后开始，连续 7×24 小时，不自动续费或扣费，恢复与重装不重置，到期后需手动买断。生产构建与 Wrangler dry-run 通过；首次发布出现 Cloudflare API 10013，重试成功，浏览器已核对在线条款更新日期和七天体验正文。
+## 本次修订与核对重点
+
+- Google Drive 可选登录的披露依据 [Google 登录说明](https://developers.google.com/identity/sign-in/ios/app-privacy) 和 iOS GoogleSignIn 10.1.0 的隐私清单。升级 SDK 时，复核账号信息、设备标识、分析用途和 IP 估算位置，并与应用读取邮箱和访问 `drive.appdata` 的行为分开说明。
+- 各平台、各渠道的新版均免费。七天体验、永久解锁、订阅、恢复购买和 RevenueCat 仅作旧版说明。保留原交易权益与退款查询途径，不承诺自动退款或取消订阅。
+- 新版媒体服务器与 WebDAV 连接默认使用 HTTPS。公网 IP 和域名必须使用 HTTPS，只有局域网私有 IP 字面量和回环 IP 可显式使用 HTTP。AI 仅允许本机回环 IP 且无 API 密钥时使用 HTTP。发布前对照 `lib/core/network_policy.dart` 和实际发行版本核验。旧版规则可能不同。
+- 对照各平台权限和功能，检查 AI 字幕、Trakt、在线字幕、弹幕、云备份、投屏、电视配对、Top Shelf 预览、文件分享、外部链接和 Android 自发行版更新说明。
 
 ## 内容与构建
 
@@ -12,7 +17,7 @@
 - `site.json`：经确认可公开的开发者名称、联系邮箱及政策更新日期。不是 Cloudflare 登录邮箱或凭据配置。
 - `public/`：样式、安全响应头及 robots 文件。
 - `wrangler.jsonc`：静态资源目录与自定义域名配置。
-- `../assets/branding/jellume-icon.png`：沿用应用现有 Logo。
+- 本地预览和发布均使用 `public/icon.png`，交付源码时需包含此文件。
 
 在本目录运行：
 
@@ -23,7 +28,9 @@ npm run check
 npm run dev
 ```
 
-生产构建要求 `site.json` 已填写确认公开的开发者名称和有效联系邮箱；缺少时失败，防止误发布占位联系信息。内容应随应用实际功能更新，并由运营者核对适用的商店披露及法律要求。仅本地排版预览可以执行 `node scripts/build.mjs --preview`，页面会显示草稿提示，不应发布该产物。`npm run deploy` 会重新执行生产构建，不能跳过上述校验。
+本地预览和发布共用同一份中英文正文和图标。构建会检查公开开发者名称和邮箱格式。`site.json` 中的 `homeUpdated`、`privacyUpdated` 和 `termsUpdated` 分别对应首页、隐私政策和使用条款的日期。修改正文时同步更新相应日期，核对页面和 `dist/sitemap.xml`。
+
+`npm run check` 重新构建并运行 Wrangler dry-run，不发布。用 `npm run dev` 在 `http://127.0.0.1:8787` 检查首页、双语目录锚点、退款链接、Trakt 声明、窄屏排版和 404 页面。运营者核对商店披露和法律要求并确认发布后，再执行部署命令。
 
 ## Cloudflare CLI 部署
 
@@ -46,9 +53,9 @@ npm run deploy
 | Root directory | `legal-site` |
 | Build command | `npm ci && npm run build` |
 | Deploy command | `npx wrangler deploy` |
-| Watch paths | `legal-site/**` 和 `assets/branding/jellume-icon.png` |
+| Watch paths | `legal-site/**` |
 
-构建环境需要能读取整个仓库中的品牌资源，且 Node.js 版本满足 Wrangler 要求。本目录锁定 Wrangler 版本，并提交 `package-lock.json`。此说明不代表已连接远端 Git 仓库或启用自动构建；本次以 CLI 直接部署为目标。
+构建环境的 Node.js 版本需满足 Wrangler 要求。本目录锁定 Wrangler 版本，并提交 `package-lock.json`。此说明不代表已连接远端 Git 仓库或启用自动构建。
 
 ## 商店资料
 
@@ -57,5 +64,3 @@ npm run deploy
 提供 Trakt 功能的版本需在商店描述中保留以下英文声明，详见 [Trakt API 使用政策](https://developer.trakt.tv/docs/api-use-policy)。应用内声明位于「设置 → 通用 → Trakt」，官网声明位于 [Jellume 首页](https://jellume.altriayu.uk/#trakt)，数据处理说明见[隐私政策](https://jellume.altriayu.uk/privacy)。
 
 Jellume uses Trakt but is not endorsed or certified by Trakt.
-
-`site.json` 中的 `privacyUpdated` 单独控制隐私政策和首页的更新日期，使用条款沿用 `updated`。2026 年 12 月的 Trakt 网站更新保留了当时线上版本的购买和使用条款。仓库里的免费版文案与线上版本有差异，下次整站部署前请核对发布计划。

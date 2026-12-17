@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/distribution.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
@@ -747,6 +748,62 @@ void main() {
     expect(find.text('128'), findsOneWidget);
     expect(find.text('32'), findsOneWidget);
   });
+
+  for (final appleTv in [true, false]) {
+    testWidgets(
+      'TV remote can edit all four identity fields and return to the trigger (Apple TV $appleTv)',
+      (tester) async {
+        final app = await _openTvPage(
+          tester,
+          const SettingsDetail(group: 'general'),
+          appleTv: appleTv,
+        );
+        final target = _tvField('自定义 UA');
+        final module = find.byKey(const ValueKey('setting/defaultModule'));
+        await _focusControl(tester, module);
+        await _key(tester, LogicalKeyboardKey.arrowDown);
+        final entry = find.widgetWithText(ListTile, '客户端标识');
+        expect(_hasFocus(entry), isTrue);
+        await _key(tester, LogicalKeyboardKey.select);
+        expect(_hasFocus(target), isTrue);
+        await _editWithRemote(tester, '自定义 UA', 'MyTV/2.0');
+        expect(app.text(customUserAgentSetting), 'MyTV/2.0');
+        await _key(tester, LogicalKeyboardKey.select);
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextField),
+          ),
+          'discard',
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_hasFocus(target), isTrue);
+        expect(app.text(customUserAgentSetting), 'MyTV/2.0');
+        await _editWithRemote(tester, '自定义 UA', '');
+        expect(app.text(customUserAgentSetting), isEmpty);
+        for (final field in IdentityField.values.skip(1)) {
+          await _key(tester, LogicalKeyboardKey.arrowDown);
+          expect(_hasFocus(_tvField(field.label)), isTrue);
+          await _editWithRemote(tester, field.label, 'TV-${field.name}');
+          expect(app.text(field.key), 'TV-${field.name}');
+        }
+        for (final field in IdentityField.values.reversed.skip(1)) {
+          await _key(tester, LogicalKeyboardKey.arrowUp);
+          expect(_hasFocus(_tvField(field.label)), isTrue);
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_hasFocus(entry), isTrue);
+        await _key(tester, LogicalKeyboardKey.arrowDown);
+        expect(_hasFocus(find.widgetWithText(ListTile, 'Trakt')), isTrue);
+        await _key(tester, LogicalKeyboardKey.arrowUp);
+        expect(_hasFocus(entry), isTrue);
+        await _key(tester, LogicalKeyboardKey.arrowUp);
+        expect(_hasFocus(module), isTrue);
+      },
+    );
+  }
 
   testWidgets('TV danmaku settings can move from the URL to the slider', (
     tester,

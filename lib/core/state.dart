@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'api.dart';
+import 'client_identity.dart';
 import 'models.dart';
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
@@ -74,13 +75,24 @@ class AppState extends ChangeNotifier {
   bool flag(String key) => settings[key] == true;
   double value(String key) => number(settings[key], number(defaults[key]));
   String text(String key) => string(settings[key], string(defaults[key]));
-  Server? get active =>
+  Server? get selectedServer =>
       servers.where((s) => s.id == activeId).firstOrNull ?? servers.firstOrNull;
+  Server? get active {
+    final server = selectedServer;
+    if (server == null || server.needsHttpConsent || server.blockedHttp) {
+      return null;
+    }
+    return server;
+  }
+  late final clientIdentity = ClientIdentity(text);
+  MediaApi _createApi(Server server) =>
+      MediaApi(server, identity: clientIdentity);
   MediaApi api(Server server) =>
-      _apis.putIfAbsent(server, () => MediaApi(server));
+      _apis.putIfAbsent(server, () => _createApi(server));
   @override
   void dispose() {
     _disposed = true;
+    _aiScope.cancel();
     trakt.dispose();
     for (final api in _apis.values) {
       api.close();
@@ -129,6 +141,13 @@ class AppState extends ChangeNotifier {
       final migratedCache = migrateCacheSettings(loadedSettings);
       settings = {...defaults, ...loadedSettings};
       var migrated = settings.remove('audioBoost') != null || migratedCache;
+      for (final field in IdentityField.values) {
+        final normalized = field.normalize(settings[field.key]) ?? '';
+        if (normalized != settings[field.key]) {
+          settings[field.key] = normalized;
+          migrated = true;
+        }
+      }
       if (settings['accentColor'] == 0xffff9f0a) {
         settings['accentColor'] = defaults['accentColor'];
         migrated = true;
@@ -157,7 +176,7 @@ class AppState extends ChangeNotifier {
       if (list is List) {
         servers = list
             .whereType<Map>()
-            .map((s) => Server.fromJson(object(s)))
+            .map((s) => Server.fromStorage(object(s)))
             .toList();
       }
     }
@@ -184,6 +203,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setSetting(String key, Object value) => _enqueue(() async {
+    final field = IdentityField.byKey[key];
+    if (field != null) {
+      value = field.normalize(value) ?? (throw const FormatException('无效的配置项'));
+    }
+    if (key == 'danmakuApiUrl') {
+      final address = value;
+      if (address is! String) throw const FormatException('无效的配置项');
+      if (address.trim().isNotEmpty) normalizeAddress(address);
+      value = address.trim();
+    }
     if (settings[key] == value) return;
     await _changeSettings({...settings, key: value});
   });
@@ -222,6 +251,42 @@ class AppState extends ChangeNotifier {
   }
 
   static const _aiServicesKey = 'subtitle.ai.services.v1';
+  // Local permission is deliberately outside settings, backups and remote edits.
+  static const _aiConsentKey = 'subtitle.ai.consent.v1';
+  RequestScope _aiScope = RequestScope();
+  RequestScope get aiScope => _aiScope;
+  late String? _aiConsent = preferences.get(_aiConsentKey) as String?;
+  String? get aiConsent => _aiConsent;
+
+  Future<void> changeAiConsent(RequestScope expected, String? fingerprint) =>
+      _enqueue(() async {
+        expected.check();
+        if (expected != _aiScope || _disposed) throw const Cancelled();
+        await _writeAiConsent(
+          fingerprint == null ? null : '$fingerprint.${const Uuid().v4()}',
+        );
+      });
+
+  Future<void> _writeAiConsent(String? value) async {
+    _aiScope.cancel();
+    _aiScope = RequestScope();
+    _aiConsent = null;
+    if (value == null && preferences.get(_aiConsentKey) == null) return;
+    try {
+      final ok = value == null
+          ? await preferences.remove(_aiConsentKey)
+          : await preferences.setString(_aiConsentKey, value);
+      if (ok) {
+        _aiConsent = value;
+        return;
+      }
+    } catch (_) {
+      // The preferences cache may already reflect a failed write.
+    }
+    await preferences.reload();
+    throw PersistenceError('设置保存失败');
+  }
+
   static const _aiTargetKey = 'subtitle.ai.target';
   String? get aiTarget => preferences.get(_aiTargetKey) as String?;
 
@@ -234,6 +299,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> saveAiServices(String data) => _enqueue(() async {
+    await _writeAiConsent(null);
     await secure.write(key: _aiServicesKey, value: data);
     settingsRevision++;
   });
@@ -350,7 +416,7 @@ class AppState extends ChangeNotifier {
       scope?.check();
       if (revision != baseRevision ||
           (selection != null &&
-              (selection.previous != active?.id ||
+              (selection.previous != selectedServer?.id ||
                   (selection.next == null
                       ? serverSnapshot.isNotEmpty
                       : !serverSnapshot.any((s) => s.id == selection.next))))) {
@@ -392,6 +458,7 @@ class AppState extends ChangeNotifier {
           );
         }
         if (nextAi != null) {
+          await _writeAiConsent(null);
           await secure.write(key: _aiServicesKey, value: nextAi.services);
           await _writeAiTarget(nextAi.target);
         }
@@ -528,7 +595,7 @@ class AppState extends ChangeNotifier {
       deviceId: deviceId,
       clientName: existing?.clientName ?? '',
     );
-    final api = MediaApi(draft);
+    final api = _createApi(draft);
     final result = await api
         .login(username, password, scope)
         .whenComplete(api.close);
@@ -540,7 +607,7 @@ class AppState extends ChangeNotifier {
       'userName': string(user['Name']).trim().isEmpty ? username : user['Name'],
       'token': result['AccessToken'],
     });
-    final metadata = MediaApi(authenticated);
+    final metadata = _createApi(authenticated);
     var info = <String, dynamic>{};
     try {
       info = object(await metadata.get('/System/Info/Public', scope: scope));

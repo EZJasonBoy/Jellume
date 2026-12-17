@@ -58,4 +58,13 @@ if not (root / 'sync-audio.mp4').exists():
         '-t', '120', '-c:v', 'libx264', '-g', '10', '-c:a', 'aac', '-ac', '2',
         '-movflags', '+faststart', str(root / 'sync-audio.mp4'),
     ], check=True)
+
+hls = root / 'hls'
+hls.mkdir(exist_ok=True)
+subprocess.run([
+    'ffmpeg', '-y', '-loglevel', 'error', '-i', str(root / 'sample.mp4'),
+    '-t', '30', '-vf', 'scale=320:180', '-c:v', 'libx264', '-preset', 'ultrafast',
+    '-g', '48', '-c:a', 'aac', '-f', 'hls', '-hls_time', '2', '-hls_list_size', '0',
+    '-master_pl_name', 'master.m3u8', '-hls_segment_filename', 'seg%d.ts', 'video.m3u8',
+], cwd=hls, check=True)
 print('Synthetic fixture artwork and video prepared.')

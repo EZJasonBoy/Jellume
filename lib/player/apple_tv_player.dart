@@ -9,6 +9,7 @@ import 'package:video_player/video_player.dart' as av;
 
 import '../core/http_transport.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
 
 /// Only fixed stage names and numeric mpv errors cross the diagnostic boundary.
 class TvLocalFailure extends FormatException {
@@ -166,11 +167,19 @@ class AppleTvPlayer extends PlatformPlayer {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     if (playable is! Media) throw ArgumentError.value(playable);
+    final uri = Uri.parse(playable.uri);
+    // All external sources, including HTTPS HLS, must use the guarded relay.
+    if (uri.scheme != 'http' ||
+        !isLoopbackIp(uri.host) ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException();
+    }
     await stop();
     playbackRequested = play;
     if (useLocalDecoder) return _openLocal(playable, play);
     final controller = av.VideoPlayerController.networkUrl(
-      Uri.parse(playable.uri),
+      uri,
+      httpHeaders: playable.httpHeaders ?? const {},
       viewType: av.VideoViewType.platformView,
       // The shared session handles pauses when the app goes into the background.
       videoPlayerOptions: av.VideoPlayerOptions(allowBackgroundPlayback: true),

@@ -256,7 +256,7 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
               if (account == null && _login == null) ...[
                 _note(
                   context.tr(
-                    '连接后，Jellume 会向 Trakt 发送匹配影片的公开编号、播放进度和观看时间，并读取进度与近期观看记录。不会上传媒体文件或服务器登录信息。',
+                    '授权后，Jellume 会读取你的 Trakt 用户名和账号 ID。同步时，Jellume 会向 Trakt 发送匹配影片的公开编号、播放进度和观看时间，并读取进度与近期观看记录。不会上传媒体文件或服务器登录信息。',
                   ),
                 ),
                 if (profile != null)

@@ -116,6 +116,11 @@ void main() {
     (tester) async {
       final fixture = TraktFixture()..seed(linked: false);
       final app = await open(tester, fixture, large: true);
+      expect(find.textContaining('Trakt username and account ID'), findsOneWidget);
+      expect(find.textContaining('public IDs, progress and viewing times'), findsOneWidget);
+      expect(find.textContaining('progress and recent history'), findsOneWidget);
+      expect(find.textContaining('Sync will start for'), findsOneWidget);
+      expect(find.textContaining('separately for other server accounts'), findsOneWidget);
       final messenger = tester.binding.defaultBinaryMessenger;
       const device = MethodChannel('app.altriayu.jellume/device');
       MethodCall? activation;

@@ -41,7 +41,11 @@ private final class LocalDecoder {
   }
 
   func open(_ args: [String: Any], surfaceID: Int64) throws {
-    guard let url = args["uri"] as? String, let mpv = mpv_create() else {
+    guard let url = args["uri"] as? String,
+          let relay = URLComponents(string: url), relay.scheme == "http",
+          relay.host == "127.0.0.1", relay.port != nil,
+          relay.user == nil, relay.password == nil, relay.query == nil, relay.fragment == nil,
+          let mpv = mpv_create() else {
       throw LocalPlaybackError("create")
     }
     handle = mpv

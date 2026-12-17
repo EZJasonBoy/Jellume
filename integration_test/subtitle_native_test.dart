@@ -402,6 +402,10 @@ void main() {
       );
       await tester.ensureVisible(apply);
       await tester.tap(apply);
+      final allow = find.widgetWithText(TextButton, '允许');
+      await wait(() => allow.evaluate().isNotEmpty);
+      expect(aiRequests, isEmpty);
+      await tester.tap(allow);
       await wait(() => find.byType(SheetHeader).evaluate().length == 1);
       Navigator.of(tester.element(find.byType(PlayerPage))).pop();
       await wait(() => find.byType(SheetHeader).evaluate().isEmpty);

@@ -30,6 +30,7 @@ void main() {
       await app.load();
       final requests = <String>[];
       final embyDevices = <String>[];
+      final checks = <({String? ua, String? auth})>[];
       final media = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => media.close(force: true));
       String? saved;
@@ -59,6 +60,10 @@ void main() {
         } else if (path.endsWith('/System/Info/Public')) {
           value = {'ServerName': 'Local media', 'Version': '10.0'};
         } else if (path.endsWith('/Views')) {
+          checks.add((
+            ua: request.headers.value('user-agent'),
+            auth: request.headers.value('x-emby-authorization'),
+          ));
           value = {'Items': []};
         } else if (path == '/v1/models') {
           value = {
@@ -136,6 +141,16 @@ void main() {
       expect(app.servers.single.name, '家庭媒体库');
       expect(app.active?.userName, 'tester');
       expect(app.value('forwardSeconds'), 35);
+      expect(app.api(app.active!).userAgent, 'TV/1.0 (Browser)');
+      final auth = app.api(app.active!).authFields;
+      expect(auth['Client'], 'Web Test');
+      expect(auth['Device'], '客厅');
+      expect(auth['Version'], '4.5.6');
+      expect(checks.last.ua, 'TV/1.0 (Browser)');
+      expect(
+        checks.last.auth,
+        app.api(app.active!).headers['X-Emby-Authorization'],
+      );
       expect((await AiSettings(app).load()).single.model, 'demo-1');
       expect(saved, isNotNull);
       expect(saved, isNot(contains('synthetic-media-token')));

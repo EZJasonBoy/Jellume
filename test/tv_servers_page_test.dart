@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/servers.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -11,6 +12,87 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  testWidgets('blocked legacy server opens the editor without an HTTP override', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    app.servers = [
+      Server.fromStorage({
+        ...fixtureServer.toJson(),
+        'address': 'http://example.invalid:8096/private',
+        'httpApproved': true,
+      }),
+    ];
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: TvMode(
+          enabled: true,
+          child: MaterialApp(
+            theme: tvTheme(ThemeData()),
+            home: Scaffold(body: ServersPage(open: (_) => fail('blocked'))),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: 'android');
+    await tester.pumpAndSettle();
+    expect(find.byType(ServerForm), findsOneWidget);
+    expect(find.text(httpPolicyMessage), findsOneWidget);
+    expect(find.text('继续使用 HTTP'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(app.active, isNull);
+    expect(app.servers.single.token, fixtureServer.token);
+  });
+
+  testWidgets('legacy HTTP stays offline until approved with the remote', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    app.servers = [
+      Server.fromStorage({
+        ...fixtureServer.toJson(),
+        'address': 'http://192.168.1.2:8096/private',
+      }),
+    ];
+    final opened = <Server>[];
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: TvMode(
+          enabled: true,
+          child: MaterialApp(
+            theme: tvTheme(ThemeData()),
+            home: Scaffold(body: ServersPage(open: opened.add)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key, platform: 'android');
+      await tester.pumpAndSettle();
+    }
+
+    await press(LogicalKeyboardKey.select);
+    expect(find.textContaining('http://192.168.1.2:8096'), findsOneWidget);
+    expect(find.textContaining('/private'), findsNothing);
+    await press(LogicalKeyboardKey.select);
+    expect(app.active, isNull);
+    expect(opened, isEmpty);
+    await press(LogicalKeyboardKey.select);
+    await press(LogicalKeyboardKey.arrowRight);
+    await press(LogicalKeyboardKey.select);
+    expect(opened.single, app.active);
+    expect(app.active!.needsHttpConsent, isFalse);
+  });
+
   testWidgets('Server accounts, actions and add are reachable by remote', (
     tester,
   ) async {

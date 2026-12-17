@@ -51,6 +51,8 @@ class _SelectionFailure implements SharedPreferences {
   @override
   Object? get(String key) => base.get(key);
   @override
+  bool containsKey(String key) => base.containsKey(key);
+  @override
   Future<void> reload() => base.reload();
   @override
   Future<bool> remove(String key) => base.remove(key);
@@ -134,6 +136,24 @@ void main() {
     'servers': [for (final server in objects(state['servers'])) server['ref']],
   };
 
+  test('paired browser cannot approve AI requests on behalf of the TV', () async {
+    await AiSettings(app).save([ai]);
+    final state = await read();
+    for (final action in ['aiModels', 'aiTest']) {
+      await expectLater(
+        remote.handle(action, {
+          'revision': state['revision'],
+          'service': objects(state['services']).single,
+        }),
+        throwsA(isA<Cancelled>()),
+      );
+    }
+    expect(prompts, hasLength(2));
+    expect(prompts.first, contains('模型列表'));
+    expect(prompts.last, contains('Hello'));
+    expect(app.aiConsent, isNull);
+  });
+
   test(
     'snapshot contains only masked service and server projections',
     () async {
@@ -183,7 +203,14 @@ void main() {
       () async {
         final fields = TvPreferences(appleTv: apple, directMediaCodec: true);
         final settings = fields.read(AppState.defaults);
-        expect(settings, hasLength(apple ? 41 : 46));
+        expect(settings, hasLength(apple ? 45 : 50));
+        expect(settings[customUserAgentSetting], isEmpty);
+        expect(
+          fields.apply(AppState.defaults, {
+            customUserAgentSetting: ' MyTV/1.2 ',
+          })[customUserAgentSetting],
+          'MyTV/1.2',
+        );
         expect(settings.containsKey('showScreenshotButton'), !apple);
         expect(settings.containsKey('preferDirectMediaCodec'), !apple);
         expect(settings.containsKey(tvForwardCacheSetting), apple);
@@ -205,6 +232,13 @@ void main() {
           {'rewindSeconds': 4},
           {'danmakuOpacity': double.nan},
           {'showSkipButtons': 1},
+          {customUserAgentSetting: true},
+          {customUserAgentSetting: 'bad\r\nX-Test: value'},
+          {customUserAgentSetting: '中文'},
+          {customClientSetting: 'client\r\nInjected: 1'},
+          {customDeviceSetting: 'bad\u2028name'},
+          {customVersionSetting: 'a' * 129},
+          {'deviceId': 'other-device'},
           {'danmakuApiUrl': 'https://user:pw@host/'},
           {'danmakuArea': .2},
           {'preferredSubtitleLanguage': 'custom'},
@@ -290,6 +324,83 @@ void main() {
     });
     expect(app.revision, revision);
     expect(app.value('forwardSeconds'), 31);
+  });
+
+  test('remote editing rejects blocked HTTP before any confirmation', () async {
+    final state = await read();
+    final server = objects(state['servers']).first;
+    await expectLater(
+      remote.handle('prepare', {
+        ...server,
+        'address': 'http://localhost',
+        'revision': state['revision'],
+        'password': 'synthetic',
+      }),
+      throwsFormatException,
+    );
+    await expectLater(
+      remote.handle('save', {
+        ...unchanged(state),
+        'settings': {'danmakuApiUrl': 'http://public.invalid'},
+      }),
+      throwsFormatException,
+    );
+    expect(prompts, isEmpty);
+  });
+
+  test('HTTP sign-in and saved token probes require TV approval', () async {
+    final legacy = Server.fromStorage({
+      ...fixtureServer.toJson(),
+      'address': 'http://127.0.0.1:8096/proxy',
+    });
+    app.servers = [legacy];
+    expect(app.active, isNull);
+    final state = await read();
+    for (final operation in [
+      {'password': 'synthetic'},
+      {'test': true},
+    ]) {
+      await expectLater(
+        remote.handle('prepare', {
+          ...objects(state['servers']).single,
+          'revision': state['revision'],
+          ...operation,
+        }),
+        throwsA(isA<Cancelled>()),
+      );
+    }
+    expect(prompts, [httpWarning, httpWarning]);
+    await expectLater(
+      remote.handle('save', unchanged(state)),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(app.active, isNull);
+    allow = true;
+    await remote.handle('save', unchanged(state));
+    expect(app.active?.address, legacy.address);
+    expect(app.active!.toJson(), isNot(contains('httpApproved')));
+    expect(
+      Server.fromStorage(app.active!.toStorageJson()).needsHttpConsent,
+      isFalse,
+    );
+  });
+
+  test('remote HTTP WebDAV warning blocks preview before reading', () async {
+    final state = await read();
+    await expectLater(
+      remote.handle('backupPreview', {
+        'revision': state['revision'],
+        'provider': 'webDav',
+        'directory': 'http://127.0.0.1:8080/dav',
+        'user': 'fixture',
+        'password': 'synthetic',
+        'secret': 'synthetic backup',
+        'upload': false,
+      }),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(prompts, [davHttpWarning]);
+    expect(app.preferences.get('webdav/directory'), isNull);
   });
 
   test('a changed endpoint or account cannot replay a TV login', () async {

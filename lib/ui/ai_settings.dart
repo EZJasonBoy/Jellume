@@ -19,6 +19,14 @@ class AiSettingsPage extends StatefulWidget {
 class _AiSettingsPageState extends State<AiSettingsPage> {
   late final store = AiSettings(widget.app);
   List<AiService>? services;
+  final addFocus = FocusNode();
+
+  @override
+  void dispose() {
+    addFocus.dispose();
+    super.dispose();
+  }
+
   bool busy = false, failed = false;
   int bytes = 0;
   @override
@@ -73,6 +81,24 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     await save(list);
   }
 
+  Future<void> revoke() async {
+    setState(() => busy = true);
+    try {
+      await store.revoke();
+      if (mounted && TvMode.of(context)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ModalRoute.isCurrentOf(context) == true) {
+            addFocus.requestFocus();
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) toast(context, context.tr('保存失败'));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> clear() async {
     if (!await _confirm(context, '清除翻译缓存') || !mounted) return;
     try {
@@ -108,6 +134,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                   ),
                 ListTile(
                   autofocus: TvMode.of(context),
+                  focusNode: addFocus,
                   leading: const Icon(Icons.add),
                   title: Text(context.tr('添加服务')),
                   onTap: busy ? null : () => edit(),
@@ -127,6 +154,15 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                     value: items.first,
                     onChanged: (s) => save([s, ...items.where((v) => v != s)]),
                   ),
+                for (final s in items)
+                  if (store.authorized(s) != null)
+                    ListTile(
+                      title: Text(context.tr('撤销 AI 翻译授权')),
+                      subtitle: Text(
+                        '${s.name} · ${s.model}\n${s.baseAddress}',
+                      ),
+                      onTap: busy ? null : revoke,
+                    ),
                 GlassPicker<String>(
                   title: context.tr('默认目标语言'),
                   options: {
@@ -164,11 +200,30 @@ Widget _heading(BuildContext context, String title) => Padding(
   ),
 );
 
-Future<bool> _confirm(BuildContext context, String title) async =>
+Future<bool> confirmAiTranslation(BuildContext context, AiService service) =>
+    _confirm(
+      context,
+      '允许发送字幕进行 AI 翻译？',
+      details: [
+        service.baseAddress.toString(),
+        '${service.name} · ${service.model}',
+        context.tr('该服务将接收整条字幕的分批原文、行号、相邻原文、目标语言、模型和已配置的 API 密钥，用于翻译，可能收费。'),
+        context.tr('授权仅适用于此服务，替换之前的授权。可在 AI 配置中撤销，撤销后停止后续发送，已发送的数据无法收回。'),
+        if (service.baseAddress.scheme == 'http') context.tr(aiHttpWarning),
+      ].join('\n\n'),
+    );
+
+Future<bool> _confirm(
+  BuildContext context,
+  String title, {
+  String? details,
+}) async =>
     await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
+        scrollable: true,
         title: Text(c.tr(title)),
+        content: details == null ? null : Text(details),
         actions: [
           TextButton(
             autofocus: true,
@@ -177,7 +232,7 @@ Future<bool> _confirm(BuildContext context, String title) async =>
           ),
           TextButton(
             onPressed: () => Navigator.pop(c, true),
-            child: Text(c.tr('确认')),
+            child: Text(c.tr(details == null ? '确认' : '允许')),
           ),
         ],
       ),
@@ -228,7 +283,7 @@ class _ServiceEditorState extends State<_ServiceEditor> {
   Future<void> action(String operation) async {
     final service = AiService(
       name.text.trim(),
-      url.text.trim(),
+      aiAddress(url.text),
       secret.text.trim(),
       model.text.trim(),
     );
@@ -247,13 +302,28 @@ class _ServiceEditorState extends State<_ServiceEditor> {
       Navigator.pop(context, (service: service));
       return;
     }
-    setState(() {
-      busy = true;
-      message = null;
-    });
+    final trigger = FocusManager.instance.primaryFocus;
     try {
+      Future<bool> approve(String prompt, List<Object> args) async {
+        final allowed = await _confirm(
+          context,
+          fetch ? '获取模型列表' : '测试连接',
+          details: context.tr(prompt, args),
+        );
+        if (!allowed || !mounted || ModalRoute.isCurrentOf(context) != true) {
+          return false;
+        }
+        if (prompt != aiHttpWarning) {
+          setState(() {
+            busy = true;
+            message = null;
+          });
+        }
+        return true;
+      }
+
       if (fetch) {
-        final result = await service.models(scope);
+        final result = await service.models(scope, approve);
         if (mounted) {
           setState(() {
             models = result;
@@ -261,9 +331,11 @@ class _ServiceEditorState extends State<_ServiceEditor> {
           });
         }
       } else {
-        await service.translate({0: 'Hello'}, '简体中文', scope);
+        await service.testConnection(scope, approve);
         if (mounted) setState(() => message = '连接成功');
       }
+    } on Cancelled {
+      return;
     } catch (e) {
       if (mounted) {
         setState(
@@ -273,7 +345,17 @@ class _ServiceEditorState extends State<_ServiceEditor> {
         );
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && busy) {
+        setState(() => busy = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ModalRoute.isCurrentOf(context) == true &&
+              trigger?.context != null &&
+              trigger!.canRequestFocus) {
+            trigger.requestFocus();
+          }
+        });
+      }
     }
   }
 
@@ -334,6 +416,11 @@ class _ServiceEditorState extends State<_ServiceEditor> {
               ),
               field('名称', name),
               field('服务地址', url),
+              if (url.text.trim().toLowerCase().startsWith('http:'))
+                ListTile(
+                  leading: const Icon(Icons.warning_amber),
+                  title: Text(context.tr(aiHttpWarning)),
+                ),
               field('API Key', secret, password: true),
               field('模型', model),
               if (models.isNotEmpty)

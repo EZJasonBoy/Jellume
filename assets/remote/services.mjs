@@ -191,6 +191,7 @@ function backup(ui) {
                 : '将用备份中的 {0} 个 AI 服务及其密钥替换本机列表，并恢复目标语言。',
               result.ai,
             ),
+        result.blockedHttp && hint('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。'),
         hint('配置包含登录令牌和应用设置，以加密形式保存。'),
       );
       if (!(await confirmAction(upload ? '确认上传？' : '确认恢复？', body))) return;

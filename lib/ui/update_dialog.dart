@@ -17,16 +17,20 @@ Future<void> _openGitHub(BuildContext context, {required bool release}) async {
     // The device rejected the external intent.
   }
   if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
+  await _showLinkQr(context, release ? '前往 GitHub 下载' : '查看仓库', url);
+}
+
+Future<void> _showLinkQr(BuildContext context, String title, String url) async {
   await showDialog<void>(
     context: context,
     builder: (context) => GlassConfirmation(
-      title: Text(context.tr(release ? '前往 GitHub 下载' : '查看仓库')),
+      title: Text(context.tr(title)),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           CustomPaint(size: const Size.square(200), painter: LinkQr(url)),
           const SizedBox(height: 12),
-          Text(url),
+          TvMode.of(context) ? Text(url) : SelectableText(url),
         ],
       ),
       actions: [

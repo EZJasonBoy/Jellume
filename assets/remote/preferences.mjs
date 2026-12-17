@@ -21,6 +21,7 @@ import {
 
 const symbols = {
   通用: 'general',
+  高级设置: 'general',
   列表: 'grid',
   播放: 'play',
   播放界面: 'tv',
@@ -79,6 +80,18 @@ function field(spec, values, change) {
     } else {
       box = el('label', 'field', row(text, output), control);
     }
+  } else if (spec.placeholder !== undefined) {
+    const entry = input(selected, { maxLength: spec.maxLength, placeholder: spec.placeholder });
+    const ua = key === 'customUserAgent';
+    const invalid = ua ? /[^\x20-\x7e]/ : /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+    const message = ua
+      ? 'UA 只能使用可打印的 ASCII 字符，最多 {0} 个。'
+      : '请使用单行文本，最多 {0} 个字符，不含控制字符。';
+    entry.oninput = () => {
+      entry.setCustomValidity(invalid.test(entry.value) ? t(message, spec.maxLength) : '');
+      update(entry.value.trim());
+    };
+    box = el('label', 'field', text, entry);
   } else if (key === 'danmakuApiUrl') {
     const url = input(selected, { inputMode: 'url', maxLength: 8192, placeholder: 'https://…/api/v2' });
     url.oninput = () => update(url.value.trim());
@@ -166,6 +179,8 @@ export function preferences(ui) {
     const boxes = specs.map((spec) => field(spec, values, change));
     if (name === 'AI 配置') boxes.push(aiSettings(ui));
     group.append(...boxes);
+    if (name === '高级设置')
+      group.append(hint('用于自托管媒体服务器的兼容性配置与连接调试。各项可单独修改，留空使用默认值。设备 ID 保持不变。请遵守服务器管理员的访问策略及相关服务条款。'));
     if (name === '视频') group.append(hint('切换 Skia 后，请强行停止应用再重新打开。'));
     if (name === '播放')
       group.append(
@@ -221,6 +236,9 @@ function aiSettings(ui) {
     const old = draft.services[index];
     const name = input(old?.name ?? 'OpenAI');
     const url = input(old?.url ?? 'https://api.openai.com/v1', { inputMode: 'url', maxLength: 8192 });
+    const warning = hint('HTTP 不加密，仅支持通过回环 IP 连接本机无密钥服务。建议使用 HTTPS。');
+    const updateWarning = () => (warning.hidden = !/^http:/i.test(url.value.trim()));
+    updateWarning();
     const key = input(old?.key, { maxLength: 8192 });
     key.setAttribute('aria-label', 'API Key');
     const model = input(old?.model);
@@ -229,6 +247,7 @@ function aiSettings(ui) {
     let keep = !!old?.configured && old?.key === undefined;
     key.placeholder = keep ? t('已配置，留空保留原密钥') : '';
     url.oninput = () => {
+      updateWarning();
       keep = false;
       key.value = key.placeholder = '';
       models.hidden = true;
@@ -241,7 +260,7 @@ function aiSettings(ui) {
       return {
         ref: old?.ref,
         name: name.value.trim(),
-        url: url.value.trim(),
+        url: url.value.includes('://') ? url.value.trim() : 'https://' + url.value.trim(),
         model: model.value.trim(),
         configured: keep || !!key.value.trim(),
         ...(key.value.trim() || (old?.configured && !keep) ? { key: key.value.trim() } : {}),
@@ -267,6 +286,7 @@ function aiSettings(ui) {
       hint('填写包含版本路径的基础地址。修改地址会清空密钥。'),
       label('名称', name),
       label('服务地址', url),
+      warning,
       secretField('API Key', key),
       label('模型', model),
       models,

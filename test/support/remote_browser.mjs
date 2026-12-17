@@ -104,6 +104,19 @@ try {
   await save();
   await tap('设置');
   await screenshot('settings');
+  await clickText('高级设置');
+  const ua = page.getByLabel('自定义 UA', { exact: true });
+  const identity = page.locator('details').filter({ has: ua });
+  assert.equal(await identity.locator('select').count(), 0);
+  assert.equal(await identity.locator('input').count(), 4);
+  assert.match(await ua.getAttribute('placeholder'), /^Jellume\//);
+  await ua.fill('无效');
+  await tap('更多');
+  assert.equal(await ua.evaluate((control) => control.matches(':invalid')), true);
+  await ua.fill('  TV/1.0 (Browser)  ');
+  await fill('客户端名称（Client）', 'Web Test');
+  await fill('设备名称（Device）', '客厅');
+  await fill('客户端版本（Version）', '4.5.6');
   await clickText('播放');
   const limit = page.locator('input[type=number]').first();
   const savedLimit = await limit.inputValue();
@@ -167,6 +180,15 @@ try {
   await tap('预览并上传');
   await tap('确认');
   await page.getByText('加密配置已上传').waitFor({ timeout: 35000 });
+  // Session verification during restore must use the incoming identity.
+  await tap('设置');
+  if (!(await ua.isVisible())) await clickText('高级设置');
+  await ua.fill('');
+  await fill('客户端名称（Client）', '');
+  await fill('设备名称（Device）', '');
+  await fill('客户端版本（Version）', '');
+  await save();
+  await tap('更多');
   await tap('云端备份');
   await fill('WebDAV 密码', 'test-secret-dav');
   await fill('加密口令（至少 10 字符）', 'test-secret-pass');
@@ -177,6 +199,8 @@ try {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.emulateMedia({ colorScheme: 'light' });
   await tap('设置');
+  if (!(await ua.isVisible())) await clickText('高级设置');
+  assert.equal(await ua.inputValue(), 'TV/1.0 (Browser)');
   await page.locator('input[type=search]').fill('音轨');
   await screenshot('narrow');
   await tap('更多');

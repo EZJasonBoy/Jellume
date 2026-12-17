@@ -1,5 +1,6 @@
 import '../../l10n/strings.dart';
 import '../api.dart';
+import '../client_identity.dart';
 import '../models.dart';
 import '../state.dart';
 
@@ -30,6 +31,9 @@ class TvPreferences {
         options: [0, 1, 2, 3, 4],
         labels: ['首页', '服务器', '搜索', '观看记录', '设置'],
       ),
+    ],
+    '高级设置': [
+      for (final field in IdentityField.values) _Field(field.key, field.label),
     ],
     '列表': const [
       _Field(
@@ -208,6 +212,10 @@ class _Field {
   Json get descriptor => {
     'key': key,
     'title': title,
+    if (IdentityField.byKey[key] case final field?) ...{
+      'placeholder': field.fallback,
+      'maxLength': field.maxLength,
+    },
     if (options != null) 'options': options,
     if (labels != null) 'labels': labels,
     if (min != null) ...{
@@ -239,6 +247,9 @@ class _Field {
           (step != 1 || value == value.toInt())) {
         return step == 1 ? value.toInt() : value.toDouble();
       }
+    } else if (IdentityField.byKey[key] case final field?) {
+      final normalized = field.normalize(value);
+      if (normalized != null) return normalized;
     } else if (key == 'danmakuApiUrl') {
       if (value is String &&
           value.length <= 8192 &&

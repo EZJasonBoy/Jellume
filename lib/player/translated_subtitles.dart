@@ -348,7 +348,7 @@ class CaptionTranslation extends ChangeNotifier {
           break;
         } catch (error) {
           if (scope.cancelled) return;
-          final permanent =
+          final permanent = error is Cancelled ||
               error is ApiException &&
               error.status < 500 &&
               error.status != 408;

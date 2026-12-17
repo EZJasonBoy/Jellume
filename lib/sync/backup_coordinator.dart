@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../core/ai_service.dart';
 import '../core/api.dart';
+import '../core/client_identity.dart';
 import '../core/models.dart';
 import '../core/state.dart';
 import 'cloud_backup.dart';
@@ -89,6 +90,9 @@ class BackupCoordinator {
     final failures = await checkRestoredSessions(
       plan.servers.take(plan.added + plan.updated),
       scope,
+      identity: settings.included
+          ? ClientIdentity((key) => settings.settings[key])
+          : _app.clientIdentity,
     );
     _checkRevision(settings.included || ai != null);
     scope.check();
@@ -108,6 +112,7 @@ class BackupCoordinator {
 }
 
 sealed class BackupPreview {
+  bool get hasBlockedHttp => servers.any((server) => server.blockedHttp);
   List<Server> get servers;
   AiBackup? get ai;
 }
@@ -130,4 +135,13 @@ final class RestorePreview extends BackupPreview {
   final SettingsImportPlan settings;
   @override
   List<Server> get servers => plan.servers;
+
+  String get httpDestinations => servers
+      .take(plan.added + plan.updated)
+      .where((server) => !server.blockedHttp)
+      .map((server) => normalizeAddress(server.address))
+      .where((uri) => uri.scheme == 'http')
+      .map((uri) => uri.origin)
+      .toSet()
+      .join('、');
 }

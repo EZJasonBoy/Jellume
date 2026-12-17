@@ -10,6 +10,7 @@ import 'package:xml/xml.dart';
 
 import '../core/api.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
 import 'danmaku_text_cache.dart';
 
 class DanmakuComment {
@@ -105,6 +106,7 @@ class DanmakuService {
   }
 
   Future<String> request(Uri uri, {Json? body}) async {
+    checkHttpPolicy(uri);
     final request = http.Request(body == null ? 'GET' : 'POST', uri)
       ..followRedirects = false;
     request.headers['Accept'] = 'application/json, application/xml';

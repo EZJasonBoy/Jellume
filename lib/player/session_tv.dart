@@ -244,9 +244,7 @@ extension _TvPlayback on PlaybackSession {
         local || (plan.stage == TvPlaybackStage.direct && streams.length > 1)
         ? plan.audioIndex
         : null;
-    final url = plan.requiresEncodingCleanup
-        ? plan.uri
-        : await _serveOriginal(plan.uri, plan.source, cache: cache);
+    final url = await _serveMedia(plan.uri, plan.source, cache: cache);
     if (!current()) return;
     await _openMedia(
       url,

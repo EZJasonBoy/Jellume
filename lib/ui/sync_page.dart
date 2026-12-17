@@ -10,6 +10,7 @@ import '../sync/server_sync.dart';
 import '../sync/cloud_backup.dart';
 import '../sync/backup_coordinator.dart';
 import 'components.dart';
+import 'http_confirmation.dart';
 import 'servers.dart';
 import 'settings_material.dart';
 import 'theme.dart';
@@ -137,7 +138,7 @@ class _SyncPageState extends State<SyncPage> {
     setState(() {
       busy = true;
       uploading = upload;
-      status = (StatusKind.loading, '正在读取云端配置…');
+      status = null;
       error = null;
       failures = {};
     });
@@ -148,13 +149,24 @@ class _SyncPageState extends State<SyncPage> {
       final work = openStore(upload);
       operation = client = work;
       final coordinator = BackupCoordinator(app, work);
-      if (provider == BackupProvider.webDav) {
+      if (work is WebDavBackup) {
+        if (work.address.scheme == 'http' &&
+            !await confirmHttp(
+              context,
+              work.address.origin,
+              warning: davHttpWarning,
+            )) {
+          throw const Cancelled();
+        }
+        work.check();
         await app.preferences.setString(
           'webdav/directory',
           directory.text.trim(),
         );
-        await app.preferences.setString('webdav/user', user.text);
+        await app.preferences.setString('webdav/user', work.user);
       }
+      if (!mounted || work.closed) return;
+      setState(() => status = (StatusKind.loading, '正在读取云端配置…'));
       final preview = await coordinator.preview(upload, secret);
       if (!mounted || work.closed) return;
       setState(() => status = (StatusKind.info, '配置已读取，请确认预览'));
@@ -215,6 +227,8 @@ class _SyncPageState extends State<SyncPage> {
                       ]),
               ),
               const SizedBox(height: 14),
+              if (preview.hasBlockedHttp)
+                Text(context.tr('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。')),
               ...(preview.servers.map(
                 (s) => Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -255,10 +269,17 @@ class _SyncPageState extends State<SyncPage> {
         setState(() => status = (StatusKind.loading, '正在加密并上传…'));
         await coordinator.upload(preview, secret, beginSaving);
       } else {
+        final restore = preview as RestorePreview;
+        final destinations = restore.httpDestinations;
+        if (destinations.isNotEmpty &&
+            !await confirmHttp(context, destinations)) {
+          throw const Cancelled();
+        }
+        if (!mounted || work.closed) return;
         setState(() => status = (StatusKind.loading, '正在验证媒体库登录…'));
         final scope = checks = RequestScope();
         final results = await coordinator.restore(
-          preview as RestorePreview,
+          restore,
           scope,
           beginSaving,
         );

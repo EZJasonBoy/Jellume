@@ -8,7 +8,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/catalog.dart';
-import '../../sync/server_sync.dart';
+import '../network_policy.dart';
 import '../models.dart';
 import 'configuration.dart';
 
@@ -71,7 +71,7 @@ class RemoteHost {
           if (a.type == type &&
               !a.isLoopback &&
               !a.isLinkLocal &&
-              privateHost(a.address)) {
+              isAllowedHttpHost(a.address)) {
             addresses[a.address] = a;
           }
         }
@@ -90,7 +90,7 @@ class RemoteHost {
     Duration idle = const Duration(minutes: 10),
     AssetBundle? assets,
   }) async {
-    if (!privateHost(local.address) || local.isLinkLocal) {
+    if (!isAllowedHttpHost(local.address) || local.isLinkLocal) {
       throw const FormatException('无法连接局域网');
     }
     final http = await HttpServer.bind(local, 0, backlog: 8);
@@ -210,7 +210,7 @@ class RemoteHost {
       final peer = request.connectionInfo?.remoteAddress;
       if (_closed ||
           peer == null ||
-          !privateHost(peer.address) ||
+          !isAllowedHttpHost(peer.address) ||
           request.headers.value('host') != address.authority ||
           request.uri.hasQuery ||
           request.uri.hasAuthority ||

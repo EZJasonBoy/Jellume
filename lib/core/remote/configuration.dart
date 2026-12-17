@@ -4,6 +4,7 @@ import '../../sync/trakt_api.dart';
 import '../ai_service.dart';
 import '../api.dart';
 import '../models.dart';
+import '../network_policy.dart';
 import '../state.dart';
 import 'editor.dart';
 import 'preferences.dart';
@@ -143,9 +144,9 @@ String remoteError(Object error) => switch (error) {
         '云端配置已改变，请重新预览后再同步',
         '加密口令至少 10 个字符',
         '云端尚无同步文件，请先从其他客户端上传',
-        '公网 WebDAV 目录必须使用 HTTPS',
+        httpPolicyMessage,
         '请输入有效的 HTTP 或 HTTPS 服务器地址，不含账号、参数或片段',
-        '请使用 HTTPS，只有本机无密钥服务可使用 HTTP',
+        aiHttpError,
         '请在系统设置中登录 iCloud 并允许本应用使用 iCloud',
         'Google Drive 授权失败，请检查账号和应用授权配置',
         '服务器没有提供强 ETag，无法安全覆盖，请使用支持 ETag 的 WebDAV',

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:jellume/core/state.dart';
+import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/main.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
@@ -74,7 +75,7 @@ void main() {
       await tester.enterText(find.byType(TextFormField).at(0), '本地合成影院');
       await tester.enterText(
         find.byType(TextFormField).at(1),
-        'http://127.0.0.1:5277/proxy',
+        'http://localhost:5277/proxy',
       );
       await tester.enterText(find.byType(TextFormField).at(2), 'fixture');
       await tester.enterText(find.byType(TextFormField).at(3), 'fixture');
@@ -82,6 +83,20 @@ void main() {
       await frames();
       await tester.ensureVisible(find.text('连接服务器'));
       await tester.tap(find.text('连接服务器'));
+      await frames();
+      expect(find.text(httpPolicyMessage), findsOneWidget);
+      expect(find.text('继续使用 HTTP'), findsNothing);
+      expect(app.servers, isEmpty);
+      await tester.enterText(
+        find.byType(TextFormField).at(1),
+        'http://127.0.0.1:5277/proxy',
+      );
+      FocusManager.instance.primaryFocus?.unfocus();
+      await frames();
+      await tester.ensureVisible(find.text('连接服务器'));
+      await tester.tap(find.text('连接服务器'));
+      await frames();
+      await tester.tap(find.text('继续使用 HTTP'));
       for (
         var i = 0;
         i < 100 && find.byType(ServerForm).evaluate().isNotEmpty;

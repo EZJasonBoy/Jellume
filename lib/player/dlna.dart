@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import '../core/http_transport.dart';
+import '../core/network_policy.dart';
 
 bool supportsDlnaCasting({required bool television}) =>
     !television &&
@@ -20,7 +21,8 @@ const _transport = 'urn:schemas-upnp-org:service:AVTransport:';
 const _timeout = Duration(seconds: 5);
 
 bool _onDevice(Uri uri, String address) =>
-    (uri.scheme == 'http' || uri.scheme == 'https') &&
+    ((uri.scheme == 'http' && isAllowedHttpHost(uri.host)) ||
+        uri.scheme == 'https') &&
     uri.host == address &&
     uri.userInfo.isEmpty &&
     !uri.hasFragment;
@@ -89,6 +91,7 @@ class DlnaRenderer {
     String action, [
     Map<String, String> args = const {},
   ]) async {
+    checkHttpPolicy(control);
     final xml = XmlBuilder();
     xml.element(
       's:Envelope',

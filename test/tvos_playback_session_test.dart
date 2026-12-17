@@ -29,6 +29,9 @@ class _App extends FixtureApp {
 }
 
 class _Api extends FixtureApi {
+  @override
+  String get userAgent => 'LivingRoom/2.0';
+
   final events = <({String path, Json values})>[];
   int negotiations = 0;
   Completer<void>? pending;
@@ -123,6 +126,7 @@ class _Player extends AppleTvPlayer {
   }
 
   bool failOpen = false;
+  Map<String, String>? lastHeaders;
   final hardware = <bool>[];
   final failures = <Object>[];
   Duration? pausedPosition;
@@ -138,6 +142,7 @@ class _Player extends AppleTvPlayer {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     final media = playable as Media;
+    lastHeaders = media.httpHeaders;
     starts.add((position: media.start, play: play));
     hardware.add(preferHardware);
     if (failures.isNotEmpty) throw failures.removeAt(0);
@@ -304,6 +309,39 @@ void main() {
     expect(app.serviceReads, 0);
     expect(session.captions, isNull);
     expect(api.subtitleRequests, 2);
+  });
+
+  test('legacy and revoked season grants cannot resume after reauthorization', () async {
+    await episode('one');
+    const service = AiService('AI', 'https://ai.invalid', 'synthetic', 'model');
+    app.credentials.complete(jsonEncode([service]));
+    final store = AiSettings(app);
+    final prefs = SeriesPreferences.forItem(
+      app.preferences,
+      fixtureServer,
+      session.item,
+    )!;
+    Future<void> season(AiService value) async {
+      await prefs.saveCaptions(
+        const [(source: 0, target: 'English'), (source: -1, target: null)],
+        [TrackFeatures('eng', 'English')],
+        value,
+        authorize: true,
+      );
+    }
+    await season(service);
+    final approved = await store.authorize(service, () async => true);
+    await episode('two');
+    await drain();
+    expect(api.subtitleRequests, 0);
+    await season(approved!);
+    expect(session.savedCaptions!.consentId, approved.consentId);
+    await store.revoke();
+    await store.authorize(service, () async => true);
+    await episode('three');
+    await drain();
+    expect(api.subtitleRequests, 0);
+    expect(session.captions, isNull);
   });
 
   test(
@@ -635,8 +673,10 @@ void main() {
     () async {
       await session.open(maxBitrate: 5000000);
       expect(session.reportBody()['PlayMethod'], 'Transcode');
+      expect(player.lastHeaders, {'User-Agent': api.userAgent});
       await session.open();
       expect(session.reportBody()['PlayMethod'], 'DirectPlay');
+      expect(player.lastHeaders, isNull);
       await session.stop();
       expect(
         api.events

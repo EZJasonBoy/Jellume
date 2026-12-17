@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/pagination.dart';
 import 'package:jellume/player/danmaku.dart';
@@ -299,7 +300,7 @@ void main() {
       final api = MediaApi(local);
       await api.post('login', body: {'Username': 'fixture', 'Pw': 'fixture'});
       expect(seen['auth'], startsWith('MediaBrowser '));
-      expect(seen['ua'], 'SenPlayer/6.2.2');
+      expect(seen['ua'], ClientIdentity.defaultUserAgent);
       expect(jsonDecode(seen['body']!)['Pw'], 'fixture');
       await expectLater(api.get('redirect'), throwsA(isA<ApiException>()));
       expect(leaked, false);
@@ -365,7 +366,22 @@ void main() {
       );
     },
   );
-  test('WebDAV network boundaries match desktop fixtures', () {
+  test('bare endpoints use HTTPS and preserve ports and proxy paths', () {
+    expect(
+      normalizeAddress('media.invalid:8096/proxy/web/', stripWebPath: true),
+      Uri.parse('https://media.invalid:8096/proxy'),
+    );
+    expect(() => normalizeAddress('HTTP://media.invalid'), throwsFormatException);
+    expect(syncAddress('192.168.1.10/dav').scheme, 'https');
+    expect(syncAddress('dav.invalid/web').scheme, 'https');
+    expect(
+      validateServers([{...server.toJson(), 'address': 'media.invalid/proxy'}])
+          .single.address,
+      'https://media.invalid/proxy',
+    );
+  });
+
+  test('WebDAV accepts HTTP only on private and loopback IPs', () {
     final values =
         jsonDecode(
               File(

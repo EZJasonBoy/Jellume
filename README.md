@@ -41,7 +41,9 @@
 
 ## 开始使用
 
-Jellume 是免费的 iOS 和 Android 客户端，用 Flutter 开发，通过 media_kit / mpv 播放。使用前请准备自己的 Jellyfin 或 Emby 服务器和账号。移动端可以独立运行和构建，不依赖桌面参考项目。
+Jellume 目前免费，提供 iOS 和 Android 客户端，用 Flutter 开发，通过 media_kit / mpv 播放。使用前请准备自己的 Jellyfin 或 Emby 服务器和账号。移动端可以独立运行和构建，不依赖桌面参考项目。
+
+[官网](https://jellume.altriayu.uk/)、[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)均提供中英文版本。三页已于 2026 年 12 月 18 日上线，线上内容与本地构建结果逐字节一致。源码和发布说明见 [legal-site](legal-site/README.md)。
 
 1. 打开「服务器 → 添加服务器」，选择 Jellyfin 或 Emby。
 2. 输入服务器地址并登录。使用反向代理时，地址需要保留部署路径前缀。
@@ -58,7 +60,7 @@ Jellume 是免费的 iOS 和 Android 客户端，用 Flutter 开发，通过 med
 | 功能 | 支持内容 |
 | --- | --- |
 | 首页收藏 | 「Favourite」位于「接下来」和「最新」之间，用竖版海报展示当前账号收藏的电影、剧集和单集。长按海报可移出收藏，或标记为已观看、未观看。没有收藏时隐藏这一栏。 |
-| 媒体库 | 在多个服务器间切换，按类型、风格或标签筛选媒体，管理收藏和观看状态。在影视库中打开「更多操作 → 导出海报长图」，可按指定部数导出 JPEG 或 PNG。 |
+| 媒体库 | 在多个服务器间切换，按类型、风格或标签筛选媒体，管理收藏和观看状态。在音乐库中点开专辑可查看曲目。在影视库中打开「更多操作 → 导出海报长图」，可按指定部数导出 JPEG 或 PNG。 |
 | 观看记录 | 按最近观看时间排列电影和电视剧，两者都使用竖版海报。同一部电视剧只出现一次，并显示首播年份和最近看过的季集。点开后可以查看该剧已看过的单集、季集号和横版封面。 |
 | 跳过片头片尾 | 在「播放界面」开启「显示跳过片头片尾按钮」（默认关闭）。片头、片尾分别优先使用 Jellyfin 媒体片段或 Emby 章节标记，其次识别明确的章节名。缺少这些信息时，可在剧集的「播放设置」中设置本季从开头或结尾计算的秒数，0 秒停用。仅在对应时段显示右下角按钮，按下才跳转。电视隐藏底栏时可按上键选中按钮、下键返回。 |
 | 播放 | 支持续播、同步播放进度、切换媒体版本与码率、倍速、章节、音轨、字幕和切集。直接播放原片时，即使服务器为同一轨道提供了字幕提取地址，也能切换内嵌字幕轨。 |
@@ -76,6 +78,8 @@ Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD �
 这些设备开启「优先硬件加速」时，mpv 会先尝试在播放中切换到软解。如果解码报错后视频轨仍被停用或播放器已空闲，客户端会用软解重新打开同一播放地址一次，恢复进度、暂停状态、音轨和字幕。重试沿用当前码率和服务端会话，不修改硬件加速偏好。单独的网络或音频错误不会触发视频重试。
 
 手机和平板使用 mpv 播放原片时，网络等待时间为 45 秒。原片中转最多跟随 5 次 HTTP(S) 跳转，跨域时移除媒体服务器的认证头和查询参数中与当前令牌相同的值。DLNA 投屏仍不跟随跳转。
+
+固定码率播放时，客户端通过本机回环地址中转 HLS 转码流。中转逐层检查清单中的地址，把子清单和分片改写为本次播放专用的本地路径。跨域请求不附带媒体服务器凭据。中转不支持内容引导（`EXT-X-CONTENT-STEERING`）和变量定义（`EXT-X-DEFINE`），遇到包含任一标签的清单会拒绝播放。
 
 服务器返回有效的 HTTP 206 字节范围后，如果连续 8 秒没有数据或服务器提前断开连接，中转会从第一个未收到的字节开始续传，先读取最多 512 KiB，再恢复连续传输。每个请求最多重试两次。拖动进度条时，如果播放器已断开旧连接，中转会停止重试原来的片段。服务器忽略范围请求、返回的范围不符或文件标识发生变化时，无法保证续传成功。
 
@@ -95,7 +99,7 @@ Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD �
 
 播放时打开「字幕 → 搜索字幕」，确认或修改自动填入的片名，再点击搜索。可以用中文或英文片名搜索。搜剧集时建议加上季集号，例如 `示例剧.S01E03` 或 `Demo.S01E03`，只搜剧名可能会找到合辑或剧场版。根据语言、格式、字幕时长和文件名选好版本，点选后就会直接加载。SRT、ASS 和 SSA 字幕都支持双字幕和 AI 翻译。应用会先按 UTF-8 读取，失败后再根据语言标记尝试 GBK 或 Big5。Apple TV 会把下载的字幕转成 SRT，不保留特效和排版。
 
-在线搜索不需要登录，也不需要 API Key。搜索时会把关键词发给第三方字幕服务，选定结果后才会下载字幕。请求不会附带媒体服务器的凭据。字幕只用于本次播放，不会写回媒体库。搜索结果取决于第三方的收录情况和接口是否可用。
+在线搜索不需要登录，也不需要 API Key。搜索面板会提示搜索词将发送给迅雷，请仅下载和使用有权使用的字幕。提交搜索后才会发送关键词，选定结果后才会下载字幕。请求不会附带媒体服务器的凭据。字幕只用于本次播放，不会写回媒体库。搜索结果取决于第三方的收录情况和接口是否可用。
 
 ### 手机和平板播放控件
 
@@ -133,9 +137,11 @@ Jellume 使用 Dart 改写了 [FFsubsync](https://github.com/smacke/ffsubsync) �
 
 ### AI 字幕翻译
 
-在「设置 → AI 配置」添加兼容 OpenAI Chat Completions 的服务，填写包含版本路径的基础地址、密钥和模型。可以获取模型列表或手动填写模型。测试连接会发送一条示例字幕。远程服务需要 HTTPS，只有本机回环地址允许不带密钥使用 HTTP。
+在「设置 → AI 配置」添加兼容 OpenAI Chat Completions 的服务，填写包含版本路径的基础地址、密钥和模型。可以获取模型列表或手动填写模型。测试连接会发送一条示例字幕。远程服务需要 HTTPS，只有本机回环 IP 允许不带密钥使用 HTTP。
 
-播放时打开「字幕 → AI 字幕翻译」，分别选择下方主字幕和上方副字幕的来源、翻译开关和目标语言。点「应用」后，播放器按原时间轴显示字幕，优先翻译播放位置附近的内容，再分批处理整条字幕。启用翻译会把字幕文本、编号和相邻原文发送给所选服务，可能产生费用。未完成或失败的部分显示原文。选择普通字幕或关闭字幕可结束翻译。
+播放时打开「字幕 → AI 字幕翻译」，分别选择下方主字幕和上方副字幕的来源、翻译开关和目标语言。点「应用」后，播放器按原时间轴显示字幕，优先翻译播放位置附近的内容，再分批处理整条字幕。未完成或失败的部分显示原文。选择普通字幕或关闭字幕可结束翻译。
+
+首次向所选服务发送字幕前，请核对服务地址和模型。授权后，服务会分批收到整条字幕的原文、行号、相邻原文、目标语言、模型和已配置的 API 密钥，可能产生费用。授权其他服务会替换原授权。只有另行勾选「允许本季自动翻译」并应用，才会在本季其他集自动发送匹配的字幕。在「设置 → AI 配置」点「撤销 AI 翻译授权」可停止后续发送，包括本季自动翻译。已发送的数据无法收回。
 
 支持可通过服务器提取或已导入的 UTF-8 文本字幕（SRT、WebVTT、ASS、SSA）。双字幕模式只显示文本，不保留特效和排版。图片字幕、烧录字幕和无字幕音轨不支持翻译。手机和平板可在翻译完成后导出 SRT。译文不会写回服务器，也不会随 DLNA 投屏发送。
 
@@ -176,6 +182,16 @@ Jellume uses Trakt but is not endorsed or certified by Trakt.
 
 ### 连接同步与隐私
 
+在「设置 → 关于」可查看[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)。手机和平板会尝试用浏览器打开页面。电视或无法打开浏览器的设备会显示网址和二维码，可用手机扫码阅读。
+
+填写媒体服务器或 WebDAV 地址时，省略协议默认使用 HTTPS。公网 IP 和所有域名（包括 `localhost` 和解析到内网的域名）都需要 HTTPS。只有直接填写 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、IPv6 ULA（`fc00::/7`）或回环 IP（`127.0.0.0/8`、`::1`）时，才可显式使用 `http://`。AI 服务仅允许不带密钥的回环 IP 使用 HTTP。
+
+HTTP 不加密，凭据和传输内容可能被截获。请核对目标地址并确认风险。媒体服务器的确认记录只保存在本机，恢复含 HTTP 连接的备份时需要重新确认。旧连接如果使用了不再允许的 HTTP 地址，在服务器列表选中它即可编辑。请改用服务器支持的 HTTPS 地址或符合上述条件的内网 IP，再重新登录并保存。
+
+Android 的 Direct 和 Play 版本都移除了生物识别和指纹权限。只有 Direct 版声明请求安装应用包的权限，用于由用户确认安装更新。
+
+Jellume 连接 Jellyfin 和 Emby 时，默认使用 `Jellume/当前应用版本` 作为 HTTP User-Agent（UA）。客户端名称（Client）和设备名称（Device）都默认为 `Jellume`，客户端版本（Version）默认跟随应用版本。可以在「设置 → 通用 → 高级设置 → 客户端标识」中分别手动填写这四项，不提供预设或下拉选项。清空任意一项后，该项会单独恢复默认值。这些设置适用于所有 Jellyfin 和 Emby 服务器，不会更改设备 ID 或登录凭据。电视用户也可以用手机扫码，在远程配置的「设置 → 高级设置」里填写。
+
 在「设置 → 通用 → 云端备份」中，可以手动备份或恢复服务器连接和可同步的应用设置，包括通用、列表、播放、播放界面、手势、视频、音频、字幕和弹幕设置。iPhone 和 iPad 默认使用 iCloud，也可以改用 Google Drive 或 WebDAV。Apple TV 支持 iCloud 和 WebDAV，会保留之前选中的备份位置。Android 默认使用 Google Drive，也可以改用 WebDAV。iPhone、iPad 和 Apple TV 使用同一 Apple 账号和加密口令时，可以从同一份 iCloud 备份恢复。跨 Apple 和 Android 设备可以使用 WebDAV。恢复不含应用设置的旧备份时，只会合并服务器连接，并保留本机设置。
 
 iCloud 会把加密快照保存在用户的 CloudKit 私有数据库中，用记录版本检查并发更新。Google Drive 使用应用专属的隐藏目录 `appDataFolder`，每次手动备份都会新增一份快照。恢复时可以按时间选择，多台设备同时上传的快照也能分别找回。WebDAV 使用与桌面客户端兼容的 `myjellyfinclient-servers-v1.json` 文件，并通过强 ETag 条件写入防止并发覆盖。各存储位置共用 PBKDF2-SHA256（600,000 次迭代）和 AES-256-GCM 密文格式。
@@ -195,7 +211,7 @@ iCloud 会把加密快照保存在用户的 CloudKit 私有数据库中，用记
 
 Jellume 的 App ID 已经绑定 `iCloud.app.altriayu.jellume`，开发和生产环境都部署了 `ServerBackup.snapshot`（Asset），iOS Google OAuth 客户端和回调 URL 也已配置好。Apple 已经批准 Multicast Networking，Jellume 的 iOS App ID 也已经开启这项权限。用 Xcode 自动签名重新生成描述文件后，归档签名和描述文件都应该包含 `com.apple.developer.networking.multicast`。云端备份上线前，还需要用测试账号在两台设备上实际验证授权、备份和恢复。
 
-桌面版的功能和界面仍在逐项适配。本地文件播放、网络链接播放、IPTV、iOS 画中画和备用线路同步尚未实现。连接请求沿用 `SenPlayer/6.2.2` 标识。播放器缓存与会话切换、字幕匹配和记忆、弹幕边界处理以及部分设置还需要完善。真实服务器兼容性、真机解码、HDR、性能以及原生环境的 WebDAV 完整流程需要单独验证，Web 播放尚未验收。
+桌面版的功能和界面还在逐项适配。本地文件播放、网络链接播放、IPTV、iOS 画中画和备用线路同步还没有实现。播放器缓存和会话切换、字幕匹配与记忆、弹幕边界处理，以及部分设置还需要完善。真实服务器兼容性、真机解码、HDR、性能，以及原生环境下的 WebDAV 完整流程都需要单独验证，Web 播放也还没有验收。
 
 在 Android 手机和平板、iPhone 和 iPad 的「设置 → 播放 → 默认码率」中，可以分别为 Wi-Fi 和蜂窝流量选择原画或 80、40、20、10、5、2 Mbps，两项默认都是原画。每次打开视频或切集时，客户端会按当时的网络类型选择对应预设。在 Android 上使用 VPN 时，如果系统报告的底层网络类型明确为 Wi-Fi 或蜂窝网络，客户端也会使用对应的预设。只有当前账号在当前服务器上的 `Policy.EnableVideoPlaybackTranscoding` 明确为 `true` 时，客户端才会自动使用固定码率预设。如果权限被拒绝、缺失、读取失败，或无法识别网络，则从原画起播。重试时会沿用本次打开视频时选定的网络预设，并重新检查权限；如果已在播放器内手动选择画质，重试会沿用手动选择。Android TV 和 Apple TV 上没有这项设置。
 
@@ -302,6 +318,8 @@ tvOS 27.2 模拟器显示没有 HEVC 硬解，也没有 HDR 输出。目前已�
 
 构建使用 [flutter-tvos v3.50.1-tvos.1.13.0](https://github.com/fluttertv/flutter-tvos/releases/tag/v3.50.1-tvos.1.13.0)、Xcode 的 tvOS SDK 和 CocoaPods。将 `flutter-tvos` 加入 `PATH` 后，先运行 `flutter-tvos precache`，再从项目根目录运行 `flutter-tvos build tvos --simulator --debug`。Xcode 中的独立工程位于 `tvos/Runner.xcworkspace`，测试包标识为 `app.altriayu.jellume.tvos`。
 
+模拟器构建完成后，运行 `python3 tool/verify_tvos_privacy.py --app build/tvos/Debug-appletvsimulator/Runner.app`，检查 Runner 和 TopShelf 各自的 `PrivacyInfo.xcprivacy` 是否与源码一致，并检查 Flutter 和相关插件的隐私清单是否已打包。不传 `--app` 时仅检查工程配置和源清单。
+
 部署到真机时，先把 Mac 和 Apple TV 连到同一局域网。在 Apple TV 上打开「设置 → 遥控器与设备 → 遥控器 App 与设备」，然后在 Xcode 的设备窗口里选择 Apple TV，输入电视上的配对验证码。为 tvOS Runner 配置好开发团队和签名后，运行 `flutter-tvos run -d <Apple-TV-ID> --release`。命令行可以用 `DEVELOPMENT_TEAM` 环境变量指定团队 ID。配对步骤见 [Apple 的配对说明](https://developer.apple.com/support/install-beta)。
 
 iOS 和 tvOS 共用同一个 App Store Connect 应用时，构建用于分发的 tvOS 归档需要设置 `JELLUME_TVOS_BUNDLE_IDENTIFIER=app.altriayu.jellume`。先运行 `flutter-tvos build tvos --release --no-codesign` 生成真机 AOT 文件，再用 tvOS Runner 的 Release 配置做归档。分发用的 Runner（`app.altriayu.jellume`）和 TopShelf（`app.altriayu.jellume.top-shelf`）都要关联 `group.app.altriayu.jellume.tvos`。Apple 要求启用了 CloudKit 的 tvOS Runner 带有 `aps-environment` 签名权限。从 App ID 为 `app.altriayu.jellume.tvos` 的开发版切换到 TestFlight 版时，需要重新登录服务器，或者从云端备份恢复连接。
@@ -332,6 +350,8 @@ Apple TV 真机第一次查询 CloudKit 时，服务端拒绝了 tvOS 应用标�
 | iOS 模拟器构建 | `flutter build ios --simulator --debug` |
 
 ### 远程配置测试
+
+在 Android TV（API 34）和 Apple TV（tvOS 27.2）独立模拟器上，用离线测试程序将 `http://203.0.113.8` 填入服务器表单。用模拟器遥控器打开旧连接或提交新增表单，均能看到要求改用 HTTPS 的提示。方向键可从地址栏移到用户名，返回后焦点分别恢复到原连接和「添加服务器」。未测试实体遥控器逐字输入。
 
 在 Android TV 和 Apple TV 模拟器上，分别用 Chrome 和 WebKit 的手机视口打开电视二维码中的链接，验证了遥控器配对、添加合成服务器、保存和重新读取设置、退出断开，以及从电视打开媒体库。
 
@@ -408,6 +428,8 @@ node tool/fixture_server.cjs
 flutter drive --driver=test_driver/integration_test.dart \
   --target=integration_test/dlna_native_test.dart -d IOS_SIMULATOR_UDID
 ```
+
+要验证手机上的 HLS 中转，先用上面的生成命令准备合成媒体，再将测试目标改为 `integration_test/default_bitrate_native_test.dart`。测试使用本机的主清单、子清单和两秒一个的 MPEG-TS 分片，检查原生播放器的本地地址、视频宽度及跨分片播放进度。
 
 ### Android 真机性能采样
 

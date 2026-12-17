@@ -51,6 +51,7 @@ void main() {
     final users = <String>[];
     final policyTokens = <String?>[];
     final attempts = <({String item, Json body, String? embyBitrate})>[];
+    final hlsRequests = <String>{};
     final staticItems = <String>{};
     final recoveryRanges = <String?>[];
     final source = <String, dynamic>{
@@ -59,7 +60,7 @@ void main() {
       'Container': 'mp4',
       'SupportsDirectPlay': true,
       'SupportsTranscoding': true,
-      'TranscodingUrl': mediaUrl,
+      'TranscodingUrl': 'http://127.0.0.1:${host.port}/proxy/hls/master.m3u8',
       'MediaStreams': [
         {'Type': 'Video', 'Index': 0, 'Codec': 'h264'},
         {'Type': 'Audio', 'Index': 1, 'Codec': 'aac', 'IsDefault': true},
@@ -91,6 +92,18 @@ void main() {
             'MediaSources': [source],
           }),
         );
+      } else if (request.uri.path.startsWith('/proxy/hls/')) {
+        if (request.headers.value('x-emby-token') != 'token-allow') {
+          request.response.statusCode = HttpStatus.unauthorized;
+        } else {
+          hlsRequests.add(segments.last);
+          await proxyFixture(
+            request,
+            Uri.parse(
+              'http://127.0.0.1:$fixturePort/fixture/hls/${segments.last}',
+            ),
+          );
+        }
       } else if (segments.last == 'stream') {
         staticItems.add(segments[segments.length - 2]);
         if (segments[segments.length - 2] == 'unknown-network') {
@@ -295,6 +308,29 @@ void main() {
     expect(policyTokens, ['token-allow']);
     expect(snapshots, 1);
 
+    for (
+      var i = 0;
+      i < 100 && session().player.state.position.inMilliseconds < 2500;
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(
+      session().player.state.position.inMilliseconds,
+      greaterThanOrEqualTo(2500),
+    );
+    expect(session().player.state.width, 320);
+    expect(
+      hlsRequests,
+      containsAll(['master.m3u8', 'video.m3u8', 'seg0.ts', 'seg1.ts']),
+    );
+    final local = Uri.parse(
+      await (session().player.platform as NativePlayer).getProperty('path'),
+    );
+    expect(local.host, '127.0.0.1');
+    expect(local.port, isNot(anyOf(host.port, fixturePort)));
+    expect(local.query, isEmpty);
+    debugPrint('Verified native HLS relay across two segments');
     await session().player.pause();
     await tester.tap(find.byTooltip('更多播放设置'));
     await tester.pump(const Duration(milliseconds: 500));

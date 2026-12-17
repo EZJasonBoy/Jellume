@@ -48,9 +48,9 @@ void main() {
       var calls = 0;
       await http.runWithClient(
         () async {
-          expect(await service.models(RequestScope()), ['a', 'b']);
+          expect(await service.models(RequestScope(), (_, _) async => true), ['a', 'b']);
           await expectLater(
-            service.models(RequestScope()),
+            service.models(RequestScope(), (_, _) async => true),
             throwsFormatException,
           );
         },

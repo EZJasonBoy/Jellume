@@ -520,8 +520,10 @@ void main() {
       addTearDown(() => fixture!.close(force: true));
       final address = 'http://127.0.0.1:${fixture!.port}';
       String? stored;
+      var requests = 0;
       var etagVersion = 0;
       fixture.listen((req) async {
+        requests++;
         final path = req.uri.path;
         if (path.endsWith('/myjellyfinclient-servers-v1.json')) {
           if (req.method == 'PUT') {
@@ -599,7 +601,22 @@ void main() {
       // Upload servers + all settings to WebDAV.
       await tester.ensureVisible(find.text('预览并上传'));
       await tester.pumpAndSettle();
+      Future<void> acceptHttp() async {
+        await waitFor(find.text('继续使用 HTTP'));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('继续使用 HTTP'));
+        await tester.pump();
+      }
+
       await tester.tap(find.text('预览并上传'));
+      await waitFor(find.text('继续使用 HTTP'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(requests, 0);
+      await tester.tap(find.widgetWithText(GlassActionButton, '取消').last);
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      await tester.tap(find.text('预览并上传'));
+      await acceptHttp();
       await waitFor(find.text('确认上传？'));
       await tester.pumpAndSettle();
       expect(
@@ -621,6 +638,7 @@ void main() {
       await tester.ensureVisible(find.text('预览并恢复'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('预览并恢复'));
+      await acceptHttp();
       await waitFor(find.text('确认恢复？'));
       await tester.pumpAndSettle();
       expect(
@@ -628,6 +646,7 @@ void main() {
         findsOneWidget,
       );
       await tester.tap(find.text('确认'));
+      await acceptHttp();
       await waitFor(find.text('服务器连接和设置已恢复'));
       await tester.pumpAndSettle();
       expect(app.servers.single.id, 'srv-1');
@@ -644,10 +663,12 @@ void main() {
       etagVersion++;
       await app.setSetting('themeMode', 'light');
       await tester.tap(find.text('预览并恢复'));
+      await acceptHttp();
       await waitFor(find.text('确认恢复？'));
       await tester.pumpAndSettle();
       expect(find.text('此备份不含应用设置，将保留本机设置。'), findsOneWidget);
       await tester.tap(find.text('确认'));
+      await acceptHttp();
       await waitFor(find.text('服务器连接已恢复'));
       await tester.pumpAndSettle();
       expect(app.text('themeMode'), 'light');

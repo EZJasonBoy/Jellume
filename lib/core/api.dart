@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'client_identity.dart';
 import '../l10n/strings.dart';
 import 'models.dart';
+import 'network_policy.dart';
 import 'subtitles.dart';
 
 import 'http_transport.dart';
@@ -47,13 +48,16 @@ String readableError(Object error, [AppStrings strings = AppStrings.source]) {
   });
 }
 
-Uri normalizeAddress(
-  String value, {
-  String? newProtocol,
-  bool stripWebPath = false,
-}) {
+const httpWarning =
+    '连接到 {0} 时，账号、密码或登录令牌可能被截获。建议改用 HTTPS。是否允许此连接使用 HTTP？';
+const davHttpWarning =
+    '备份文件已加密，但连接到 {0} 时，WebDAV 账号和密码可能被截获。建议改用 HTTPS。是否继续？';
+
+// This syntax-only parser also handles inactive legacy records in backups.
+// Network callers must use normalizeAddress.
+Uri parseStoredAddress(String value) {
   final raw = value.trim();
-  var uri = Uri.tryParse(raw.contains('://') ? raw : 'http://$raw');
+  final uri = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
   if (uri == null ||
       !['http', 'https'].contains(uri.scheme) ||
       uri.host.isEmpty ||
@@ -62,6 +66,16 @@ Uri normalizeAddress(
       uri.hasQuery) {
     throw const FormatException('请输入有效的 HTTP 或 HTTPS 服务器地址，不含账号、参数或片段');
   }
+  return uri;
+}
+
+Uri normalizeAddress(
+  String value, {
+  String? newProtocol,
+  bool stripWebPath = false,
+}) {
+  final uri = parseStoredAddress(value);
+  if (isBlockedHttpAddress(value)) throw const FormatException(httpPolicyMessage);
   // Only media login entries are copied from /web. WebDAV and custom danmaku
   // endpoints may legitimately contain that directory and must retain it.
   var path = stripWebPath
@@ -80,7 +94,11 @@ Uri normalizeAddress(
 
 class MediaApi {
   final Server server;
-  MediaApi(this.server);
+  final ClientIdentity identity;
+  MediaApi(this.server, {this.identity = const ClientIdentity()});
+
+  String get userAgent => identity.userAgent;
+
   late final String artworkAccount = base64Url.encode(
     const DartSha256()
         .hashSync(
@@ -116,10 +134,10 @@ class MediaApi {
       'Overview,PrimaryImageAspectRatio,DateCreated,MediaSources,MediaStreams,Chapters,ChildCount,RecursiveItemCount,SeriesName,People,Genres,Tags,Studios,ProviderIds';
   Json get authFields => {
     if (server.userId.isNotEmpty) 'UserId': server.userId,
-    'Client': ClientIdentity.name,
-    'Device': ClientIdentity.device,
+    'Client': identity.client,
+    'Device': identity.device,
     'DeviceId': server.deviceId,
-    'Version': ClientIdentity.version,
+    'Version': identity.version,
     if (server.token.isNotEmpty) 'Token': server.token,
   };
   Map<String, String> get headers {
@@ -128,7 +146,7 @@ class MediaApi {
     return {
       'Accept': '*/*',
       'Content-Type': 'application/json',
-      'User-Agent': ClientIdentity.userAgent,
+      'User-Agent': userAgent,
       if (server.protocol != 'emby' || server.authorizationOnly)
         'Authorization': auth,
       if (!server.authorizationOnly) 'X-Emby-Authorization': auth,
@@ -497,7 +515,7 @@ class MediaApi {
     }
 
     final paths = [
-      types == 'MusicAlbum' ? '/MusicGenres' : '/Genres',
+      types == 'MusicAlbum' || types == 'Audio' ? '/MusicGenres' : '/Genres',
       '/Tags',
       '/Years',
     ];
@@ -656,6 +674,13 @@ class MediaApi {
       final address = delivery.isNotEmpty
           ? delivery
           : '/Videos/${Uri.encodeComponent(itemId)}/${Uri.encodeComponent(sourceId)}/Subtitles/$index/0/Stream.$format';
+      final Uri subtitle;
+      try {
+        subtitle = resolveMedia(address, authenticate: false);
+      } on FormatException {
+        // A rejected external track must not prevent video playback.
+        continue;
+      }
       result.add(
         ServerSubtitle(
           index: index,
@@ -665,7 +690,7 @@ class MediaApi {
             string(stream['Title'], string(stream['Language'])),
           ),
           language: string(stream['Language']),
-          uri: resolveMedia(address, authenticate: false),
+          uri: subtitle,
         ),
       );
     }
@@ -712,9 +737,12 @@ class MediaApi {
       // the server's original query when adding our reverse-proxy prefix.
       resolved = url(path).replace(query: parsed.query);
     }
-    if (!['http', 'https'].contains(resolved.scheme)) {
+    if (!['http', 'https'].contains(resolved.scheme) ||
+        resolved.host.isEmpty ||
+        resolved.userInfo.isNotEmpty) {
       throw const FormatException('媒体地址协议无效');
     }
+    checkHttpPolicy(resolved);
     if (authenticate &&
         resolved.origin == base.origin &&
         server.token.isNotEmpty &&

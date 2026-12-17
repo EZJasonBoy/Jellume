@@ -4,14 +4,16 @@ import 'dart:io';
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
-import '../core/client_identity.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
+import 'hls_routes.dart';
 import 'tv_disk_cache.dart';
 
-/// Serves a single static media version to a loopback player or DLNA renderer.
+/// Relays one original file or HLS session. DLNA accepts only original files.
 /// The consumer receives a temporary URL without media server credentials.
 class MediaRelay {
   final TvDiskCache? _cache;
+  final HlsRoutes? _hls;
   int? _remainingBytes;
   int? _sampleSize;
 
@@ -69,6 +71,7 @@ class MediaRelay {
     Uri source,
     Json media, {
     TvDiskCache? cache,
+    bool hls = false,
     Duration rangeIdleTimeout = const Duration(seconds: 8),
   }) : this._(
          api,
@@ -81,6 +84,7 @@ class MediaRelay {
          cache,
          rangeIdleTimeout,
          null,
+         hls: hls,
        );
 
   MediaRelay.forPeer(
@@ -113,27 +117,39 @@ class MediaRelay {
     this.onDiagnostic,
     this._cache,
     this._rangeIdleTimeout,
-    this._remainingBytes,
-  ) : extension = string(media['Container']).split(',').first.toLowerCase(),
-      mime = switch (string(media['Container'])
-          .split(',')
-          .first
-          .toLowerCase()) {
-        'mp4' || 'm4v' => 'video/mp4',
-        'mkv' => 'video/x-matroska',
-        'ts' || 'm2ts' => 'video/mp2t',
-        'avi' => 'video/x-msvideo',
-        'mov' => 'video/quicktime',
-        'webm' => 'video/webm',
-        'wmv' => 'video/x-ms-wmv',
-        'mpeg' || 'mpg' => 'video/mpeg',
-        _ => 'application/octet-stream',
-      };
+    this._remainingBytes, {
+    bool hls = false,
+  }) : _hls = hls ? HlsRoutes() : null,
+       extension = string(media['Container']).split(',').first.toLowerCase(),
+       mime = switch (string(media['Container'])
+           .split(',')
+           .first
+           .toLowerCase()) {
+         'mp4' || 'm4v' => 'video/mp4',
+         'mkv' => 'video/x-matroska',
+         'ts' || 'm2ts' => 'video/mp2t',
+         'avi' => 'video/x-msvideo',
+         'mov' => 'video/quicktime',
+         'webm' => 'video/webm',
+         'wmv' => 'video/x-ms-wmv',
+         'mpeg' || 'mpg' => 'video/mpeg',
+         _ => 'application/octet-stream',
+       };
 
-  String get path =>
-      '/$_path/video.${RegExp(r'^[a-z0-9]{1,5}$').hasMatch(extension) ? extension : 'bin'}';
+  String get path => _hls != null
+      ? '/$_path/master.m3u8'
+      : '/$_path/video.${RegExp(r'^[a-z0-9]{1,5}$').hasMatch(extension) ? extension : 'bin'}';
 
   Future<Uri> open() async {
+    if (!{'http', 'https'}.contains(source.scheme) ||
+        source.host.isEmpty ||
+        source.userInfo.isNotEmpty) {
+      throw const FormatException();
+    }
+    checkHttpPolicy(source);
+    if (!isAllowedHttpHost(_bindAddress.address) || !isAllowedHttpHost(_peer)) {
+      throw const FormatException(httpPolicyMessage);
+    }
     final server = await HttpServer.bind(_bindAddress, 0);
     if (_closed) {
       await server.close(force: true);
@@ -164,7 +180,8 @@ class MediaRelay {
         out.statusCode = HttpStatus.notFound;
         return;
       }
-      if (incoming.uri.path != path) {
+      final child = _hls?[incoming.uri.path];
+      if (incoming.uri.path != path && child == null) {
         out.statusCode = HttpStatus.notFound;
         return;
       }
@@ -188,7 +205,7 @@ class MediaRelay {
           client.close(force: true);
         }),
       );
-      if (_cache != null && incoming.method == 'GET') {
+      if (_cache != null && _hls == null && incoming.method == 'GET') {
         final served = await _cache.serve(
           incoming,
           (connection, range) => _openMedia(connection, incoming, range),
@@ -227,6 +244,22 @@ class MediaRelay {
         incoming,
         sampling ? range : null,
       );
+      if (_hls != null &&
+          (child?.playlist ?? true) &&
+          response.statusCode == 200) {
+        out.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
+        if (incoming.method == 'GET') {
+          final data = await _hls.rewrite(
+            response,
+            _effective[response]!,
+            _path,
+            _redirectTarget,
+          );
+          out.contentLength = data.length;
+          out.add(data);
+        }
+        return;
+      }
       if (sampling) {
         final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
             .firstMatch(response.headers.value('content-range') ?? '');
@@ -255,7 +288,8 @@ class MediaRelay {
         return;
       }
       if (!{200, 206, 416}.contains(response.statusCode) ||
-          _isPlaylist(response)) {
+          _isPlaylist(response) ||
+          (_hls != null && (child?.playlist ?? true))) {
         out.statusCode = HttpStatus.badGateway;
         return;
       }
@@ -274,8 +308,10 @@ class MediaRelay {
         final value = response.headers.value(key);
         if (value != null) out.headers.set(key, value);
       }
-      if (out.headers.contentType == null ||
-          out.headers.contentType?.mimeType == 'application/octet-stream') {
+      if (_hls == null &&
+          (out.headers.contentType == null ||
+              out.headers.contentType?.mimeType ==
+                  'application/octet-stream')) {
         out.headers.set('Content-Type', mime);
       }
       addResponseHeaders(incoming);
@@ -286,7 +322,7 @@ class MediaRelay {
             ? response.timeout(_rangeIdleTimeout)
             : _mediaBytes(client, incoming, response, () => downstreamClosed);
         await out.addStream(
-          bytes.map((chunk) {
+          rejectNestedPlaylist(bytes).map((chunk) {
             if (sampling) {
               _remainingBytes = _remainingBytes! - chunk.length;
               if (_remainingBytes! < 0) throw const FormatException();
@@ -414,24 +450,27 @@ class MediaRelay {
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
+  final _effective = Expando<Uri>();
 
   Future<HttpClientResponse> _openMedia(
     HttpClient client,
     HttpRequest incoming, [
     String? requestedRange,
   ]) async {
-    final range = requestedRange ?? incoming.headers.value('range');
-    var target = source;
+    final child = _hls?[incoming.uri.path];
+    final playlist = _hls != null && (child?.playlist ?? true);
+    final range = playlist
+        ? null
+        : requestedRange ?? incoming.headers.value('range');
+    var target = child?.uri ?? _redirectTarget(source);
     for (var hop = 0; ; hop++) {
+      checkHttpPolicy(target);
       final request = await client.openUrl(incoming.method, target);
       request.followRedirects = false;
       final headers = api.resourceHeaders(target);
       headers.forEach(request.headers.set);
       if (!headers.containsKey('User-Agent')) {
-        request.headers.set(
-          HttpHeaders.userAgentHeader,
-          ClientIdentity.userAgent,
-        );
+        request.headers.set(HttpHeaders.userAgentHeader, api.userAgent);
       }
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (range != null) request.headers.set('Range', range);
@@ -443,6 +482,7 @@ class MediaRelay {
           !_redirectCodes.contains(response.statusCode)) {
         _transportError = null;
         _httpStatus = response.statusCode;
+        if (playlist) _effective[response] = target;
         return response;
       }
       final location = response.headers.value(HttpHeaders.locationHeader);

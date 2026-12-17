@@ -6,15 +6,10 @@
     "http://172.31.255.255/dav",
     "http://192.168.0.1/dav",
     "http://192.168.255.255/dav",
-    "http://169.254.1.1/dav",
     "http://127.0.0.2/dav",
-    "http://localhost:8080/dav",
     "http://[::1]/dav",
     "http://[fc00::1]/dav",
     "http://[fd12::1]:8080/dav",
-    "http://[fe80::1]/dav",
-    "http://[febf::1]/dav",
-    "http://[::ffff:192.168.0.1]/dav",
     "https://fixture.invalid/dav"
   ],
   "denied": [
@@ -36,6 +31,11 @@
     "ftp://192.168.0.1/dav",
     "http://user:pass@192.168.0.1/dav",
     "http://192.168.0.1/dav?secret=x",
-    "http://192.168.0.1/dav#fragment"
+    "http://192.168.0.1/dav#fragment",
+    "http://169.254.1.1/dav",
+    "http://localhost:8080/dav",
+    "http://[fe80::1]/dav",
+    "http://[febf::1]/dav",
+    "http://[::ffff:192.168.0.1]/dav"
   ]
 }

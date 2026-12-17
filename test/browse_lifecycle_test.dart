@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/home_controller.dart';
@@ -14,6 +16,86 @@ import 'package:jellume/ui/page_visibility.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  testWidgets('opening a music album lists its audio tracks', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final music = MediaItem({
+      'Id': 'music',
+      'Type': 'CollectionFolder',
+      'CollectionType': 'music',
+    });
+    final album = MediaItem({
+      'Id': 'album',
+      'Name': 'Album',
+      'Type': 'MusicAlbum',
+      'ParentId': music.id,
+    });
+    final track = MediaItem({
+      'Id': 'track',
+      'Name': 'Track',
+      'Type': 'Audio',
+      'ParentId': album.id,
+    });
+    final api = FixtureApi()
+      ..onQuery = (params, _) async {
+        final types = string(params['IncludeItemTypes']).split(',');
+        final items = [
+          for (final item in [album, track])
+            if (item.parentId == params['ParentId'] &&
+                types.contains(item.type))
+              item,
+        ];
+        return MediaPage(items, items.length);
+      };
+    final app = FixtureApp(await SharedPreferences.getInstance(), api);
+    addTearDown(app.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: BrowsePage(
+            server: fixtureServer,
+            title: 'Music',
+            container: music,
+            libraryRoot: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.calls.single.params['IncludeItemTypes'], 'MusicAlbum');
+    await tester.tap(find.widgetWithText(MediaCard, 'Album'));
+    await tester.pumpAndSettle();
+    expect(api.calls.last.params['ParentId'], album.id);
+    expect(api.calls.last.params['IncludeItemTypes'], 'Audio');
+    expect(find.widgetWithText(MediaCard, 'Track'), findsOneWidget);
+    expect(find.text('没有符合条件的媒体'), findsNothing);
+  });
+  test(
+    'Emby album tracks use music genres even with a collection type',
+    () async {
+      final album = MediaItem({
+        'Id': 'album',
+        'Type': 'MusicAlbum',
+        'CollectionType': 'music',
+      });
+      final api = MediaApi(
+        Server.fromJson({...fixtureServer.toJson(), 'protocol': 'emby'}),
+      );
+      addTearDown(api.close);
+      final filters = await http.runWithClient(
+        () => api.filters(album.id, libraryTypes(album), RequestScope()),
+        () => MockClient((request) async {
+          final uri = request.url;
+          final musicGenres =
+              uri.path == '/proxy/MusicGenres' &&
+              uri.queryParameters['ParentId'] == album.id &&
+              uri.queryParameters['IncludeItemTypes'] == 'Audio';
+          return http.Response(musicGenres ? '[{"Name":"Jazz"}]' : '[]', 200);
+        }),
+      );
+      expect(filters['Genres'], ['Jazz']);
+    },
+  );
   test(
     'full detail collections page beyond preview and refetch on refresh',
     () async {

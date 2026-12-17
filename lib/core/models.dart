@@ -1,11 +1,16 @@
 import 'dart:convert';
 
 import '../l10n/strings.dart';
+import 'network_policy.dart';
 
 typedef Json = Map<String, dynamic>;
 
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
+const customUserAgentSetting = 'customUserAgent';
+const customClientSetting = 'customClient';
+const customDeviceSetting = 'customDevice';
+const customVersionSetting = 'customVersion';
 
 const forwardCacheSetting = 'playerForwardCacheMiB';
 const backCacheSetting = 'playerBackCacheMiB';
@@ -47,6 +52,10 @@ const defaultAppSettings = <String, dynamic>{
   'themeMode': 'system',
   'language': 'system',
   'defaultModule': 0,
+  customUserAgentSetting: '',
+  customClientSetting: '',
+  customDeviceSetting: '',
+  customVersionSetting: '',
   'showFolderTime': false,
   'previewTimePercent': 10,
   'preferEmbeddedCover': true,
@@ -126,6 +135,7 @@ class Server {
   final String id, name, address, protocol, userId, userName, token, deviceId;
   final bool authorizationOnly;
   final bool importedSession;
+  final bool needsHttpConsent;
   final String version, remoteServerId, clientName;
   const Server({
     required this.id,
@@ -138,12 +148,30 @@ class Server {
     required this.deviceId,
     this.authorizationOnly = false,
     this.importedSession = false,
+    this.needsHttpConsent = false,
     this.version = '',
     this.remoteServerId = '',
     this.clientName = '',
   });
 
-  factory Server.fromJson(Json j) => Server(
+  bool get blockedHttp => isBlockedHttpAddress(address);
+
+  // Consent is local to this saved connection and never exported in backups.
+  factory Server.fromStorage(Json j) => Server.fromJson(
+    j,
+    needsHttpConsent:
+        isBlockedHttpAddress(string(j['address'])) ||
+        (Uri.tryParse(string(j['address']))?.scheme == 'http' &&
+            j['httpApproved'] != true),
+  );
+
+  Server approveHttp() {
+    if (blockedHttp) throw const FormatException(httpPolicyMessage);
+    return Server.fromJson(toStorageJson());
+  }
+
+  factory Server.fromJson(Json j, {bool needsHttpConsent = false}) => Server(
+    needsHttpConsent: needsHttpConsent,
     id: string(j['id']),
     name: string(j['name']),
     address: string(j['address']),
@@ -176,6 +204,10 @@ class Server {
   Json toStorageJson() => {
     ...toJson(),
     if (importedSession) 'importedSession': true,
+    if (!blockedHttp &&
+        !needsHttpConsent &&
+        Uri.tryParse(address)?.scheme == 'http')
+      'httpApproved': true,
   };
 }
 
@@ -342,6 +374,7 @@ class MediaPage {
 }
 
 String libraryTypes(MediaItem item) => switch (item.collectionType) {
+  _ when item.type == 'MusicAlbum' => 'Audio',
   'movies' => 'Movie',
   'tvshows' => 'Series',
   'boxsets' => 'BoxSet',

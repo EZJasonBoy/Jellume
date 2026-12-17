@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E12000000000000000000012 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E12000000000000000000011 /* PrivacyInfo.xcprivacy */; };
+		E12000000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E12000000000000000000001 /* PrivacyInfo.xcprivacy */; };
 		BB0022001100000000000001 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0022001100000000000002 /* MPVKit */; };
 		7D4056E2928AA34CC442C973 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D4056E2928AA34CC442C972 /* AVKit.framework */; };
 		CDA699003AFE00110000C971 /* LocalPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDA699003AFE00110000C970 /* LocalPlayback.swift */; };
@@ -53,6 +55,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E12000000000000000000011 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		E12000000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		7D4056E2928AA34CC442C972 /* AVKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVKit.framework; path = System/Library/Frameworks/AVKit.framework; sourceTree = SDKROOT; };
 		CDA699003AFE00110000C970 /* LocalPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlayback.swift; sourceTree = "<group>"; };
 		7D4056E2928AA34CC442C970 /* PlaybackDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackDiagnostics.swift; sourceTree = "<group>"; };
@@ -125,6 +129,7 @@
 				3C869590CF5322F6571AA14B /* TopShelfSnapshot.swift */,
 				956D5D444BCD866FA32CA4E0 /* ContentProvider.swift */,
 				C9BCD78B2DE317CF18FEB954 /* Info.plist */,
+				E12000000000000000000011 /* PrivacyInfo.xcprivacy */,
 				6FAE4E334DF77D35BAF419C5 /* TopShelf.entitlements */,
 				BB234FC8A575E3F0413075D2 /* TopShelf.xcconfig */,
 			);
@@ -166,6 +171,7 @@
 				DECA110000000000000000A2 /* SubtitleResources */,
 				97C146FD1CF9000082B4168C /* Assets.xcassets */,
 				97C146FE1CF9000082B4168C /* Info.plist */,
+				E12000000000000000000001 /* PrivacyInfo.xcprivacy */,
 				97C146FF1CF9000082B4168D /* Main.storyboard */,
 				97C146FF1CF9000082B4168E /* LaunchScreen.storyboard */,
 				F341655102ACA072380B8B3F /* Runner.entitlements */,
@@ -313,6 +319,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E12000000000000000000002 /* PrivacyInfo.xcprivacy in Resources */,
 				DECA110000000000000000A1 /* SubtitleResources in Resources */,
 				97C1470F1CF9000082B4168C /* Assets.xcassets in Resources */,
 				97C1470A1CF9000082B4168D /* Main.storyboard in Resources */,
@@ -324,6 +331,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E12000000000000000000012 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -47,6 +47,7 @@ void main() {
 
       String? cdnQuery;
       origin.listen((req) async {
+        originHeaders['user-agent'] = req.headers.value('user-agent');
         originHeaders['x-emby-token'] = req.headers.value('x-emby-token');
         originHeaders['authorization'] = req.headers.value('authorization');
         originHeaders['range'] = req.headers.value('range');
@@ -86,6 +87,9 @@ void main() {
           deviceId: 'dev-1',
           address: 'http://127.0.0.1:${origin.port}/emby',
         ),
+        identity: ClientIdentity(
+          (key) => key == customUserAgentSetting ? 'Custom/2.0 (Mobile)' : null,
+        ),
       );
       final relay = MediaRelay.local(
         api,
@@ -103,13 +107,14 @@ void main() {
       expect(res.headers['content-range'], 'bytes 0-3/10');
 
       expect(originHeaders['x-emby-token'], 'secret-token');
+      expect(originHeaders['user-agent'], 'Custom/2.0 (Mobile)');
       expect(originHeaders['range'], 'bytes=0-3');
 
       expect(cdnQuery, 'sign=a%2Fb+c&tag=1&tag=2&api_key=cdn');
       expect(cdnHeaders['x-emby-token'], isNull);
       expect(cdnHeaders['x-emby-authorization'], isNull);
       expect(cdnHeaders['authorization'], isNull);
-      expect(cdnHeaders['user-agent'], ClientIdentity.userAgent);
+      expect(cdnHeaders['user-agent'], 'Custom/2.0 (Mobile)');
       expect(cdnHeaders['range'], 'bytes=0-3');
     },
   );

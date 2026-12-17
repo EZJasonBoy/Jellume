@@ -17,6 +17,10 @@ for arch in arm64 armv7; do
   apk=build/app/outputs/flutter-apk/app-direct-release.apk
   python3 tool/verify_android_release.py --abi "$abi" --apk "$apk"
   badging=$("$aapt" dump badging "$apk")
+  if [[ "$badging" == *android.permission.USE_BIOMETRIC* || "$badging" == *android.permission.USE_FINGERPRINT* ]]; then
+    echo "Unexpected biometric permission in $apk ($abi)" >&2
+    exit 1
+  fi
   [[ "$badging" == *"package: name='app.altriayu.jellume' versionCode='$version_code' versionName='$version_name'"* ]]
   [[ "$(awk '/^native-code:/ {print}' <<< "$badging")" == "native-code: '$abi'" ]]
 

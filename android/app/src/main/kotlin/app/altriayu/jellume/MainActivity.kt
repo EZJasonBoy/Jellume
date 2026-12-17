@@ -170,6 +170,14 @@ class MainActivity : FlutterActivity() {
                         android.provider.Settings.Global.getString(contentResolver, "device_name")
                     }.getOrNull() ?: Build.MODEL else Build.MODEL
                     result.success(mapOf("version" to info.versionName, "build" to build.toString(), "device" to device))
+                } else if (call.method == "openLegalPage") {
+                    val url = call.arguments as? String
+                    result.success(
+                        url != null && url in setOf(
+                            "https://jellume.altriayu.uk/privacy",
+                            "https://jellume.altriayu.uk/terms"
+                        ) && openWebLink(android.net.Uri.parse(url))
+                    )
                 } else if (call.method == "openRepository" || call.method == "openDiscussion" || call.method == "openTraktActivation") {
                     val link = if (call.method == "openRepository") {
                         android.net.Uri.parse("https://github.com/eater-altria/Jellume")

@@ -111,7 +111,7 @@ extension _MobilePlayback on PlaybackSession {
           body: {
             ...options,
             'DeviceProfile': {
-              'Name': 'SenPlayer mpv Mobile',
+              'Name': 'Jellume mpv Mobile',
               'MaxStreamingBitrate': options['MaxStreamingBitrate'],
               'MaxStaticBitrate': 2147483647,
               'DirectPlayProfiles': originalPlayProfiles,
@@ -167,9 +167,7 @@ extension _MobilePlayback on PlaybackSession {
         await player.setAudioTrack(AudioTrack(audioChoice, null, null));
         if (closed || generation != _generation) return;
       }
-      final url = transcode
-          ? mediaUri
-          : await _serveOriginal(mediaUri, selected);
+      final url = await _serveMedia(mediaUri, selected);
       if (closed || generation != _generation) return;
       final backend = player.platform;
       if (backend is NativePlayer) {
@@ -325,10 +323,7 @@ extension _MobilePlayback on PlaybackSession {
       final sub = state.track.subtitle;
       final cached = _syncSources[sub.id];
       final file = cached?.correction?.$2 ?? cached?.file;
-      await player.open(
-        Media(url.toString(), start: checkpoint),
-        play: state.playing,
-      );
+      await player.open(_playbackMedia(url, checkpoint), play: state.playing);
       if (!current()) return;
       if (state.track.audio.id != 'auto') {
         await player.setAudioTrack(state.track.audio);

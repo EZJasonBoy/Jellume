@@ -188,7 +188,7 @@ class _SubtitleSearchState extends State<SubtitleSearch> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            context.tr('搜索时会将关键词发送给第三方，字幕仅本次播放使用。'),
+            context.tr('搜索时，Jellume 会将搜索词发送给迅雷。请仅下载和使用你有权使用的字幕。字幕仅用于本次播放。'),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           Row(

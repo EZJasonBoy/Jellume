@@ -93,7 +93,8 @@ class SeasonCaptions {
   final List<CaptionChoice> choices;
   final String? serviceId;
   final bool authorized;
-  SeasonCaptions(this.choices, this.serviceId, this.authorized);
+  final String? consentId;
+  SeasonCaptions(this.choices, this.serviceId, this.authorized, this.consentId);
 
   AiService? service(List<AiService> services) =>
       services.where((s) => _digest(s) == serviceId).firstOrNull;
@@ -191,6 +192,7 @@ class SeriesPreferences {
         ],
         if (service != null) 'service': _digest(service),
         'authorized': service != null && authorize,
+        if (authorize && service?.consentId != null) 'consentId': service!.consentId,
       }),
     );
   }
@@ -215,6 +217,7 @@ class SeriesPreferences {
       result,
       service is String ? service : null,
       data['authorized'] == true,
+      data['consentId'] is String ? data['consentId'] as String : null,
     );
   }
 }

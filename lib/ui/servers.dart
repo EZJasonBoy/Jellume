@@ -8,8 +8,40 @@ import '../core/models.dart';
 import '../core/state.dart';
 import 'components.dart';
 import 'disconnected_page.dart';
+import 'http_confirmation.dart';
 import 'theme.dart';
 import 'tv_mode.dart';
+
+Future<Server?> selectSavedServer(
+  BuildContext context,
+  AppState app,
+  Server server,
+) async {
+  if (server.blockedHttp) {
+    await ServerForm.show(context, existing: server);
+    return null;
+  }
+  if (server.needsHttpConsent) {
+    final origin = normalizeAddress(server.address).origin;
+    final revision = app.revision;
+    if (!await confirmHttp(context, origin) ||
+        revision != app.revision ||
+        !app.servers.contains(server)) {
+      return null;
+    }
+    final approved = server.approveHttp();
+    try {
+      await app.saveServers([
+        for (final entry in app.servers) entry == server ? approved : entry,
+      ], expectedRevision: revision);
+    } on FormatException {
+      return null; // A concurrent edit superseded this confirmation.
+    }
+    server = approved;
+  }
+  await app.select(server);
+  return server;
+}
 
 class ServersPage extends StatelessWidget {
   final void Function(Server) open;
@@ -77,15 +109,17 @@ class ServersPage extends StatelessWidget {
           ),
           trailing: tv ? Text(server.label) : menu,
           onTap: () async {
+            final Server? selected;
             try {
-              await app.select(server);
+              selected = await selectSavedServer(context, app, server);
             } on PersistenceError {
               return; // The app displays the storage error.
             }
             if (context.mounted &&
                 ModalRoute.isCurrentOf(context) == true &&
-                identical(app.active, server)) {
-              open(server);
+                selected != null &&
+                identical(app.active, selected)) {
+              open(selected);
             }
           },
         );
@@ -353,14 +387,29 @@ class _ServerFormState extends State<ServerForm> {
 
   Future<void> submit() async {
     if (!form.currentState!.validate() || busy) return;
+    final target = address.text;
+    final endpoint = normalizeAddress(target);
+    final app = AppScope.read(context);
+    if (endpoint.scheme == 'http') {
+      final revision = app.revision;
+      if (!await confirmHttp(context, endpoint.origin) ||
+          !mounted ||
+          scope.cancelled ||
+          busy ||
+          address.text != target ||
+          app.revision != revision ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+    }
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      await AppScope.of(context).connect(
+      await app.connect(
         name: name.text,
-        address: address.text,
+        address: target,
         protocol: protocol,
         username: username.text.trim(),
         password: password.text,
@@ -395,6 +444,9 @@ class _ServerFormState extends State<ServerForm> {
       obscureText: obscureText,
       autocorrect: keyboardType != TextInputType.url && controller != username,
       decoration: decoration,
+      autovalidateMode: controller == address && widget.existing?.blockedHttp == true
+          ? AutovalidateMode.always
+          : AutovalidateMode.disabled,
       validator: validator,
       onFieldSubmitted: onSubmitted,
     );
@@ -431,6 +483,16 @@ class _ServerFormState extends State<ServerForm> {
     ],
   );
 
+  String _loginNotice() {
+    final identity =
+        AppScope.select(context, (s) => s.settings)?.clientIdentity ??
+        const ClientIdentity();
+    return context.tr('使用 {0} {1} 连接。密码仅用于本次登录，不会保存。', [
+      identity.client,
+      identity.version,
+    ]);
+  }
+
   Widget _connectionFields() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -450,13 +512,14 @@ class _ServerFormState extends State<ServerForm> {
           prefixIcon: const Icon(CupertinoIcons.link, size: 19),
           labelText: context.tr('服务器地址'),
           hintText: 'https://media.example.com',
+          errorMaxLines: 5,
         ),
         validator: (s) {
           try {
             normalizeAddress(s ?? '');
             return null;
-          } catch (_) {
-            return context.tr('请输入有效的服务器地址');
+          } on FormatException catch (e) {
+            return context.tr(e.message);
           }
         },
       ),
@@ -503,10 +566,7 @@ class _ServerFormState extends State<ServerForm> {
         ),
       const SizedBox(height: 16),
       Text(
-        context.tr('使用 {0} {1} 连接。密码仅用于本次登录，不会保存。', [
-          ClientIdentity.name,
-          ClientIdentity.version,
-        ]),
+        _loginNotice(),
         style: TextStyle(
           color: secondaryText(context),
           fontSize: 12,

@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/sync/server_sync.dart';
@@ -23,10 +24,15 @@ void checkIdentity(
   String deviceId, {
   bool authenticated = true,
   bool authorizationOnly = false,
+  String userAgent = ClientIdentity.defaultUserAgent,
+  String client = 'Jellume',
+  String device = 'Jellume',
+  String version = ClientIdentity.buildVersion,
 }) {
   final auth =
       'MediaBrowser ${authenticated ? 'UserId="fixture-user", ' : ''}'
-      'Client="SenPlayer", Device="SenPlayer", DeviceId="$deviceId", Version="6.2.2"'
+      'Client="${Uri.encodeComponent(client)}", Device="${Uri.encodeComponent(device)}", '
+      'DeviceId="$deviceId", Version="${Uri.encodeComponent(version)}"'
       '${authenticated ? ', Token="fixture-token"' : ''}';
   expect(
     call.headers['authorization'],
@@ -40,7 +46,7 @@ void checkIdentity(
     call.headers['x-emby-token'],
     authenticated && !authorizationOnly ? 'fixture-token' : isNull,
   );
-  expect(call.headers['user-agent'], 'SenPlayer/6.2.2');
+  expect(call.headers['user-agent'], userAgent);
   expect(call.headers['accept'], '*/*');
   expect(call.headers['content-type'], 'application/json');
 }
@@ -229,7 +235,7 @@ void main() {
 
   for (final protocol in ['jellyfin', 'emby']) {
     test(
-      '$protocol login and subsequent API calls use the fixed SenPlayer wire identity',
+      '$protocol login and subsequent API calls use the Jellume identity',
       () async {
         final saved = await connect(protocol);
         final prefix = protocol == 'emby' ? '/proxy/emby' : '/proxy';
@@ -284,7 +290,182 @@ void main() {
         checkIdentity(calls.last, protocol, registered.deviceId);
       },
     );
+    test(
+      '$protocol UA override affects only HTTP, including cached and restored clients',
+      () async {
+        const custom = 'MyClient/7.0 (TV; x64) Example/1';
+        await app.setSetting(customUserAgentSetting, '  $custom  ');
+        final saved = await connect(protocol);
+        checkIdentity(
+          calls.first,
+          protocol,
+          saved.deviceId,
+          authenticated: false,
+          userAgent: custom,
+        );
+        checkIdentity(calls.last, protocol, saved.deviceId, userAgent: custom);
+        final api = app.api(saved);
+        await api.views(RequestScope());
+        checkIdentity(calls.last, protocol, saved.deviceId, userAgent: custom);
+        expect(api.resourceHeaders(api.url('/poster'))['User-Agent'], custom);
+        expect(
+          api.resourceHeaders(Uri.parse('https://other.invalid/poster')),
+          isEmpty,
+        );
+        await app.setSetting(customUserAgentSetting, 'Standalone');
+        expect(app.api(saved), same(api));
+        await api.views(RequestScope());
+        checkIdentity(
+          calls.last,
+          protocol,
+          saved.deviceId,
+          userAgent: 'Standalone',
+        );
+        expect(
+          await app.secure.read(key: 'servers'),
+          isNot(contains('Standalone')),
+        );
+
+        app.dispose();
+        app = AppState(await SharedPreferences.getInstance());
+        await app.load();
+        final restored = app.api(app.active!);
+        await restored.views(RequestScope());
+        checkIdentity(
+          calls.last,
+          protocol,
+          saved.deviceId,
+          userAgent: 'Standalone',
+        );
+        await app.setSetting(customUserAgentSetting, '   ');
+        await restored.views(RequestScope());
+        checkIdentity(calls.last, protocol, saved.deviceId);
+        await app.setSetting(customUserAgentSetting, custom);
+        await app.resetSettings();
+        expect(restored.userAgent, ClientIdentity.defaultUserAgent);
+      },
+    );
+    test(
+      '$protocol identity fields stay independent of UA and credentials',
+      () async {
+        const client = 'Home Client';
+        const device = '客厅 TV", Token="fake';
+        const version = '3.1-beta';
+        await app.setSetting(customClientSetting, ' $client ');
+        await app.setSetting(customDeviceSetting, device);
+        await app.setSetting(customVersionSetting, version);
+        final saved = await connect(protocol);
+        checkIdentity(
+          calls.first,
+          protocol,
+          saved.deviceId,
+          authenticated: false,
+          client: client,
+          device: device,
+          version: version,
+        );
+        checkIdentity(
+          calls.last,
+          protocol,
+          saved.deviceId,
+          client: client,
+          device: device,
+          version: version,
+        );
+        expect(
+          calls.last.headers['x-emby-authorization'],
+          contains('%22%2C%20Token%3D%22fake'),
+        );
+        expect(saved.version, '4.9.0');
+        expect(saved.clientName, isEmpty);
+        final api = app.api(saved);
+        await app.setSetting(customUserAgentSetting, 'Box/1.0');
+        await app.setSetting(customDeviceSetting, '');
+        await api.views(RequestScope());
+        checkIdentity(
+          calls.last,
+          protocol,
+          saved.deviceId,
+          client: client,
+          userAgent: 'Box/1.0',
+          version: version,
+        );
+        await app.setSetting(customVersionSetting, '');
+        await app.setSetting(customClientSetting, '');
+        await api.views(RequestScope());
+        checkIdentity(
+          calls.last,
+          protocol,
+          saved.deviceId,
+          userAgent: 'Box/1.0',
+        );
+        await app.resetSettings();
+        await api.views(RequestScope());
+        checkIdentity(calls.last, protocol, saved.deviceId);
+      },
+    );
   }
+
+  test('the default user agent follows the application build name', () {
+    final version = RegExp(
+      r'^version: ([^+\s]+)',
+      multiLine: true,
+    ).firstMatch(File('pubspec.yaml').readAsStringSync())![1];
+    expect(ClientIdentity.buildVersion, version);
+    expect(ClientIdentity.defaultUserAgent, 'Jellume/$version');
+  });
+
+  test(
+    'UA validation also applies to backups and damaged preferences',
+    () async {
+      final max = 'a' * IdentityField.userAgent.maxLength;
+      expect(
+        exportSettings({customUserAgentSetting: max})[customUserAgentSetting],
+        max,
+      );
+      expect(
+        planSettingsImport({
+          customUserAgentSetting: max,
+        }, {}).settings[customUserAgentSetting],
+        max,
+      );
+      expect(
+        planSettingsImport({}, {
+          customUserAgentSetting: ' foo ',
+        }).settings[customUserAgentSetting],
+        'foo',
+      );
+      for (final invalid in [
+        'a\r\nX-Test: b',
+        '\nUA',
+        'a\t',
+        'a\x7f',
+        'a\x00',
+        '中文',
+        '${max}a',
+        123,
+      ]) {
+        final bad = {customUserAgentSetting: invalid};
+        await expectLater(
+          app.setSetting(customUserAgentSetting, invalid),
+          throwsFormatException,
+        );
+        expect(() => validateSettings(bad), throwsFormatException);
+        expect(exportSettings(bad)[customUserAgentSetting], '');
+      }
+      await app.preferences.setString(
+        'settings',
+        jsonEncode({customUserAgentSetting: 'a\r\nb'}),
+      );
+      await app.load();
+      expect(app.text(customUserAgentSetting), '');
+      await connect('emby');
+      expect(
+        calls.first.headers['user-agent'],
+        ClientIdentity.defaultUserAgent,
+      );
+    },
+  );
 
   test('legacy verified roots and Authorization-only mode survive reauthentication', () async {
     final legacy = Server(

@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'api.dart';
 import 'http_transport.dart';
+import 'network_policy.dart';
 import 'state.dart';
 
 const translationLanguages = [
@@ -36,6 +38,34 @@ class AiSettings {
   Future<void> save(List<AiService> services) =>
       app.saveAiServices(jsonEncode(services));
 
+  AiService? authorized(AiService service) {
+    final id = app.aiConsent;
+    if (id == null ||
+        !id.startsWith('${service._fingerprint}.') ||
+        app.aiScope.cancelled) {
+      return null;
+    }
+    return AiService._approved(service, app.aiScope, id);
+  }
+
+  Future<AiService?> authorize(
+    AiService service,
+    Future<bool> Function() confirm,
+  ) async {
+    final current = authorized(service);
+    if (current != null) return current;
+    final scope = app.aiScope;
+    if (!await confirm()) return null;
+    final saved = await load();
+    if (!saved.any((s) => s._fingerprint == service._fingerprint)) {
+      throw const Cancelled();
+    }
+    await app.changeAiConsent(scope, service._fingerprint);
+    return authorized(service);
+  }
+
+  Future<void> revoke() => app.changeAiConsent(app.aiScope, null);
+
   Future<AiBackup> snapshot() async {
     try {
       return AiBackup(await load(), target);
@@ -65,15 +95,57 @@ class AiBackup {
 
   static List<AiService> parseServices(Object? data) {
     if (data is! List) throw const FormatException('AI 配置无效');
-    return data.map(AiService.fromJson).toList();
+    final legacy = RegExp(r'^http://localhost(?=[:/]|$)', caseSensitive: false);
+    return data.map((item) {
+      // Legacy keyless services used localhost. Replace only the literal host
+      // offline. The new URL changes the consent fingerprint.
+      if (item is Map && item['key'] == '' && item['url'] is String) {
+        final url = (item['url'] as String).trim();
+        if (legacy.hasMatch(url)) {
+          return AiService.fromJson({
+            ...item,
+            'url': url.replaceFirst(legacy, 'http://127.0.0.1'),
+          });
+        }
+      }
+      return AiService.fromJson(item);
+    }).toList();
   }
 
   Map<String, dynamic> toJson() => {'services': services, 'target': target};
 }
 
+const aiHttpError = '请使用 HTTPS。仅无密钥的本机服务可通过回环 IP（如 127.0.0.1）使用 HTTP。';
+const aiHttpWarning = 'HTTP 不加密，仅支持通过回环 IP 连接本机无密钥服务。建议使用 HTTPS。';
+
+String aiAddress(String input) {
+  final raw = input.trim();
+  return raw.isEmpty || raw.contains('://') ? raw : 'https://$raw';
+}
+
+typedef AiConfirmation = Future<bool> Function(
+  String message,
+  List<Object> args,
+);
+
 class AiService {
   final String name, url, key, model;
-  const AiService(this.name, this.url, this.key, this.model);
+  final RequestScope? _permission;
+  final String? consentId;
+  const AiService(this.name, this.url, this.key, this.model)
+    : _permission = null,
+      consentId = null;
+
+  AiService._approved(AiService service, this._permission, this.consentId)
+    : name = service.name,
+      url = service.url,
+      key = service.key,
+      model = service.model;
+
+  String get _fingerprint =>
+      sha256.convert(utf8.encode(jsonEncode(this))).toString();
+
+  Uri get baseAddress => normalizeAddress(aiAddress(url));
 
   factory AiService.fromJson(Object? data) {
     const invalid = FormatException('AI 配置无效');
@@ -94,11 +166,7 @@ class AiService {
       field('key'),
       field('model'),
     );
-    try {
-      service.endpoint('models');
-    } catch (_) {
-      throw invalid;
-    }
+    service.endpoint('models');
     return service;
   }
 
@@ -110,12 +178,10 @@ class AiService {
   };
 
   Uri endpoint(String path) {
-    if (!url.contains('://')) throw const FormatException('请填写完整的服务地址');
-    final base = normalizeAddress(url);
-    if (base.scheme != 'https' &&
-        (key.isNotEmpty ||
-            !['localhost', '127.0.0.1', '::1'].contains(base.host))) {
-      throw const FormatException('请使用 HTTPS，只有本机无密钥服务可使用 HTTP');
+    if (isBlockedHttpAddress(url)) throw const FormatException(aiHttpError);
+    final base = baseAddress;
+    if (base.scheme == 'http' && (key.isNotEmpty || !isLoopbackIp(base.host))) {
+      throw const FormatException(aiHttpError);
     }
     return base.replace(path: '${base.path}/$path');
   }
@@ -149,7 +215,37 @@ class AiService {
     }
   }
 
-  Future<List<String>> models(RequestScope scope) async {
+  Future<void> _confirmProbe(
+    RequestScope scope,
+    AiConfirmation confirm, {
+    required bool models,
+  }) async {
+    scope.check();
+    final uri = endpoint(models ? 'models' : 'chat/completions');
+    if (uri.scheme == 'http') {
+      if (!await confirm(aiHttpWarning, const [])) throw const Cancelled();
+      scope.check();
+    }
+    final message = models
+        ? '允许向 {0} 发送已配置的 API 密钥以获取模型列表吗？仅限本次。'
+        : '允许向 {0} 发送示例文本 Hello、编号、目标语言、模型和已配置的 API 密钥以测试翻译吗？仅限本次，可能收费。';
+    if (!await confirm(message, [uri.toString()])) throw const Cancelled();
+    scope.check();
+  }
+
+  Future<void> testConnection(
+    RequestScope scope,
+    AiConfirmation confirm,
+  ) async {
+    await _confirmProbe(scope, confirm, models: false);
+    await _translate({0: 'Hello'}, '简体中文', scope, const []);
+  }
+
+  Future<List<String>> models(
+    RequestScope scope,
+    AiConfirmation confirm,
+  ) async {
+    await _confirmProbe(scope, confirm, models: true);
     final result = await _request('models', scope);
     final ids = [
       for (final item in result['data'] as List)
@@ -165,6 +261,25 @@ class AiService {
     RequestScope scope, {
     List<String> context = const [],
   }) async {
+    final permission = _permission;
+    if (permission == null || permission.cancelled) throw const Cancelled();
+    final request = RequestScope.linked([scope, permission]);
+    try {
+      request.check();
+      final output = await _translate(lines, language, request, context);
+      request.check();
+      return output;
+    } finally {
+      request.cancel();
+    }
+  }
+
+  Future<Map<int, String>> _translate(
+    Map<int, String> lines,
+    String language,
+    RequestScope scope,
+    List<String> context,
+  ) async {
     final result = await _request('chat/completions', scope, {
       'model': model,
       'messages': [

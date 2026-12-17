@@ -9,6 +9,8 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/strings.dart';
+import '../core/api.dart' show normalizeAddress;
+import '../core/network_policy.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
 import '../core/direct_update.dart';
@@ -56,7 +58,8 @@ final settingGroups = Map<String, (String, IconData)>.unmodifiable({
 
 class _SettingField extends StatefulWidget {
   final String value;
-  final String Function(String) normalize;
+  final String? Function(String) normalize;
+  final String? invalidMessage;
   final void Function(String) onCommit;
   final InputDecoration decoration;
   final TextInputType? keyboardType;
@@ -65,6 +68,7 @@ class _SettingField extends StatefulWidget {
     required this.normalize,
     required this.onCommit,
     required this.decoration,
+    this.invalidMessage,
     this.keyboardType,
   });
   @override
@@ -87,6 +91,7 @@ class _SettingFieldState extends State<_SettingField> {
 
   void commit() {
     final next = widget.normalize(controller.text);
+    if (next == null) return;
     controller.value = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: next.length),
@@ -110,7 +115,7 @@ class _SettingFieldState extends State<_SettingField> {
     final next = widget.normalize(controller.text), save = widget.onCommit;
     // A back gesture can remove the field before focus notifications run.
     // Save after this frame's unmounting, without notifying ancestors mid-build.
-    if (next != committed) scheduleMicrotask(() => save(next));
+    if (next != null && next != committed) scheduleMicrotask(() => save(next));
     focus.removeListener(changedFocus);
     focus.dispose();
     controller.dispose();
@@ -123,7 +128,19 @@ class _SettingFieldState extends State<_SettingField> {
       controller: controller,
       focusNode: focus,
       keyboardType: widget.keyboardType,
+      autocorrect: false,
+      enableSuggestions: false,
+      smartDashesType: SmartDashesType.disabled,
+      smartQuotesType: SmartQuotesType.disabled,
       decoration: widget.decoration,
+      autovalidateMode: widget.normalize(widget.value) == null
+          ? AutovalidateMode.always
+          : AutovalidateMode.onUserInteraction,
+      validator: widget.invalidMessage == null
+          ? null
+          : (value) => widget.normalize(value ?? '') == null
+                ? widget.invalidMessage
+                : null,
       onFieldSubmitted: (_) => commit(),
       onTapOutside: (_) => focus.unfocus(),
     );
@@ -355,6 +372,31 @@ class _SettingsDetailState extends State<SettingsDetail> {
       subtitle: Text(snapshot.data?[key] ?? (snapshot.hasError ? '—' : '…')),
     ),
   );
+
+  Widget _legalLink(String label, String path) {
+    final tv = TvMode.isTelevision(context);
+    final url = 'https://jellume.altriayu.uk/$path';
+    return ListTile(
+      title: Text(context.tr(label)),
+      trailing: Icon(
+        tv ? CupertinoIcons.qrcode : CupertinoIcons.arrow_up_right_square,
+      ),
+      onTap: () async {
+        if (!tv) {
+          try {
+            final opened = await _device.invokeMethod<bool>('openLegalPage', url);
+            if (opened == true) return;
+          } on MissingPluginException {
+            // Show the address and QR code instead.
+          } on PlatformException {
+            // The device rejected the browser request.
+          }
+        }
+        if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+        await _showLinkQr(context, label, url);
+      },
+    );
+  }
 
   Future<void> _joinDiscussion() async {
     try {
@@ -595,6 +637,8 @@ class _SettingsDetailState extends State<SettingsDetail> {
             trailing: const Icon(CupertinoIcons.arrow_up_right_square),
             onTap: _joinDiscussion,
           ),
+          _legalLink('隐私政策', 'privacy'),
+          _legalLink('使用条款', 'terms'),
         ]),
       ],
       'general' => [
@@ -628,16 +672,20 @@ class _SettingsDetailState extends State<SettingsDetail> {
             values: [0, 1, 2, 3, 4],
           ),
         ]),
-        _SettingSection(context.tr('客户端标识'), [
+        _SettingSection(context.tr('高级设置'), [
           ListTile(
-            title: Text('Jellyfin / Emby'),
+            leading: const Icon(CupertinoIcons.person_crop_rectangle),
+            title: Text(context.tr('客户端标识'), style: rowStyle),
             subtitle: Text(
-              context.tr('{0} / {1} · 设备名称：{2}（固定）', [
-                ClientIdentity.name,
-                ClientIdentity.version,
-                ClientIdentity.device,
-              ]),
+              'UA · Client · Device · Version',
               style: descriptionStyle,
+            ),
+            trailing: const Icon(CupertinoIcons.chevron_right, size: 16),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const SettingsDetail(group: 'identity'),
+              ),
             ),
           ),
         ]),
@@ -685,6 +733,34 @@ class _SettingsDetailState extends State<SettingsDetail> {
               );
               if (confirm == true) await app.resetSettings();
             },
+          ),
+        ]),
+      ],
+      'identity' => [
+        _SettingSection('Jellyfin / Emby', [
+          for (final field in IdentityField.values)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: _SettingField(
+                value: app.text(field.key),
+                normalize: field.normalize,
+                invalidMessage: context.tr(
+                  field == IdentityField.userAgent
+                      ? 'UA 只能使用可打印的 ASCII 字符，最多 {0} 个。'
+                      : '请使用单行文本，最多 {0} 个字符，不含控制字符。',
+                  [field.maxLength],
+                ),
+                decoration: InputDecoration(
+                  labelText: context.tr(field.label),
+                  hintText: field.fallback,
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  errorMaxLines: 4,
+                ),
+                onCommit: (v) => app.setSetting(field.key, v),
+              ),
+            ),
+          note(
+            context.tr('用于自托管媒体服务器的兼容性配置与连接调试。各项可单独修改，留空使用默认值。设备 ID 保持不变。请遵守服务器管理员的访问策略及相关服务条款。'),
           ),
         ]),
       ],
@@ -960,10 +1036,19 @@ class _SettingsDetailState extends State<SettingsDetail> {
             padding: const EdgeInsets.all(16),
             child: _SettingField(
               value: app.text('danmakuApiUrl'),
-              normalize: (v) => v.trim(),
+              normalize: (v) {
+                try {
+                  if (v.trim().isNotEmpty) normalizeAddress(v);
+                  return v.trim();
+                } on FormatException {
+                  return null;
+                }
+              },
+              invalidMessage: context.tr(httpPolicyMessage),
               keyboardType: TextInputType.url,
               decoration: InputDecoration(
                 labelText: context.tr('弹弹play 兼容 API 地址'),
+                errorMaxLines: 5,
               ),
               onCommit: (v) => app.setSetting('danmakuApiUrl', v),
             ),
@@ -1010,7 +1095,9 @@ class _SettingsDetailState extends State<SettingsDetail> {
       ],
       _ => [],
     };
-    final title = context.tr(settingGroups[widget.group]!.$1);
+    final title = context.tr(
+      widget.group == 'identity' ? '客户端标识' : settingGroups[widget.group]!.$1,
+    );
     if (TvMode.isTelevision(context)) {
       return _TvSettingsDetail(
         key: ValueKey(widget.group),

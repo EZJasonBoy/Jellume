@@ -391,13 +391,14 @@ class PlaybackSession extends ChangeNotifier {
 
   void _notifyPlaybackChanged() => notifyListeners();
 
-  Future<Uri> _serveOriginal(Uri uri, Json media, {TvDiskCache? cache}) {
+  Future<Uri> _serveMedia(Uri uri, Json media, {TvDiskCache? cache}) {
     _originalRelay?.close();
     final relay = _originalRelay = MediaRelay.local(
       app.api(server),
       uri,
       media,
       cache: cache,
+      hls: transcode,
     );
     return relay.open();
   }
@@ -459,6 +460,13 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
+  // The decoder receives only loopback URLs, including nested HLS playlists.
+  Media _playbackMedia(Uri url, Duration start) => Media(
+    url.toString(),
+    start: start,
+    httpHeaders: transcode ? {'User-Agent': app.api(server).userAgent} : null,
+  );
+
   /// Resolve an estimated resume point once, while the first open is paused.
   /// Never seek an active player when a late duration or Trakt update arrives.
   Future<void> _openMedia(
@@ -478,10 +486,7 @@ class PlaybackSession extends ChangeNotifier {
         plan.source == TraktSource.trakt &&
         app.trakt.isCurrent(plan);
     if (verify) _unverifiedTraktResume = true;
-    await player.open(
-      Media(url.toString(), start: resume),
-      play: play && !verify,
-    );
+    await player.open(_playbackMedia(url, resume), play: play && !verify);
     work.check();
     lastPosition = resume;
     if (!verify) return;

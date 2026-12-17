@@ -104,9 +104,13 @@ void main() {
 
       Future<void> restore() async {
         await tapText('预览并恢复');
+        await waitFor(find.text('继续使用 HTTP'));
+        await tapText('继续使用 HTTP');
         await waitFor(find.text('确认恢复？'));
         expect(find.widgetWithText(GlassActionButton, '确认'), findsOneWidget);
         await tapText('确认');
+        await waitFor(find.text('继续使用 HTTP'));
+        await tapText('继续使用 HTTP');
         await waitFor(find.text('服务器连接已恢复'));
       }
 
@@ -145,6 +149,8 @@ void main() {
         'fixture-password',
       );
       await tester.testTextInput.receiveAction(TextInputAction.done);
+      await waitFor(find.text('继续使用 HTTP'));
+      await tapText('继续使用 HTTP');
       await waitFor(find.text('预览并恢复').hitTestable());
       await tester.pumpAndSettle();
       expect(app.servers.single.id, cloud.id);

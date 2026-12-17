@@ -7,7 +7,9 @@ import 'package:http/http.dart' as http;
 
 import '../core/ai_service.dart';
 import '../core/api.dart';
+import '../core/client_identity.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
 import '../core/playback_quality.dart';
 
 const syncFormat = 'myjellyfinclient-servers';
@@ -73,6 +75,10 @@ Json validateSettings(Object? value) {
 
 Object _validateSetting(String key, Object? raw) {
   final fallback = defaultAppSettings[key];
+  final field = IdentityField.byKey[key];
+  if (field != null) {
+    return field.normalize(raw) ?? (throw const FormatException('同步设置无效'));
+  }
   if (key == defaultWifiBitrateSetting ||
       key == defaultCellularBitrateSetting) {
     if (raw is! int || (raw != 0 && !fixedPlaybackBitrates.contains(raw))) {
@@ -147,7 +153,10 @@ SettingsImportPlan planSettingsImport(Json local, Json? incoming) {
   );
 }
 
-List<Server> validateServers(Object? value) {
+List<Server> validateServers(Object? value) =>
+    _validateServers(value, preserveBlocked: false);
+
+List<Server> _validateServers(Object? value, {required bool preserveBlocked}) {
   if (value is! List || value.length > 1000) {
     throw const FormatException('同步服务器列表无效或过大');
   }
@@ -170,7 +179,12 @@ List<Server> validateServers(Object? value) {
       throw const FormatException('同步文件包含不支持的服务器类型');
     }
     final address = text(row, 'address', 8192);
-    normalizeAddress(address);
+    // Keep the exact spelling of a blocked host. Uri normalization can turn
+    // escaped digits into an otherwise allowed address.
+    final blocked = preserveBlocked && isBlockedHttpAddress(address);
+    final normalized = blocked
+        ? parseStoredAddress(address)
+        : normalizeAddress(address);
     final id = text(row, 'id', 128), device = text(row, 'deviceId', 128);
     if (!RegExp(r'^[a-zA-Z0-9._-]{1,128}$').hasMatch(id) ||
         !RegExp(r'^[a-zA-Z0-9._-]{1,128}$').hasMatch(device) ||
@@ -184,7 +198,8 @@ List<Server> validateServers(Object? value) {
     return Server(
       id: id,
       name: text(row, 'name', 8192),
-      address: address,
+      address: blocked ? address : normalized.toString(),
+      needsHttpConsent: blocked,
       protocol: protocol,
       userId: text(row, 'userId', 1024),
       userName: row['userName'] == null ? '' : text(row, 'userName', 1024),
@@ -230,7 +245,10 @@ Future<String> _encryptSnapshot(
   Json? settings,
   AiBackup? ai,
 }) async {
-  validateServers(servers.map((s) => s.toJson()).toList());
+  _validateServers(
+    servers.map((s) => s.toJson()).toList(),
+    preserveBlocked: true,
+  );
   final validatedSettings = settings == null
       ? null
       : validateSettings(settings);
@@ -305,7 +323,7 @@ Future<SyncSnapshot> _decryptSnapshot(String input, String passphrase) async {
   if (payload['format'] != syncFormat || payload['version'] != 1) {
     throw const FormatException('同步配置版本无效');
   }
-  final servers = validateServers(payload['servers']);
+  final servers = _validateServers(payload['servers'], preserveBlocked: true);
   final rawSettings = payload['settings'];
   final settings = rawSettings == null ? null : validateSettings(rawSettings);
   return SyncSnapshot(
@@ -323,10 +341,13 @@ typedef ImportPlan = ({
 });
 
 ImportPlan planImport(List<Server> local, List<Server> incoming) {
-  (String, Uri, String) key(Server s) =>
-      (s.protocol, normalizeAddress(s.address), s.userId);
+  (String, String, String) key(Server s) => (
+    s.protocol,
+    s.blockedHttp ? s.address : normalizeAddress(s.address).toString(),
+    s.userId,
+  );
   final byId = <String, Server>{};
-  final byIdentity = <(String, Uri, String), Set<Server>>{};
+  final byIdentity = <(String, String, String), Set<Server>>{};
   for (final server in local) {
     byId[server.id] = server;
     (byIdentity[key(server)] ??= <Server>{}).add(server);
@@ -361,7 +382,7 @@ ImportPlan planImport(List<Server> local, List<Server> incoming) {
         if (remote.remoteServerId.isEmpty)
           'remoteServerId': existing.remoteServerId,
       },
-    });
+    }, needsHttpConsent: remote.blockedHttp);
   }).toList();
   final retained = local.where((s) => !claimed.contains(s.id)).toList();
   return (
@@ -374,12 +395,17 @@ ImportPlan planImport(List<Server> local, List<Server> incoming) {
 
 Future<Map<Server, Object>> checkRestoredSessions(
   Iterable<Server> servers,
-  RequestScope scope,
-) async {
+  RequestScope scope, {
+  ClientIdentity identity = const ClientIdentity(),
+}) async {
   final failures = <Server, Object>{};
   Future<void> check(Server server) async {
     scope.check();
-    final api = MediaApi(server);
+    if (server.blockedHttp) {
+      failures[server] = const FormatException(httpPolicyMessage);
+      return;
+    }
+    final api = MediaApi(server, identity: identity);
     try {
       final result = await api.get('/Users/${api.uid}/Views', scope: scope);
       if (object(result)['Items'] is! List) {
@@ -406,33 +432,8 @@ Future<Map<Server, Object>> checkRestoredSessions(
   return failures;
 }
 
-bool privateHost(String host) {
-  final h = host.toLowerCase().replaceAll('[', '').replaceAll(']', '');
-  if (h == 'localhost' || h == '::1') return true;
-  final ipv4 = h.startsWith('::ffff:') ? h.substring(7) : h;
-  final parts = ipv4.split('.').map(int.tryParse).toList();
-  if (parts.length == 4 &&
-      parts.every((n) => n != null && n >= 0 && n <= 255)) {
-    final a = parts[0]!, b = parts[1]!;
-    return a == 10 ||
-        a == 127 ||
-        (a == 172 && b >= 16 && b <= 31) ||
-        (a == 192 && b == 168) ||
-        (a == 169 && b == 254);
-  }
-  if (h.contains(':') && RegExp(r'^[0-9a-f:]+$').hasMatch(h)) {
-    final first = int.tryParse(h.split(':').first, radix: 16) ?? 0;
-    return first >= 0xfc00 && first <= 0xfdff ||
-        first >= 0xfe80 && first <= 0xfebf;
-  }
-  return false;
-}
-
 Uri syncAddress(String input) {
   final directory = normalizeAddress(input);
-  if (directory.scheme != 'https' && !privateHost(directory.host)) {
-    throw const FormatException('公网 WebDAV 目录必须使用 HTTPS');
-  }
   return directory.replace(
     path:
         '${directory.path.replaceAll(RegExp(r'/+$'), '')}/myjellyfinclient-servers-v1.json',
@@ -478,6 +479,7 @@ class WebDav {
     bool create = false,
   }) {
     if (closed) throw const Cancelled();
+    checkHttpPolicy(uri);
     final request = http.Request(method, uri)..followRedirects = false;
     request.headers['Authorization'] =
         'Basic ${base64Encode(utf8.encode('$user:$password'))}';

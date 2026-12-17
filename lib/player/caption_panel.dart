@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../core/ai_service.dart';
 import '../core/api.dart';
+import '../core/state.dart' show PersistenceError;
 import '../l10n/strings.dart';
 import '../ui/ai_settings.dart';
 import '../ui/components.dart';
@@ -47,6 +48,7 @@ class _CaptionPanelState extends State<CaptionPanel> {
   AiService? service;
   List<AiService> services = [];
   bool authorizeSeason = false;
+  bool confirming = false;
   RequestScope? work;
   String? error;
   @override
@@ -82,7 +84,11 @@ class _CaptionPanelState extends State<CaptionPanel> {
       setState(() {
         services = available;
         service = remembered ?? available.firstOrNull;
-        authorizeSeason = remembered != null && preset!.authorized;
+        authorizeSeason =
+            remembered != null &&
+            preset!.authorized &&
+            preset.consentId != null &&
+            preset.consentId == store.authorized(remembered)?.consentId;
       });
     } catch (_) {
       if (!mounted) return;
@@ -102,6 +108,7 @@ class _CaptionPanelState extends State<CaptionPanel> {
   }
 
   Future<void> apply() async {
+    if (work != null) return;
     final request = work = RequestScope();
     setState(() => error = null);
     try {
@@ -113,9 +120,34 @@ class _CaptionPanelState extends State<CaptionPanel> {
       if (choices.every((v) => v.source < 0)) {
         await s.selectSubtitle(SubtitleTrack.no());
       } else {
+        AiService? approved;
+        if (choices.any((v) => v.target != null)) {
+          final selectedService = service!;
+          final account = s.app.active;
+          approved = await store.authorize(selectedService, () async {
+            setState(() => confirming = true);
+            final allowed = await confirmAiTranslation(
+              context,
+              selectedService,
+            );
+            if (mounted) setState(() => confirming = false);
+            return allowed &&
+                mounted &&
+                !request.cancelled &&
+                s.source == source &&
+                s.app.active == account;
+          });
+          if (approved == null ||
+              !mounted ||
+              s.source != source ||
+              s.app.active != account) {
+            return;
+          }
+          request.check();
+        }
         await s.applyCaptions(
           choices,
-          choices.any((v) => v.target != null) ? service : null,
+          approved,
           request,
           authorizeSeason: authorizeSeason,
         );
@@ -123,6 +155,10 @@ class _CaptionPanelState extends State<CaptionPanel> {
       if (mounted && ModalRoute.isCurrentOf(context) == true) {
         Navigator.pop(context);
       }
+    } on Cancelled {
+      return;
+    } on PersistenceError {
+      if (mounted) setState(() => error = '保存失败');
     } catch (_) {
       if (mounted) setState(() => error = '无法读取文本字幕，请更换字幕源后重试');
     } finally {
@@ -262,9 +298,11 @@ class _CaptionPanelState extends State<CaptionPanel> {
                         : null,
                   ),
                 if (error != null) ListTile(title: Text(context.tr(error!))),
-                if (work != null) const LinearProgressIndicator(),
+                if (work != null && !confirming)
+                  const LinearProgressIndicator(),
                 TextButton(
-                  onPressed: work != null || ai && service == null
+                  onPressed:
+                      work != null && !confirming || ai && service == null
                       ? null
                       : apply,
                   child: Text(context.tr('应用')),

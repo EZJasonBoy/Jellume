@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'network_policy.dart';
+
 class Cancelled implements Exception {
   const Cancelled();
 }
@@ -99,6 +101,7 @@ Future<Uint8List> readHttpBytes(
           target.userInfo.isNotEmpty) {
         throw FormatException(addressError);
       }
+      checkHttpPolicy(target);
       final request =
           http.AbortableRequest(method, target, abortTrigger: abort.future)
             ..followRedirects = false

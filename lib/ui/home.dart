@@ -172,7 +172,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
                         onTap: () async {
                           Navigator.pop(context);
                           try {
-                            await app.select(s);
+                            await selectSavedServer(context, app, s);
                           } on PersistenceError {
                             // The app displays the storage error.
                           }

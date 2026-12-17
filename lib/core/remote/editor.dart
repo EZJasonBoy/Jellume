@@ -54,7 +54,7 @@ class RemoteEditor {
 
   String _publicAddress(String address) {
     try {
-      normalizeAddress(address);
+      parseStoredAddress(address);
       return address;
     } on FormatException {
       return '';
@@ -72,7 +72,7 @@ class RemoteEditor {
     clear();
     _revision = revision;
     _settingsRevision = settingsRevision;
-    _active = app.active?.id;
+    _active = app.selectedServer?.id;
     _snapshot = const Uuid().v4();
     _ai = ai.services;
     String? current;
@@ -107,7 +107,7 @@ class RemoteEditor {
         data['revision'] != _snapshot ||
         _revision != app.revision ||
         _settingsRevision != app.settingsRevision ||
-        _active != app.active?.id) {
+        _active != app.selectedServer?.id) {
       throw const FormatException('电视上的配置已更改，请重新读取');
     }
   }
@@ -115,7 +115,7 @@ class RemoteEditor {
   static String _address(String value) {
     // Only browser links to the media web UI may have a query or fragment.
     // Drop that entire suffix, preserving any reverse proxy prefix.
-    final uri = Uri.tryParse(value.contains('://') ? value : 'http://$value');
+    final uri = Uri.tryParse(value.contains('://') ? value : 'https://$value');
     if (uri != null &&
         RegExp(r'/web(?:/|$)', caseSensitive: false).hasMatch(uri.path)) {
       return value.split(RegExp('[?#]')).first;
@@ -137,10 +137,11 @@ class RemoteEditor {
     if (!const ['emby', 'jellyfin'].contains(protocol)) {
       throw const FormatException('无效的配置项');
     }
+    final endpoint = normalizeAddress(address);
     final sameAddress =
         old != null &&
         old.protocol == protocol &&
-        (old.address == normalizeAddress(address).toString() ||
+        (old.address == endpoint.toString() ||
             old.address ==
                 normalizeAddress(address, stripWebPath: true).toString());
     final password = data['password'];
@@ -151,11 +152,18 @@ class RemoteEditor {
         register ||
         data['login'] == true ||
         password != null;
+    if (login && (password is! String || password.length > 8192)) {
+      throw const FormatException('请重新登录');
+    }
+    if ((login || data['test'] == true) && endpoint.scheme == 'http') {
+      if (!await confirm(httpWarning, [endpoint.origin])) {
+        throw const Cancelled();
+      }
+      scope.check();
+      check(data);
+    }
     final Server next;
     if (login) {
-      if (password is! String || password.length > 8192) {
-        throw const FormatException('请重新登录');
-      }
       next = await app.authenticateServer(
         name: name,
         address: address,
@@ -168,12 +176,16 @@ class RemoteEditor {
       );
     } else {
       if (data['test'] == true) {
-        final failures = await checkRestoredSessions([old], scope);
+        final failures = await checkRestoredSessions(
+          [old],
+          scope,
+          identity: app.clientIdentity,
+        );
         if (failures.isNotEmpty) throw failures.values.first;
       }
       next = name.isEmpty || name == old.name
           ? old
-          : Server.fromJson({...old.toStorageJson(), 'name': name});
+          : Server.fromStorage({...old.toStorageJson(), 'name': name});
     }
     scope.check();
     check(data);
@@ -190,7 +202,7 @@ class RemoteEditor {
       throw const FormatException('AI 配置无效');
     }
     final old = ref is int ? _ai[ref] : null;
-    final url = remoteText(item['url'], max: 8192);
+    final url = aiAddress(remoteText(item['url'], max: 8192));
     // A different base URL (including its path) never inherits a saved key.
     final key = item['key'] != null
         ? remoteText(item['key'], max: 8192, empty: true)
@@ -212,13 +224,19 @@ class RemoteEditor {
   }) async {
     check(data);
     final service = _service(object(data['service']), fetching: models);
+    Future<bool> approve(String message, List<Object> args) async {
+      final allowed = await confirm(message, args);
+      scope.check();
+      check(data);
+      return allowed;
+    }
     if (models) {
-      final ids = await service.models(scope);
+      final ids = await service.models(scope, approve);
       scope.check();
       check(data);
       return {'models': ids};
     }
-    await service.translate({0: 'Hello'}, '简体中文', scope);
+    await service.testConnection(scope, approve);
     scope.check();
     check(data);
     return {};
@@ -243,6 +261,18 @@ class RemoteEditor {
         throw const FormatException('无效的配置项');
       }
       next.add(server);
+    }
+    final selected = _servers[active];
+    if (selected != null &&
+        selected.needsHttpConsent &&
+        !(selected.blockedHttp && selected.id == _active)) {
+      final origin = normalizeAddress(selected.address).origin;
+      if (!await confirm(httpWarning, [origin])) {
+        throw const Cancelled();
+      }
+      scope.check();
+      check(data);
+      next[next.indexOf(selected)] = selected.approveHttp();
     }
     final settings = preferences.apply(app.settings, edits);
     ({String services, String target})? ai;

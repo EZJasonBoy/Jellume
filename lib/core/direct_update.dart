@@ -88,14 +88,35 @@ class DirectUpdate {
   }
 
   Future<http.StreamedResponse> _get(Uri url) async {
-    if (_closed) throw StateError('Cancelled');
-    final request = http.Request('GET', url);
-    request.headers['User-Agent'] = 'Jellume-Direct';
-    final response = await _client.send(request).timeout(_timeout);
-    if (response.statusCode != 200) {
-      throw HttpException('HTTP ${response.statusCode}');
+    for (var hop = 0; ; hop++) {
+      if (_closed) throw StateError('Cancelled');
+      if (url.scheme != 'https' ||
+          url.userInfo.isNotEmpty ||
+          url.port != 443 ||
+          !const {
+            'api.github.com',
+            'github.com',
+            'release-assets.githubusercontent.com',
+            'objects.githubusercontent.com',
+            'github-releases.githubusercontent.com',
+          }.contains(url.host)) {
+        throw const FormatException('Invalid release URL');
+      }
+      final request = http.Request('GET', url)
+        ..followRedirects = false
+        ..headers['User-Agent'] = 'Jellume-Direct';
+      final response = await _client.send(request).timeout(_timeout);
+      if (response.statusCode == 200) return response;
+      await response.stream.listen(null).cancel();
+      final location = response.headers['location'];
+      if (hop >= 5 ||
+          location == null ||
+          location.isEmpty ||
+          !const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+      url = url.resolve(location);
     }
-    return response;
   }
 
   Future<String> _text(Uri url, int limit) async {

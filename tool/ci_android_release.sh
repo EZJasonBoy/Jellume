@@ -44,6 +44,13 @@ curl --fail --silent --show-error --location --retry 3 \
   --output "$bundletool"
 echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $bundletool" | shasum -a 256 -c -
 java -jar "$bundletool" validate --bundle="$aab" >/dev/null
+play_manifest=$(java -jar "$bundletool" dump manifest --bundle="$aab")
+for permission in USE_BIOMETRIC USE_FINGERPRINT REQUEST_INSTALL_PACKAGES; do
+  if [[ "$play_manifest" == *"android.permission.$permission"* ]]; then
+    echo "Unexpected permission in Play bundle: $permission" >&2
+    exit 1
+  fi
+done
 manifest() {
   java -jar "$bundletool" dump manifest --bundle="$aab" --xpath="$1"
 }

@@ -5,6 +5,10 @@ Future<void> serveStaticFixture(HttpRequest request, Uri fixture) async {
     request.response.statusCode = HttpStatus.badRequest;
     return;
   }
+  await proxyFixture(request, fixture);
+}
+
+Future<void> proxyFixture(HttpRequest request, Uri fixture) async {
   final client = HttpClient();
   try {
     final upstream = await client.openUrl(request.method, fixture);

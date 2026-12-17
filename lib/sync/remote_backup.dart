@@ -93,12 +93,19 @@ class RemoteBackup {
     work.coordinator = BackupCoordinator(app, store);
     if (upload) work.secret = secret;
     try {
+      if (address != null && address.scheme == 'http') {
+        if (!await confirm(davHttpWarning, [address.origin])) {
+          throw const Cancelled();
+        }
+        store.check();
+      }
       work.preview = work.coordinator.preview(upload, secret).then((preview) {
         store.check();
         work.result = preview;
         return <String, dynamic>{
           'upload': upload,
           'count': preview.servers.length,
+          if (preview.hasBlockedHttp) 'blockedHttp': true,
           'ai': preview.ai?.services.length,
           'account': store.account,
           if (preview is UploadPreview) ...{
@@ -169,8 +176,15 @@ class RemoteBackup {
         await work.coordinator.upload(preview, work.secret!, work.beginSaving);
         return {'failed': 0};
       }
+      final restore = preview as RestorePreview;
+      final destinations = restore.httpDestinations;
+      if (destinations.isNotEmpty &&
+          !await confirm(httpWarning, [destinations])) {
+        throw const Cancelled();
+      }
+      work.store.check();
       final failures = await work.coordinator.restore(
-        preview as RestorePreview,
+        restore,
         work.scope,
         work.beginSaving,
       );

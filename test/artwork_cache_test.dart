@@ -44,6 +44,11 @@ void main() {
     String url, [
     String account = 'account',
   ]) async => cache.load(url, await cache.keyFor(url, account));
+  test('artwork and Top Shelf reject public HTTP before sending headers', () async {
+    await expectLater(load(create(), 'http://203.0.113.2/image'), throwsFormatException);
+    expect(requests, 0);
+  });
+
   test(
     'size accounting survives restart, repair, eviction and clear',
     () async {

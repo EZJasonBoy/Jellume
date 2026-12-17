@@ -53,6 +53,9 @@ void main() {
           ),
         ),
       );
+      expect(find.textContaining('将搜索词发送给迅雷'), findsOneWidget);
+      expect(find.textContaining('有权使用的字幕'), findsOneWidget);
+      expect(find.textContaining('仅用于本次播放'), findsOneWidget);
       expect(source.scopes, isEmpty);
       final search = find.byIcon(Icons.search);
       await tester.tap(search);

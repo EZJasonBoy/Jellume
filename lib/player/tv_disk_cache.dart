@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/http_transport.dart';
+import 'hls_routes.dart';
 import 'player_cache.dart';
 
 typedef OpenRange = Future<HttpClientResponse> Function(HttpClient, String);
@@ -59,7 +60,7 @@ class TvDiskCache {
   static Stream<Uint8List> _blocks(HttpClientResponse source) async* {
     var buffer = Uint8List(_blockSize);
     var filled = 0;
-    await for (final chunk in source) {
+    await for (final chunk in rejectNestedPlaylist(source)) {
       var offset = 0;
       while (offset < chunk.length) {
         final count = math.min(_blockSize - filled, chunk.length - offset);

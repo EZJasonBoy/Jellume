@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
@@ -170,7 +171,7 @@ void main() {
     app.dispose();
   });
   testWidgets(
-    'general settings show a fixed identity without editable device fields',
+    'advanced identity settings offer four independent text fields without presets',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final app = FixtureApp(
@@ -181,15 +182,19 @@ void main() {
         'deviceName': 'Legacy phone',
         'deviceNames': {'jellyfin': 'Old Jellyfin', 'emby': 'Old Emby'},
       });
-      for (final width in [390.0, 820.0]) {
-        await tester.binding.setSurfaceSize(Size(width, 844));
+      for (final size in const [
+        Size(320, 568),
+        Size(390, 844),
+        Size(820, 844),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
         await tester.pumpWidget(
           AppScope(
             state: app,
             child: MaterialApp(
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context).copyWith(
-                  textScaler: TextScaler.linear(width == 390 ? 1.5 : 1),
+                  textScaler: TextScaler.linear(size.width < 400 ? 1.5 : 1),
                 ),
                 child: child!,
               ),
@@ -197,13 +202,73 @@ void main() {
             ),
           ),
         );
-        final identity = find.text('SenPlayer / 6.2.2 · 设备名称：SenPlayer（固定）');
-        await tester.scrollUntilVisible(identity, 200);
-        expect(identity, findsOneWidget);
-        expect(find.byType(TextFormField), findsNothing);
+        final entry = find.text('客户端标识');
+        await tester.scrollUntilVisible(
+          entry,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('高级设置'), findsOneWidget);
+        await tester.tap(entry);
+        await tester.pumpAndSettle();
+        final fields = find.byType(TextFormField);
+        final field = fields.first;
+        expect(fields, findsNWidgets(4));
+        expect(find.byType(GlassPicker<Object>), findsNothing);
+        expect(find.byType(DropdownButton<String>), findsNothing);
+        for (final (index, setting) in IdentityField.values.indexed) {
+          final input = tester.widget<TextField>(
+            find.byType(TextField).at(index),
+          );
+          expect(input.decoration!.labelText, setting.label);
+          expect(input.decoration!.hintText, setting.fallback);
+          expect(input.controller!.text, isEmpty);
+        }
+        expect(find.text('自定义 UA'), findsOneWidget);
+        expect(
+          find.textContaining(ClientIdentity.defaultUserAgent),
+          findsOneWidget,
+        );
         expect(find.textContaining('Legacy phone'), findsNothing);
         expect(find.text('Jellyfin 设备名称'), findsNothing);
         expect(find.text('Emby 设备名称'), findsNothing);
+        await tester.enterText(field, '  Example/1.0 (TV)  ');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(app.text(customUserAgentSetting), 'Example/1.0 (TV)');
+        expect(
+          jsonDecode(
+            app.preferences.getString('settings')!,
+          )[customUserAgentSetting],
+          'Example/1.0 (TV)',
+        );
+        await tester.enterText(field, '错误');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ASCII'), findsOneWidget);
+        expect(app.text(customUserAgentSetting), 'Example/1.0 (TV)');
+        await tester.enterText(field, '   ');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(app.text(customUserAgentSetting), isEmpty);
+        expect(find.textContaining('ASCII'), findsNothing);
+        for (final (index, setting) in IdentityField.values.indexed.skip(1)) {
+          await tester.ensureVisible(fields.at(index));
+          await tester.enterText(fields.at(index), '  value-$index  ');
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+          await tester.pumpAndSettle();
+          expect(app.text(setting.key), 'value-$index');
+          expect(app.clientIdentity.userAgent, ClientIdentity.defaultUserAgent);
+        }
+        await app.resetSettings();
+        await tester.pumpAndSettle();
+        for (final input in tester.widgetList<TextFormField>(fields)) {
+          expect(input.controller!.text, isEmpty);
+        }
+        await tester.tap(find.byType(GlassBackButton));
+        await tester.pumpAndSettle();
+        expect(entry, findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       }
