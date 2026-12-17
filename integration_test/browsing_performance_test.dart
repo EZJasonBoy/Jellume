@@ -189,7 +189,7 @@ void main() {
       'settings_detail_scroll',
       find.descendant(
         of: find.byType(SettingsDetail),
-        matching: find.byType(ListView),
+        matching: find.byType(CustomScrollView),
       ),
     );
     await tap(find.byType(BackButton).last);

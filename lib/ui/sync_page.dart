@@ -22,6 +22,7 @@ class SyncPage extends StatefulWidget {
 }
 
 class _SyncPageState extends State<SyncPage> {
+  final _titleScroll = ScrollController();
   final directory = TextEditingController(),
       user = TextEditingController(),
       password = TextEditingController(),
@@ -314,6 +315,7 @@ class _SyncPageState extends State<SyncPage> {
 
   @override
   void dispose() {
+    _titleScroll.dispose();
     uploadFocus.dispose();
     restoreFocus.dispose();
     checks?.cancel();
@@ -567,11 +569,10 @@ class _SyncPageState extends State<SyncPage> {
     );
   }
 
-  Widget compactPage() => GlassRoutePage(
+  Widget compactPage() => SettingsRoutePage(
     title: context.tr('云端备份'),
-    settingsBackground: true,
-    child: ListView(
-      padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.all(20),
+    sliver: SliverList.list(
       children: [
         ...locationControls(),
         const SizedBox(height: 20),
@@ -594,11 +595,14 @@ class _SyncPageState extends State<SyncPage> {
     final sidebar = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          header: true,
-          child: Text(
-            context.tr('云端备份'),
-            style: Theme.of(context).textTheme.headlineLarge,
+        FadingRailTitle(
+          scroll: _titleScroll,
+          child: Semantics(
+            header: true,
+            child: Text(
+              context.tr('云端备份'),
+              style: Theme.of(context).textTheme.headlineLarge,
+            ),
           ),
         ),
         const SizedBox(height: 24),
@@ -626,6 +630,7 @@ class _SyncPageState extends State<SyncPage> {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(width * .05, 38, width * .05, 0),
                 child: SingleChildScrollView(
+                  controller: _titleScroll,
                   padding: const EdgeInsets.fromLTRB(4, 4, 4, 28),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

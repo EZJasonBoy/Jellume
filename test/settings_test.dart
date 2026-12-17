@@ -12,6 +12,51 @@ import 'package:jellume/ui/settings.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  testWidgets('settings title fades and returns while back stays pinned', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(375, 540);
+    tester.view.padding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: const MaterialApp(home: Scaffold(body: SettingsPage())),
+      ),
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    final back = find.byType(GlassBackButton);
+    final position = tester.getTopLeft(back);
+    final heading = find.byType(GlassHeaderTitle);
+    final top = tester.getTopLeft(heading);
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    scroll.jumpTo(24);
+    await tester.pump();
+    expect(tester.getTopLeft(heading), top);
+    expect(
+      find.ancestor(of: heading, matching: find.byType(ShaderMask)),
+      findsOneWidget,
+    );
+    scroll.jumpTo(140);
+    await tester.pump();
+    expect(heading.hitTestable(), findsNothing);
+    expect(tester.getTopLeft(back), position);
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(heading.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(back), position);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsDetail), findsNothing);
+  });
+
   test('legacy cache budgets migrate once locally and on restore', () async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({
@@ -186,7 +231,7 @@ void main() {
         250,
         scrollable: find
             .descendant(
-              of: find.byType(ListView),
+              of: find.byType(CustomScrollView),
               matching: find.byType(Scrollable),
             )
             .first,

@@ -294,9 +294,11 @@ class GlassRoutePage extends StatelessWidget {
     this.settingsBackground = false,
   });
 
-  const GlassRoutePage.withPinnedBackButton({super.key, required this.child})
-    : _title = null,
-      settingsBackground = false;
+  const GlassRoutePage.withPinnedBackButton({
+    super.key,
+    required this.child,
+    this.settingsBackground = false,
+  }) : _title = null;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -336,5 +338,54 @@ class GlassRoutePage extends StatelessWidget {
         ),
       ),
     ),
+  );
+}
+
+class SettingsRoutePage extends StatelessWidget {
+  const SettingsRoutePage({
+    super.key,
+    required this.title,
+    required this.padding,
+    required this.sliver,
+  });
+  final String title;
+  final EdgeInsets padding;
+  final Widget sliver;
+
+  @override
+  Widget build(BuildContext context) => GlassRoutePage.withPinnedBackButton(
+    settingsBackground: true,
+    child: CustomScrollView(
+      slivers: [
+        FadingHeaderSliver(
+          fadeDistance: GlassNavigationButton.diameter + 12,
+          child: GlassHeader(title, reserveBackButtonSpace: true),
+        ),
+        SliverPadding(padding: padding, sliver: sliver),
+      ],
+    ),
+  );
+}
+
+/// A TV sidebar can be outside the scrollable that drives the page title.
+class FadingRailTitle extends StatelessWidget {
+  const FadingRailTitle({super.key, required this.scroll, required this.child});
+  final ScrollController scroll;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: scroll,
+    child: child,
+    builder: (_, title) {
+      final offset = scroll.hasClients ? scroll.offset : 0.0;
+      final fraction = (offset / (GlassNavigationButton.diameter + 12)).clamp(
+        0.0,
+        1.0,
+      );
+      return Opacity(
+        opacity: 1 - Curves.easeInOut.transform(fraction),
+        child: title,
+      );
+    },
   );
 }

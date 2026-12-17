@@ -241,7 +241,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
           ? tvTheme(_darkTheme, focus: true, lightweightRendering: lightweight)
           : _darkTheme,
       themeMode: _themeMode,
-      home: const MobileShell(),
+      home: MobileShell(distribution: policy),
       onGenerateRoute: widget.appleTv ? _topShelfRoute : null,
     );
     return AppScope(
@@ -296,7 +296,8 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
 }
 
 class MobileShell extends StatefulWidget {
-  const MobileShell({super.key});
+  final DistributionPolicy? distribution;
+  const MobileShell({super.key, this.distribution});
   @override
   State<MobileShell> createState() => _MobileShellState();
 }
@@ -605,7 +606,7 @@ class _MobileShellState extends State<MobileShell> {
         history: true,
         active: tab == 3,
       ),
-      SettingsPage(bottomInset: bottomInset),
+      SettingsPage(bottomInset: bottomInset, distribution: widget.distribution),
     ];
     final liveLens =
         !lightweight &&

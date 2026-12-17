@@ -136,12 +136,14 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(device, null));
       final connect = control('connect');
       await tester.ensureVisible(connect);
+      await tester.pumpAndSettle();
       await tester.tap(connect);
       await settle(tester);
       expect(find.text('ABCD1234'), findsOneWidget);
       expect(find.textContaining('private-device-token'), findsNothing);
       expect(control('qr'), findsNothing);
       await tester.ensureVisible(control('open'));
+      await tester.pumpAndSettle();
       await tester.tap(control('open'));
       await settle(tester);
       expect(activation?.method, 'openTraktActivation');

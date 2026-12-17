@@ -137,8 +137,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    internal fun openWebLink(link: android.net.Uri): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, link)
+        return try {
+            // Package visibility can hide handlers that startActivity can launch.
+            // Only TV needs to rule out the browser stub that just shows a toast.
+            if (isTelevision()) {
+                val handler = intent.resolveActivity(packageManager) ?: return false
+                if (handler.packageName == "com.android.tv.frameworkpackagestubs") return false
+            }
+            startActivity(intent)
+            true
+        } catch (_: android.content.ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerDistribution(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/device")
             .setMethodCallHandler { call, result ->
                 if (call.method == "isTelevision") {
@@ -148,8 +167,10 @@ class MainActivity : FlutterActivity() {
                     val info = packageManager.getPackageInfo(packageName, 0)
                     val build = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
                     result.success(mapOf("version" to info.versionName, "build" to build.toString()))
-                } else if (call.method == "openDiscussion" || call.method == "openTraktActivation") {
-                    val link = if (call.method == "openDiscussion") {
+                } else if (call.method == "openRepository" || call.method == "openDiscussion" || call.method == "openTraktActivation") {
+                    val link = if (call.method == "openRepository") {
+                        android.net.Uri.parse("https://github.com/eater-altria/Jellume")
+                    } else if (call.method == "openDiscussion") {
                         android.net.Uri.parse("https://t.me/AltriaJellume")
                     } else {
                         val url = android.net.Uri.parse(call.arguments as? String ?: "")
@@ -160,15 +181,7 @@ class MainActivity : FlutterActivity() {
                         }
                         url
                     }
-                    val opened = try {
-                        startActivity(Intent(Intent.ACTION_VIEW, link))
-                        true
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        false
-                    } catch (_: SecurityException) {
-                        false
-                    }
-                    result.success(opened)
+                    result.success(openWebLink(link))
                 } else {
                     result.notImplemented()
                 }

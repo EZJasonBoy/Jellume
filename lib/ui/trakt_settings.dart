@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:qr/qr.dart';
 
 import '../core/api.dart';
 import '../l10n/strings.dart';
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
 import 'components.dart';
+import 'link_qr.dart';
 import 'settings_material.dart';
 import 'theme.dart';
 import 'tv_mode.dart';
@@ -246,11 +246,10 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
       onPopInvokedWithResult: (popped, _) {
         if (popped) _login?.cancel();
       },
-      child: GlassRoutePage(
+      child: SettingsRoutePage(
         title: 'Trakt',
-        settingsBackground: true,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
+        sliver: SliverToBoxAdapter(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -419,7 +418,7 @@ class _Activation extends StatefulWidget {
 
 class _ActivationState extends State<_Activation> {
   late final Timer _timer;
-  late final _qr = _ActivationQr(widget.code.verificationUrl.toString());
+  late final _qr = LinkQr(widget.code.verificationUrl.toString());
 
   @override
   void initState() {
@@ -501,35 +500,4 @@ class _ActivationState extends State<_Activation> {
       ],
     );
   }
-}
-
-/// Encodes only Trakt's public activation URL. The user enters the short
-/// verification code on Trakt, and the device code never leaves the client.
-class _ActivationQr extends CustomPainter {
-  _ActivationQr(String url)
-    : image = QrImage(QrCode(payload: QrPayload.fromString(url)));
-  final QrImage image;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final modules = image.moduleCount;
-    final cell = size.shortestSide / (modules + 8);
-    final paint = Paint()
-      ..isAntiAlias = false
-      ..color = Colors.white;
-    canvas.drawRect(Offset.zero & size, paint);
-    paint.color = Colors.black;
-    for (var row = 0; row < modules; row++) {
-      for (var col = 0; col < modules; col++) {
-        if (image.isDark(row, col)) {
-          canvas.drawRect(
-            Rect.fromLTWH((col + 4) * cell, (row + 4) * cell, cell, cell),
-            paint,
-          );
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ActivationQr oldDelegate) => image != oldDelegate.image;
 }

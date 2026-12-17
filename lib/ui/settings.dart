@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 
@@ -10,6 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/strings.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
+import '../core/direct_update.dart';
+import '../core/distribution.dart';
+import 'link_qr.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
 import '../player/playback_fullscreen.dart';
@@ -24,6 +28,7 @@ import 'trakt_settings.dart';
 import 'tv_mode.dart';
 
 part 'settings_tv_detail.dart';
+part 'update_dialog.dart';
 
 const _sections = [
   <String, (String, IconData)>{
@@ -144,11 +149,15 @@ bool _available(BuildContext context, String group) => switch (group) {
 
 class SettingsPage extends StatelessWidget {
   final double bottomInset;
-  const SettingsPage({super.key, this.bottomInset = 0});
+  final DistributionPolicy? distribution;
+  const SettingsPage({super.key, this.bottomInset = 0, this.distribution});
   void _openGroup(BuildContext context, String group) {
     Navigator.push(
       context,
-      MaterialPageRoute<void>(builder: (_) => SettingsDetail(group: group)),
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            SettingsDetail(group: group, distribution: distribution),
+      ),
     );
   }
 
@@ -320,7 +329,8 @@ class SettingsPage extends StatelessWidget {
 
 class SettingsDetail extends StatefulWidget {
   final String group;
-  const SettingsDetail({super.key, required this.group});
+  final DistributionPolicy? distribution;
+  const SettingsDetail({super.key, required this.group, this.distribution});
   @override
   State<SettingsDetail> createState() => _SettingsDetailState();
 }
@@ -549,9 +559,26 @@ class _SettingsDetailState extends State<SettingsDetail> {
         _SettingSection('Jellume', [
           _infoRow('应用版本', 'version'),
           _infoRow('构建号', 'build'),
+          if ((widget.distribution ?? DistributionPolicy.current).channel ==
+              DistributionChannel.direct)
+            ListTile(
+              title: Text(context.tr('检查更新')),
+              trailing: const Icon(CupertinoIcons.arrow_clockwise),
+              onTap: () => showDialog<void>(
+                context: context,
+                barrierDismissible: false,
+                builder: (_) => _UpdateDialog(info: _appInfo),
+              ),
+            ),
           ListTile(
             title: Text(context.tr('开发者')),
             subtitle: const Text('Altria Yu'),
+          ),
+          ListTile(
+            title: Text(context.tr('查看仓库')),
+            subtitle: const Text('GitHub · eater-altria/Jellume'),
+            trailing: const Icon(CupertinoIcons.arrow_up_right_square),
+            onTap: () => _openGitHub(context, release: false),
           ),
           ListTile(
             title: Text(context.tr('加入讨论组')),
@@ -982,11 +1009,10 @@ class _SettingsDetailState extends State<SettingsDetail> {
         sections: sections,
       );
     }
-    return GlassRoutePage(
+    return SettingsRoutePage(
       title: title,
-      settingsBackground: true,
-      child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 32),
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 32),
+      sliver: SliverList.separated(
         itemCount: sections.length,
         itemBuilder: (_, index) => sections[index],
         separatorBuilder: (_, _) => const SizedBox(height: 20),

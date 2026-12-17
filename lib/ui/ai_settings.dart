@@ -86,11 +86,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final items = services;
-    return GlassRoutePage(
+    return SettingsRoutePage(
       title: context.tr('AI 配置'),
-      settingsBackground: true,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16),
+      sliver: SliverList.list(
         children: [
           if (failed)
             TextButton(onPressed: load, child: Text(context.tr('重试'))),
@@ -320,11 +319,10 @@ class _ServiceEditorState extends State<_ServiceEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => GlassRoutePage(
+  Widget build(BuildContext context) => SettingsRoutePage(
     title: context.tr('API 服务'),
-    settingsBackground: true,
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.all(16),
+    sliver: SliverToBoxAdapter(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

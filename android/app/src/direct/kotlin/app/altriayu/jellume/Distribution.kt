@@ -1,0 +1,84 @@
+package app.altriayu.jellume
+
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import kotlin.concurrent.thread
+
+class UpdateFileProvider : FileProvider()
+
+@Suppress("DEPRECATION")
+private fun MainActivity.verifyUpdate(file: File, build: Long) {
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+        else PackageManager.GET_SIGNATURES
+    fun PackageInfo.signers() = if (Build.VERSION.SDK_INT >= 28)
+        signingInfo?.apkContentsSigners?.toSet() else signatures?.toSet()
+    val current = packageManager.getPackageInfo(packageName, flags)
+    val apk = requireNotNull(packageManager.getPackageArchiveInfo(file.path, flags))
+    require(apk.packageName == packageName && packageName == "app.altriayu.jellume")
+    require(PackageInfoCompat.getLongVersionCode(apk) == build &&
+        build > PackageInfoCompat.getLongVersionCode(current))
+    val trusted = current.signers()
+    require(!trusted.isNullOrEmpty() && trusted == apk.signers())
+}
+
+fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
+    val directory = File(cacheDir, "updates")
+    thread {
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        directory.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
+    fun allowed() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+    MethodChannel(messenger, "app.altriayu.jellume/direct").setMethodCallHandler { call, result ->
+        try {
+            when (call.method) {
+                "abis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                "newDownload" -> {
+                    directory.mkdirs()
+                    result.success(File.createTempFile("direct-", ".apk", directory).path)
+                }
+                "openRelease" -> {
+                    result.success(openWebLink(
+                        Uri.parse("https://github.com/eater-altria/Jellume/releases/latest")))
+                }
+                "canInstall" -> result.success(allowed())
+                "requestInstall" -> {
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")))
+                    }
+                    result.success(null)
+                }
+                "install" -> {
+                    val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile
+                    require(file.parentFile == directory.canonicalFile && file.extension == "apk")
+                    val build = requireNotNull(call.argument<Number>("build")).toLong()
+                    thread {
+                        val valid = runCatching { verifyUpdate(file, build) }.isSuccess
+                        runOnUiThread {
+                            val launched = runCatching {
+                                check(valid && allowed() && !isDestroyed && !isFinishing && hasWindowFocus())
+                                val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+                                startActivity(Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                            }.isSuccess
+                            result.success(launched)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        } catch (_: Exception) {
+            result.error("unavailable", "Update unavailable", null)
+        }
+    }
+}

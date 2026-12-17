@@ -24,6 +24,9 @@ import UIKit
         let info = Bundle.main.infoDictionary
         result(["version": info?["CFBundleShortVersionString"] as? String ?? "—",
                 "build": info?["CFBundleVersion"] as? String ?? "—"])
+      case "openRepository":
+        let link = URL(string: "https://github.com/eater-altria/Jellume")!
+        UIApplication.shared.open(link, options: [:]) { result($0) }
       case "openDiscussion":
         let link = URL(string: "https://t.me/AltriaJellume")!
         UIApplication.shared.open(link, options: [:]) { result($0) }

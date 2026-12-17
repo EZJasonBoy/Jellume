@@ -295,7 +295,7 @@ void registerLocalizedLayoutTests({Future<void> Function(String)? capture}) {
             );
           }
           // Exercise the full scroll extent, including long help text.
-          final list = find.byType(ListView).last;
+          final list = find.byType(CustomScrollView).last;
           await tester.drag(list, const Offset(0, -1600));
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);

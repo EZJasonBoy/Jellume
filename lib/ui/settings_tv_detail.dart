@@ -14,6 +14,7 @@ class _TvSettingsDetail extends StatefulWidget {
 }
 
 class _TvSettingsDetailState extends State<_TvSettingsDetail> {
+  final _titleScroll = ScrollController();
   final firstSection = FocusNode(canRequestFocus: false);
   final activeSection = ValueNotifier(0);
 
@@ -29,6 +30,7 @@ class _TvSettingsDetailState extends State<_TvSettingsDetail> {
 
   @override
   void dispose() {
+    _titleScroll.dispose();
     firstSection.dispose();
     activeSection.dispose();
     super.dispose();
@@ -39,14 +41,17 @@ class _TvSettingsDetailState extends State<_TvSettingsDetail> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          header: true,
-          namesRoute: true,
-          child: Text(
-            widget.title,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: text.headlineLarge?.copyWith(fontWeight: FontWeight.w700),
+        FadingRailTitle(
+          scroll: _titleScroll,
+          child: Semantics(
+            header: true,
+            namesRoute: true,
+            child: Text(
+              widget.title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: text.headlineLarge?.copyWith(fontWeight: FontWeight.w700),
+            ),
           ),
         ),
         const SizedBox(height: 14),
@@ -107,6 +112,7 @@ class _TvSettingsDetailState extends State<_TvSettingsDetail> {
         Expanded(
           flex: 6,
           child: ListView.separated(
+            controller: _titleScroll,
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 20),
             itemCount: widget.sections.length,
             separatorBuilder: (_, _) => const SizedBox(height: 20),
