@@ -372,9 +372,10 @@ class MediaRelay {
           rethrow;
         }
       }
-      // A seek can abandon a range while the relay itself stays open.
-      // out.done has already closed this request's upstream client.
-      if (_closed || downstreamClosed() || cursor > last) return;
+      if (_closed || cursor > last) return;
+      // A seek can tear down the player socket before response.done fires.
+      // Only resume a truncated upstream range for a still-connected player.
+      if (downstreamClosed() || incoming.connectionInfo == null) return;
       if (cursor <= end) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to

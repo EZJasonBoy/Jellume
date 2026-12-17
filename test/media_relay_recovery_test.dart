@@ -78,6 +78,35 @@ void main() {
     },
   );
 
+  test(
+    'a live player resumes a range after the upstream socket closes',
+    () async {
+      server.listen((req) async {
+        ranges.add(req.headers.value('range'));
+        final out = req.response;
+        out.statusCode = 206;
+        if (ranges.length == 1) {
+          out.headers.set('content-range', 'bytes 0-5/8');
+          out.contentLength = 6;
+          final socket = await out.detachSocket();
+          socket.add([1, 2]);
+          await socket.flush();
+          socket.destroy();
+          return;
+        }
+        out.headers.set('content-range', 'bytes 2-5/8');
+        out.contentLength = 4;
+        out.add([3, 4, 5, 6]);
+        await out.close();
+      });
+      final result = await http.get(url, headers: {'Range': 'bytes=0-5'});
+      expect(ranges, ['bytes=0-5', 'bytes=2-5']);
+      expect(result.statusCode, 206);
+      expect(result.headers['content-range'], 'bytes 0-5/8');
+      expect(result.bodyBytes, [1, 2, 3, 4, 5, 6]);
+    },
+  );
+
   test('a seek cancels a range without retrying its closed connection', () async {
     final more = Completer<void>();
     final done = Completer<void>();
