@@ -51,6 +51,7 @@ jobs:
       - name: Build and verify the unsigned ARM64 and ARMv7 APKs
         id: apk
         env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
@@ -87,7 +88,10 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: |
           flutter build ios --release --no-codesign \
+            --dart-define="SENTRY_DSN=$SENTRY_DSN" \
             --build-name="$VERSION_NAME" --build-number="$VERSION_CODE"
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
       - id: ipa
         run: |
           bash tool/ci_package_unsigned_ipa.sh "$RUNNER_TEMP/ios-output"

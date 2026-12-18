@@ -38,6 +38,7 @@ jobs:
       - name: Build and verify Direct APKs and Play AAB
         run: bash tool/ci_android_release.sh verify
         env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
 
   play:
@@ -62,6 +63,7 @@ jobs:
         id: aab
         run: bash tool/ci_android_release.sh play
         env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
       - name: Sign and verify the bundle
         run: bash tool/ci_sign_play_bundle.sh build/app/outputs/bundle/playRelease/app-play-release.aab

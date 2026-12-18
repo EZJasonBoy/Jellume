@@ -72,6 +72,7 @@ extension _PlayerPageView on _PlayerPageState {
 
   Widget _buildPlayer(BuildContext context) {
     final s = session;
+    if (s != null) _promptAfterFrame(s);
     final app = AppScope.select(
       context,
       (app) => (app.active, app.settingsRevision),

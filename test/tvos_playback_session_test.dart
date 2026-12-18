@@ -7,6 +7,8 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/ai_service.dart';
+import 'package:jellume/core/diagnostic_report.dart';
+import 'package:jellume/core/error_reports.dart';
 import 'package:jellume/core/series_preferences.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/apple_tv_player.dart';
@@ -17,7 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/fixture_api.dart';
 
 class _App extends FixtureApp {
-  _App(super.preferences, super.fixture);
+  _App(super.preferences, super.fixture, {super.reports});
 
   final credentials = Completer<String?>();
   int serviceReads = 0;
@@ -198,7 +200,17 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     api = _Api();
-    app = _App(await SharedPreferences.getInstance(), api);
+    final cache = Directory.systemTemp.createTempSync('jellume-tv-reports-');
+    addTearDown(() => cache.deleteSync(recursive: true));
+    app = _App(
+      await SharedPreferences.getInstance(),
+      api,
+      reports: ErrorReports(
+        dsn: 'https://public@errors.invalid/1',
+        cache: cache,
+        device: 'tvOS',
+      ),
+    );
     app.settings['rememberSubtitle'] = false;
     session = PlaybackSession(
       app: app,
@@ -515,6 +527,12 @@ void main() {
       expect(player.starts.last.position, const Duration(seconds: 14));
       expect(session.playbackFailureDetail, isNull);
       expect(session.diagnostics.join(), isNot(contains('secret')));
+      expect(session.hasReport(), isFalse);
+      final report = session.takeReport(leaving: true)!;
+      expect(report.kind, ReportKind.recovered);
+      expect(report.toEvent().tags, containsPair('fallback', 'software'));
+      expect(report.encoded, isNot(contains('secret')));
+      expect(session.hasReport(leaving: true), isFalse);
       expect(
         api.events.where((e) => e.path == '/Sessions/Playing'),
         hasLength(1),
@@ -559,6 +577,13 @@ void main() {
       expect(session.playbackFailureDetail, contains('mpv output -15'));
       expect(session.ready, isFalse);
       expect(api.events, isEmpty);
+      final report = session.takeReport()!;
+      expect(report.kind, ReportKind.playback);
+      expect(report.toEvent().tags, containsPair('decoder', 'software'));
+      expect(report.toEvent().tags, containsPair('mpv', '-15'));
+      expect(report.toEvent().tags, containsPair('failure', 'video'));
+      expect(report.encoded, isNot(contains('secret')));
+      expect(session.takeReport(), isNull);
     },
   );
 
@@ -741,6 +766,16 @@ void main() {
       expect(api.negotiations, 1);
       expect(session.error, isA<ApiException>());
       expect(session.ready, isFalse);
+      final report = session.takeReport()!;
+      expect(report.toEvent().tags, containsPair('http', '403'));
+      expect(report.toEvent().tags, containsPair('failure', 'http'));
+      expect(session.takeReport(), isNull);
+      await session.open();
+      player.onTerminalError!(const SocketException('private-host'));
+      await drain();
+      expect(session.hasReport(), isTrue);
+      app.servers = [];
+      expect(session.takeReport(), isNull);
     },
   );
 }

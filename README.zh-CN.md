@@ -66,7 +66,7 @@
 
 Jellume 目前免费，提供 iOS 和 Android 客户端，用 Flutter 开发，通过 media_kit / mpv 播放。使用前请准备自己的 Jellyfin 或 Emby 服务器和账号。移动端可以独立运行和构建，不依赖桌面参考项目。
 
-[官网](https://jellume.altriayu.uk/)、[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)均提供中英文版本。三页已于 2026 年 12 月 18 日上线，线上内容与本地构建结果逐字节一致。源码和发布说明见 [legal-site](legal-site/README.md)。
+[官网](https://jellume.altriayu.uk/)、[隐私政策](https://jellume.altriayu.uk/privacy)和[使用条款](https://jellume.altriayu.uk/terms)均提供中英文版本。源码和发布说明见 [legal-site](legal-site/README.md)。
 
 1. 打开「服务器 → 添加服务器」，选择 Jellyfin 或 Emby。
 2. 输入服务器地址并登录。使用反向代理时，地址需要保留部署路径前缀。
@@ -217,6 +217,14 @@ HTTP 不加密，凭据和传输内容可能被截获。请核对目标地址并
 Android 的 Direct 和 Play 版本都移除了生物识别和指纹权限。只有 Direct 版声明请求安装应用包的权限，用于由用户确认安装更新。
 
 Jellume 连接 Jellyfin 和 Emby 时，默认使用 `Jellume/当前应用版本` 作为 HTTP User-Agent（UA）。客户端名称（Client）和设备名称（Device）都默认为 `Jellume`，客户端版本（Version）默认跟随应用版本。可以在「设置 → 通用 → 高级设置 → 客户端标识」中分别手动填写这四项，不提供预设或下拉选项。清空任意一项后，该项会单独恢复默认值。这些设置适用于所有 Jellyfin 和 Emby 服务器，不会更改设备 ID 或登录凭据。电视用户也可以用手机扫码，在远程配置的「设置 → 高级设置」里填写。
+
+#### 自愿发送错误报告
+
+启用 Sentry 的版本会在记录到崩溃或未处理的应用错误后，于下次启动时询问是否上报。播放失败时立即询问。如果切换解码方式或备用音轨后恢复播放，等到暂停或退出播放器时再询问。同一次尝试中的内部重试合并为一份报告。之后如果播放中断，会单独询问。
+
+选择「查看报告」可以检查本次内容。选择「不发送」、按返回键或关闭弹窗都会丢弃报告。「发送报告」只授权发送当前这一份。如果网络中断，应用会在前台重试，最长 24 小时。本地队列最多保存 5 份已同意发送的报告，系统可能提前清理缓存。
+
+报告包含应用版本、设备平台、错误类别和可用堆栈。播放报告还可能包含编码格式、分辨率、解码方式、回退过程和 HTTP 状态码。应用不附带片名、地址、账号、令牌、原始异常消息或播放器日志。Sentry 接收网络请求时，可能根据 IP 地址推断大致地区。自动日志、性能追踪和会话回放均已关闭。
 
 #### Android TV 和 Apple TV 的网络代理
 
@@ -383,6 +391,16 @@ Apple TV 真机第一次查询 CloudKit 时，服务端拒绝了 tvOS 应用标�
 | Android 调试 | `flutter run --flavor direct -d <Android设备ID>` |
 | 静态分析和单元、组件测试 | `flutter analyze`、`flutter test` |
 | iOS 模拟器构建 | `flutter build ios --simulator --debug` |
+
+### 配置 Sentry
+
+在项目根目录新建已被 Git 忽略的 `.env.sentry.json`，按 `{"SENTRY_DSN":"<项目的公开 HTTPS DSN>"}` 填写。在运行或构建命令后加上 `--dart-define-from-file=.env.sentry.json`，例如 `flutter run --flavor direct --dart-define-from-file=.env.sentry.json`。`flutter-tvos` 使用相同参数。没有有效 DSN 时，应用不会记录报告或显示上报弹窗。Direct、Play 和未签名 iOS 发布工作流读取 GitHub Actions 仓库变量 `SENTRY_DSN`。请勿将账号令牌打进客户端。
+
+Dart Sentry SDK 负责发送已获同意的报告。Android 在本机记录 JVM 异常，并通过 Sentry Native 的文件传输方式记录原生崩溃。iOS 和 tvOS 使用 PLCrashReporter 在本机采集。版本标记为 `jellume@版本号+构建号`，环境分为 `development`、`profile` 和 `production`。请为每个构建保留对应的 Apple dSYM、Android 原生符号和 R8 `mapping.txt`。应用会嵌入 R8 映射文件的 UUID，符号文件需另行上传。随包提供的 Android libmpv 等已剥离符号的第三方库可能只能显示地址。系统强制终止、内存压力或记录器启动前的异常可能没有可用堆栈。
+
+运行 `flutter test test/error_reports_test.dart test/report_dialog_test.dart test/tvos_playback_session_test.dart` 检查授权、脱敏与重试。原生测试 `integration_test/error_reports_native_test.dart` 使用本机回环服务器和模拟的 Sentry 接收端验证 HTTP 403、404 和连接被拒绝的情况，不会发送真实事件。
+
+测试解码时，运行 `bash tool/generate_truehd_fixture.sh` 并启动 `node tool/fixture_server.cjs`。在专用 Android 模拟器上用 `adb reverse` 转发 5277 端口后，运行 `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/truehd_native_test.dart`。如果模拟器无法创建 EGL 表面，加上 `--define EXPECT_VIDEO_OUTPUT_FAILURE=true` 检查视频输出失败时的上报流程。再单独用 `--define HEADLESS_AUDIO_TEST=true` 关闭画面输出，检查视频解码重试和音轨解码失败。硬件解码和实际显示效果仍需真机验证。
 
 ### 网络和远程配置测试
 

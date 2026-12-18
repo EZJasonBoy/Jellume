@@ -149,6 +149,7 @@ extension _MobilePlayback on PlaybackSession {
         throw const FormatException('服务器无法提供所选码率，请检查转码权限');
       }
       source = selected;
+      _diagnostic.backend = PlaybackBackend.mpv;
       playSessionId = string(result['PlaySessionId']);
       transcode = maxBitrate != null;
       final mediaUri = transcode
@@ -175,6 +176,28 @@ extension _MobilePlayback on PlaybackSession {
         // device checks, including Android's emulator override.
         _originalHwdec ??= await backend.getProperty('hwdec');
         if (closed || generation != _generation) return;
+        _diagnostic.decoder =
+            _mobileHardwareEnabled && !(_softwareRetry && audioChoice != null)
+            ? DecoderMode.hardwareRequested
+            : DecoderMode.software;
+        if (app.reports != null &&
+            !_observingDecoder &&
+            _mobileHardwareEnabled) {
+          try {
+            await backend.observeProperty('hwdec-current', (mode) async {
+              if (closed ||
+                  !_mobileOpened ||
+                  _diagnostic.backend != PlaybackBackend.mpv) {
+                return;
+              }
+              _diagnostic.observeDecoder(mode);
+            });
+            _observingDecoder = true;
+          } catch (_) {
+            // The requested policy is still useful on older native backends.
+          }
+          if (closed || generation != _generation) return;
+        }
         // A TrueHD recovery is still the same playback attempt.
         if (_softwareRetry && audioChoice == null) {
           await backend.setProperty('hwdec', _originalHwdec!);
@@ -220,8 +243,9 @@ extension _MobilePlayback on PlaybackSession {
       if (closed || generation != _generation) return;
       _reportStarted();
       _notifyPlaybackChanged();
-    } catch (e) {
+    } catch (e, stack) {
       if (!closed && !scope.cancelled && generation == _generation) {
+        _diagnostic.stack = stack;
         _cacheSpeedMonitor.reset();
         error = e;
         loading = false;
@@ -257,10 +281,13 @@ extension _MobilePlayback on PlaybackSession {
   void _listenForDecoderFailures(int generation, Uri url) {
     _decoderLogs = player.stream.log.listen((event) {
       if (closed || generation != _generation) return;
-      if (isVideoDecoderError(event) &&
-          _mobileHardwareEnabled &&
-          item.data['MediaType'] != 'Audio' &&
-          _videoRecoveryTimer?.isActive != true) {
+      final outputFailure = app.reports != null && isVideoOutputFailure(event);
+      if ((isVideoDecoderError(event) || outputFailure) &&
+          (_mobileHardwareEnabled || app.reports != null) &&
+          item.data['MediaType'] != 'Audio') {
+        _diagnostic.videoFailure = true;
+        _diagnostic.outputFailure |= outputFailure;
+        if (_videoRecoveryTimer?.isActive == true) return;
         // Give libmpv's in-place software fallback priority. Serialize a
         // terminal retry with stop, audio recovery and source changes.
         _videoRecoveryTimer = Timer(const Duration(milliseconds: 400), () {
@@ -268,17 +295,17 @@ extension _MobilePlayback on PlaybackSession {
           _opening = _opening.then((_) => _recoverVideo(generation, url));
         });
       }
-      if (!_usesSourceTracks) return;
       // A corrupt individual packet or a transient audio-device error does
-      // not establish that the selected TrueHD decoder failed to initialize.
-      if (event.level != 'error' ||
+      // not establish that the selected audio decoder failed to initialize.
+      if ((event.level != 'error' && event.level != 'fatal') ||
           event.prefix != 'ad' ||
-          !event.text.contains(
-            "Failed to initialize a decoder for codec 'truehd'",
-          )) {
+          !event.text.contains('Failed to initialize a decoder for codec')) {
         return;
       }
-      unawaited(_recoverTrueHd(generation, _audioChoiceRevision));
+      final trueHd = _usesSourceTracks && event.text.contains("codec 'truehd'");
+      if (trueHd || app.reports != null) {
+        unawaited(_checkAudioFailure(generation, _audioChoiceRevision, trueHd));
+      }
     });
   }
 
@@ -296,18 +323,35 @@ extension _MobilePlayback on PlaybackSession {
       final vid = await native.getProperty('vid');
       // A selected video is still running, including when mpv recovered
       // internally. Never reload solely because of an error log.
-      if (!current() || (!idle && vid != 'no')) return;
-      if (_softwareRetry) {
+      if (!current()) return;
+      if (!idle && vid != 'no') {
+        _diagnostic.outputFailure = false;
+        if (app.reports != null && _mobileHardwareEnabled && !_softwareRetry) {
+          final mode = await native
+              .getProperty('hwdec-current')
+              .catchError((Object _) => '');
+          if (!current()) return;
+          if (mode == 'no' && (player.state.width ?? 0) > 0) {
+            _diagnostic.observeDecoder(mode, fallback: true);
+          }
+        }
+        return;
+      }
+      if (_softwareRetry ||
+          !_mobileHardwareEnabled ||
+          _diagnostic.outputFailure) {
         // A rejected software track can leave audio playing indefinitely.
         // Position changes from audio must not dismiss this terminal error.
         error = const FormatException('视频解码或媒体连接失败，请重试或更换媒体版本');
         _errorTimer?.cancel();
-        _notifyPlaybackChanged();
         return;
       }
       final state = player.state;
       final checkpoint = lastPosition;
       _softwareRetry = true;
+      _diagnostic.recovering = true;
+      _diagnostic.decoder = DecoderMode.software;
+      _diagnostic.recordFallback(PlaybackRecovery.software);
       _errorTimer?.cancel();
       if (diagnostics.length >= 20) diagnostics.removeAt(0);
       diagnostics.add('mpv video retry hwdec=no');
@@ -357,16 +401,27 @@ extension _MobilePlayback on PlaybackSession {
       await _restoreSubtitleDelay();
       if (!current()) return;
       await _subtitleVisibility.sync();
-      if (current()) _notifyPlaybackChanged();
-    } catch (_) {
+    } catch (_, stack) {
       if (current()) {
+        _diagnostic.stack = stack;
         error = const _DecoderFailure();
+      }
+    } finally {
+      if (current() &&
+          (_diagnostic.recovering ||
+              _diagnostic.hasFallback ||
+              error != null)) {
+        _diagnostic.recovering = false;
         _notifyPlaybackChanged();
       }
     }
   }
 
-  Future<void> _recoverTrueHd(int generation, int revision) async {
+  Future<void> _checkAudioFailure(
+    int generation,
+    int revision,
+    bool trueHd,
+  ) async {
     bool current() =>
         !closed &&
         ready &&
@@ -376,23 +431,38 @@ extension _MobilePlayback on PlaybackSession {
       await _opening;
       if (!current()) return;
       final choice = _mobileAudioChoice ?? player.state.track.audio.id;
-      final recovery = TrueHdRecovery.forTrack(
-        source!,
-        choice,
-        explicit: _mobileAudioChoice != null && _mobileAudioChoice != 'auto',
-      );
-      if (recovery == null) return;
+      final recovery = trueHd
+          ? TrueHdRecovery.forTrack(
+              source!,
+              choice,
+              explicit:
+                  _mobileAudioChoice != null && _mobileAudioChoice != 'auto',
+            )
+          : null;
+      if (recovery == null) {
+        if (app.reports == null || _mobileAudioChoice == 'no') return;
+        // mpv can choose a different decoder. Check PCM output after it has
+        // settled, even when the video clock is still advancing normally.
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (!current() || player.state.completed) return;
+      }
       final native = player.platform;
-      if (native is NativePlayer &&
-          (await native.getProperty('audio-out-params/samplerate'))
-              .isNotEmpty) {
+      if (native is! NativePlayer) return;
+      final output = await native
+          .getProperty('audio-out-params/samplerate')
+          .catchError((Object _) => 'unknown');
+      if (output.isNotEmpty || !current()) return;
+      if (recovery == null) {
+        _diagnostic.missingAudio = true;
+        _notifyPlaybackChanged();
         return;
       }
-      if (!current()) return;
       _audioChoiceRevision++;
+      _diagnostic.audioFailure = true;
       if (recovery.alternateTrack == null) {
         throw const FormatException('当前设备无法解码所选 TrueHD 音轨，请更换音轨或手动选择固定码率');
       }
+      _diagnostic.recordFallback(PlaybackRecovery.alternateAudio);
       await _scheduleMobileOpen(
         null,
         string(source!['Id']),
@@ -400,8 +470,9 @@ extension _MobilePlayback on PlaybackSession {
         audioChoice: recovery.alternateTrack,
         play: player.state.playing,
       );
-    } catch (failure) {
+    } catch (failure, stack) {
       if (!closed && generation == _generation) {
+        _diagnostic.stack = stack;
         error = failure;
         _notifyPlaybackChanged();
       }

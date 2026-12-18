@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:jellume/core/diagnostic_report.dart';
+import 'package:jellume/core/error_reports.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/hardware_decoding.dart';
@@ -81,7 +83,15 @@ void main() {
       token: 'test',
       deviceId: 'test',
     );
-    final app = AppState(await SharedPreferences.getInstance());
+    final cache = Directory.systemTemp.createTempSync('decoder-reports-');
+    final app = AppState(
+      await SharedPreferences.getInstance(),
+      reports: ErrorReports(
+        dsn: 'https://public@errors.invalid/1',
+        cache: cache,
+        device: 'test',
+      ),
+    )..servers = [server];
     app.settings = {...AppState.defaults, 'rememberAudioTrack': false};
     final session = PlaybackSession(
       app: app,
@@ -104,6 +114,7 @@ void main() {
       await session.stop();
       await host.close(force: true);
       app.dispose();
+      cache.deleteSync(recursive: true);
     });
     final mpv = session.player.platform as NativePlayer;
     await mpv.setProperty('mute', 'yes');
@@ -113,7 +124,9 @@ void main() {
     Future<void> waitForCodec(String codec) async {
       for (var i = 0; i < 120; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if ((await mpv.getProperty('audio-codec-name')) == codec &&
+        if (session.ready &&
+            !session.loading &&
+            (await mpv.getProperty('audio-codec-name')) == codec &&
             (await mpv.getProperty('audio-out-params/samplerate')).isNotEmpty) {
           return;
         }
@@ -147,6 +160,21 @@ void main() {
     await session.open();
     await waitForCodec('truehd');
     expect(await mpv.getProperty(mobileSoftwareFallbackOption), 'yes');
+    // On Android images without a working EGL context the VO fails before
+    // deliberate decoder rejection. Test this separately from null output.
+    if (const bool.fromEnvironment('EXPECT_VIDEO_OUTPUT_FAILURE')) {
+      for (var i = 0; i < 50 && session.error == null; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(await mpv.getProperty('vid'), 'no');
+      expect(session.error, isA<FormatException>());
+      final report = session.takeReport()!;
+      expect(report.kind, ReportKind.playback);
+      expect(report.toEvent().tags, containsPair('stage', 'output'));
+      expect(report.toEvent().tags, containsPair('failure', 'video'));
+      expect(session.takeReport(), isNull);
+      return;
+    }
     final policy = await mpv.getProperty('hwdec');
 
     final videoDecoders = await mpv.getProperty('vd');
@@ -164,8 +192,28 @@ void main() {
       await mpv.setProperty('vid', 'no');
       await mpv.setProperty('vd', 'vp9,-');
       await mpv.setProperty('vid', 'auto');
-      await failure.timeout(const Duration(seconds: 5));
-      await mpv.setProperty('vd', videoDecoders);
+      try {
+        await failure.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () async {
+            final state = {
+              for (final key in [
+                'vo',
+                'vid',
+                'current-vo',
+                'video-format',
+                'pause',
+                'idle-active',
+                'eof-reached',
+              ])
+                key: await mpv.getProperty(key),
+            };
+            fail('No video rejection from mpv. Player state $state');
+          },
+        );
+      } finally {
+        await mpv.setProperty('vd', videoDecoders);
+      }
     }
 
     await rejectVideo();
@@ -207,11 +255,21 @@ void main() {
       session.diagnostics.where((s) => s == 'mpv video retry hwdec=no'),
       hasLength(1),
     );
+    final fallback = session.takeReport(leaving: true)!;
+    expect(fallback.kind, ReportKind.recovered);
+    expect(fallback.toEvent().tags, containsPair('fallback', 'software'));
+    expect(fallback.toEvent().tags, containsPair('decoder', 'software'));
+    expect(session.takeReport(leaving: true), isNull);
     await rejectVideo();
     for (var i = 0; i < 20 && session.error == null; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(session.error, isA<FormatException>());
+    final failed = session.takeReport()!;
+    expect(failed.kind, ReportKind.playback);
+    expect(failed.toEvent().tags, containsPair('failure', 'video'));
+    expect(failed.toEvent().tags, containsPair('decoder', 'software'));
+    expect(session.takeReport(), isNull);
     expect(
       session.diagnostics.where((s) => s == 'mpv video retry hwdec=no'),
       hasLength(1),
@@ -221,6 +279,15 @@ void main() {
     await mpv.setProperty('ad', 'ac3,aac,-');
     await session.open(position: const Duration(seconds: 3));
     await waitForCodec('ac3');
+    expect(
+      session.hasReport(leaving: true),
+      isTrue,
+      reason: 'Ready AC-3 fallback, ${requests.length} negotiations',
+    );
+    final audio = session.takeReport(leaving: true)!;
+    expect(audio.kind, ReportKind.recovered);
+    expect(audio.toEvent().tags, containsPair('fallback', 'alternateAudio'));
+    expect(audio.toEvent().tags, containsPair('audio', 'ac3'));
     expect(await mpv.getProperty('hwdec'), policy);
     expect(requests, hasLength(3));
     expect(requests.last['EnableDirectPlay'], true);
@@ -232,6 +299,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(session.error, isA<FormatException>());
+    expect(
+      session.takeReport()!.toEvent().tags,
+      containsPair('failure', 'audio'),
+    );
     expect(requests, hasLength(3));
     expect(requests.every((r) => r['EnableTranscoding'] == false), true);
     await session.selectAudio(
@@ -239,5 +310,26 @@ void main() {
     );
     await waitForCodec('ac3');
     expect(session.transcode, false);
+
+    // Reject AC-3 on an explicit track switch. The video continues, so a
+    // stalled playhead alone cannot detect this lost audio output.
+    await mpv.setProperty('ad', 'truehd,ac3,-');
+    await session.open(position: const Duration(seconds: 1));
+    await session.selectAudio(original);
+    await waitForCodec('truehd');
+    await mpv.setProperty('ad', 'truehd,-');
+    await session.selectAudio(
+      session.audioTracks.singleWhere((t) => t.codec == 'ac3'),
+    );
+    for (var i = 0; i < 50 && !session.hasReport(); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(await mpv.getProperty('video-format'), 'h264');
+    expect(await mpv.getProperty('audio-out-params/samplerate'), isEmpty);
+    final silent = session.takeReport()!;
+    expect(silent.kind, ReportKind.playback);
+    expect(silent.toEvent().tags, containsPair('failure', 'audio'));
+    expect(silent.toEvent().tags, containsPair('audio', 'ac3'));
+    expect(session.takeReport(), isNull);
   });
 }

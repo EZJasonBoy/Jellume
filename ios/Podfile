@@ -45,6 +45,8 @@ end
 
 target 'Runner' do
   use_frameworks!
+  # Records a local crash without a transport. Dart handles per-report consent.
+  pod 'PLCrashReporter', '1.12.0'
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do

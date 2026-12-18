@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import 'api.dart';
 import 'client_identity.dart';
+import 'error_reports.dart';
 import 'models.dart';
 import 'network_proxy.dart';
 import '../sync/trakt_api.dart';
@@ -18,6 +19,7 @@ class PersistenceError extends StateError {
 
 class AppState extends ChangeNotifier {
   final SharedPreferences preferences;
+  final ErrorReports? reports;
   final bool supportsDirectMediaCodec;
   final bool supportsNetworkProxy;
   final FlutterSecureStorage secure;
@@ -98,6 +100,7 @@ class AppState extends ChangeNotifier {
   final Map<Server, MediaApi> _apis = {};
   AppState(
     this.preferences, {
+    this.reports,
     FlutterSecureStorage? secure,
     TraktApi? traktApi,
     this.supportsDirectMediaCodec = false,

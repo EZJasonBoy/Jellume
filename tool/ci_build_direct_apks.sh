@@ -13,7 +13,8 @@ for arch in arm64 armv7; do
     arm64) platform=android-arm64; abi=arm64-v8a ;;
     armv7) platform=android-arm; abi=armeabi-v7a ;;
   esac
-  flutter build apk --release --flavor direct --target-platform "$platform"
+  flutter build apk --release --flavor direct --target-platform "$platform" \
+    --dart-define="SENTRY_DSN=${SENTRY_DSN:-}"
   apk=build/app/outputs/flutter-apk/app-direct-release.apk
   python3 tool/verify_android_release.py --abi "$abi" --apk "$apk"
   badging=$("$aapt" dump badging "$apk")

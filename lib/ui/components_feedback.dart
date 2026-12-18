@@ -3,11 +3,13 @@ part of 'components.dart';
 class GlassConfirmation extends StatelessWidget {
   final Widget title, content;
   final List<Widget> actions;
+  final bool scrollAll;
   const GlassConfirmation({
     super.key,
     required this.title,
     required this.content,
     required this.actions,
+    this.scrollAll = false,
   });
 
   @override
@@ -16,25 +18,37 @@ class GlassConfirmation extends StatelessWidget {
     elevation: 0,
     child: Glass(
       prominent: true,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            header: true,
-            namesRoute: true,
-            child: DefaultTextStyle(
-              style: Theme.of(context).textTheme.titleLarge!,
-              child: title,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Flexible(child: SingleChildScrollView(child: content)),
-          const SizedBox(height: 18),
-          Wrap(alignment: WrapAlignment.end, spacing: 8, children: actions),
-        ],
-      ),
+      child: scrollAll
+          ? SingleChildScrollView(child: _body(context))
+          : _body(context),
     ),
+  );
+
+  Widget _body(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        header: true,
+        namesRoute: true,
+        child: DefaultTextStyle(
+          style: Theme.of(context).textTheme.titleLarge!,
+          child: title,
+        ),
+      ),
+      const SizedBox(height: 16),
+      if (scrollAll)
+        content
+      else
+        Flexible(child: SingleChildScrollView(child: content)),
+      const SizedBox(height: 18),
+      Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        runSpacing: scrollAll ? 8 : 0,
+        children: actions,
+      ),
+    ],
   );
 }
 

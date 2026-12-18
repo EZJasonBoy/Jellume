@@ -43,5 +43,13 @@ bool isVideoDecoderError(PlayerLog log) {
   return message.contains('mediacodec') || message.contains('videotoolbox');
 }
 
+// A failed output can drop the video track while audio keeps advancing.
+// Ignore individual GPU backend errors while mpv tries another context.
+bool isVideoOutputFailure(PlayerLog log) =>
+    log.prefix == 'cplayer' &&
+    log.level == 'fatal' &&
+    (log.text.startsWith('Error opening/initializing the selected video_out') ||
+        log.text.startsWith('Error opening/initializing the VO window'));
+
 /// The bundled Android and iOS mpv builds use the older option name.
 const mobileSoftwareFallbackOption = 'vd-lavc-software-fallback';

@@ -30,10 +30,17 @@
 | Trakt | 核对授权账号、媒体编号、进度和观看事件。说明断开连接后本地数据及已上传记录如何处理。 |
 | 云备份 | 区分备份密文、账号邮箱、OAuth 授权和请求元数据。核对密文内的服务器令牌、设备标识及 AI 密钥，区分删除本机连接、撤销授权和清除云端副本。 |
 | 局域网 | 手机 DLNA 接收端可获得片名、播放地址和媒体流。电视扫码配置需核对配对浏览器可见的设置、配对确认及会话结束行为。 |
+| Sentry 错误报告 | 核对崩溃、解码和连接失败是否逐次征求同意。检查拒绝后无上传、已授权报告最多重试 24 小时、预览中没有媒体或账号信息。核实 Sentry 项目的保留与删除设置，以及根据请求 IP 推断大致地区的处理。 |
 
 按 [Google Play 数据安全说明](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en)覆盖同一包名在 Play 发布的所有在用版本及其 SDK，分别判断收集、共享、临时处理、是否可选和删除机制。逐项核实用户主动传输或端到端加密等例外的适用条件。Apple 的判断标准见 [iOS 隐私与权限](IOS_RELEASE.md#隐私与权限)。
 
 填写 Play 的传输加密项时，检查所有纳入申报的用户数据及 SDK 流量。媒体服务器仍可使用 HTTP，本地 WebDAV、DLNA 和电视配对也要分别检查。即使备份正文或配对消息已加密，也要检查凭据和其他字段。只要有一条应申报的收集路径明文传输用户数据，就不能勾选全部加密。
+
+### 上报配置与符号文件
+
+Direct、Play 和未签名 IPA 构建使用仓库变量 `SENTRY_DSN`。只填写 Sentry 项目公开的 HTTPS 接收地址。该值会随客户端分发。未配置时上报功能关闭。tvOS 本地构建使用根目录说明中的 `--dart-define-from-file` 参数。
+
+每次构建都要核对版本号、构建号和渠道。若需还原原生堆栈，在受控位置保存对应的 Apple dSYM、Android 未剥离符号及 R8 映射。Direct 连续构建两种架构时，下一次构建会覆盖 `build/app/outputs/mapping/directRelease/mapping.txt`。先保留对应文件，再切换架构。用 `sentry debug-files proguard uuid mapping.txt` 比对 APK 的 `assets/jellume-proguard.uuid`。发布工作流不会把符号文件或源码上传到 Sentry。
 
 ## Direct APK 和未签名 IPA 自动发布
 

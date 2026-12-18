@@ -69,6 +69,7 @@ class AppleTvPlayer extends PlatformPlayer {
   av.VideoPlayerController? _controller;
   static const _channel = MethodChannel('app.altriayu.jellume/tvos_playback');
   void Function(String)? onDiagnostic;
+  void Function(String decoder, bool fallback)? onDecoder;
   void Function(Object? transportError)? onTerminalError;
   Completer<void>? _cancelOpening;
 
@@ -322,7 +323,12 @@ class AppleTvPlayer extends PlatformPlayer {
     if (_localId != id || data == null || data['ready'] != true) return false;
     final mode = data['decoder'];
     if ((mode == 'videotoolbox' || mode == 'software') && mode != _decoder) {
+      final fallback =
+          preferHardware &&
+          mode == 'software' &&
+          (data['decoderError'] == true || _decoder == 'videotoolbox');
       _decoder = mode as String;
+      onDecoder?.call(mode, fallback);
       onDiagnostic?.call('mpv decoder=$_decoder');
     }
     Duration time(String key) =>

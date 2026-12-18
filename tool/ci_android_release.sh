@@ -32,7 +32,8 @@ if [[ "$mode" == verify ]]; then
   bash tool/ci_build_direct_apks.sh "${RUNNER_TEMP:-/tmp}/direct-verify" "$version_name" "$version_code"
 fi
 
-flutter build appbundle --release --flavor play --target-platform android-arm,android-arm64
+flutter build appbundle --release --flavor play --target-platform android-arm,android-arm64 \
+  --dart-define="SENTRY_DSN=${SENTRY_DSN:-}"
 aab=build/app/outputs/bundle/playRelease/app-play-release.aab
 for abi in armeabi-v7a arm64-v8a; do
   python3 tool/verify_android_release.py --flavor play --aab "$aab" --abi "$abi"

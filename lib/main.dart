@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/apple_tv.dart';
 import 'core/artwork_cache.dart';
 import 'core/distribution.dart';
+import 'core/error_reports.dart';
 import 'core/state.dart';
 import 'core/top_shelf.dart';
 import 'l10n/strings.dart';
@@ -36,10 +37,18 @@ import 'ui/theme.dart';
 import 'ui/tv_mode.dart';
 import 'ui/tab_bar_glass.dart';
 import 'ui/page_visibility.dart';
+import 'ui/report_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final androidTv = await TvMode.detectAndroidTv();
+  final reports = await ErrorReports.start(
+    isAppleTv
+        ? 'tvOS'
+        : androidTv
+        ? 'Android TV'
+        : defaultTargetPlatform.name,
+  );
   if (!isAppleTv) {
     MediaKit.ensureInitialized();
     unawaited(PlayerCacheStorage.instance.cleanupStale());
@@ -49,6 +58,7 @@ Future<void> main() async {
   if (!androidTv) await Glass.initialize();
   final app = AppState(
     await SharedPreferences.getInstance(),
+    reports: reports,
     supportsNetworkProxy: androidTv || isAppleTv,
     supportsDirectMediaCodec: await detectDirectMediaCodecSupport(
       androidTv: androidTv,
@@ -114,6 +124,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
     _themeMode = appThemeMode(app.text('themeMode'));
     _language = app.text('language');
     ProgressRecovery(app).attach();
+    app.reports?.setForeground(true);
     app.trakt.setForeground(true);
     app.addListener(_updateTheme);
     _reportWriteFailure();
@@ -124,9 +135,11 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.app, app)) return;
     ProgressRecovery(oldWidget.app).detach();
+    oldWidget.app.reports?.setForeground(false);
     oldWidget.app.trakt.setForeground(false);
     oldWidget.app.removeListener(_updateTheme);
     ProgressRecovery(app).attach();
+    app.reports?.setForeground(true);
     app.trakt.setForeground(true);
     app.addListener(_updateTheme);
     _reportWriteFailure();
@@ -160,6 +173,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ProgressRecovery(app).setForeground(state == AppLifecycleState.resumed);
+    app.reports?.setForeground(state == AppLifecycleState.resumed);
     app.trakt.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
@@ -170,6 +184,7 @@ class _JellumeAppState extends State<JellumeApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     ProgressRecovery(app).detach();
+    app.reports?.setForeground(false);
     app.trakt.setForeground(false);
     observer.dispose();
     app.removeListener(_updateTheme);
@@ -304,6 +319,7 @@ class MobileShell extends StatefulWidget {
 }
 
 class _MobileShellState extends State<MobileShell> {
+  bool _promptScheduled = false;
   final _liveBackdrop = SnapshotController();
   int tab = 0;
   bool initialized = false;
@@ -541,6 +557,22 @@ class _MobileShellState extends State<MobileShell> {
 
   @override
   Widget build(BuildContext context) {
+    final reports = AppScope.select(context, (s) => s.reports)?.reports;
+    final pending = reports?.previous;
+    if (!_promptScheduled &&
+        reports != null &&
+        pending != null &&
+        ModalRoute.isCurrentOf(context) == true) {
+      _promptScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (mounted &&
+            ModalRoute.isCurrentOf(context) == true &&
+            identical(pending, reports.previous)) {
+          await requestReport(context, reports, pending);
+        }
+        _promptScheduled = false;
+      });
+    }
     if (kIsWeb ||
         defaultTargetPlatform != TargetPlatform.iOS ||
         TvMode.isTelevision(context)) {

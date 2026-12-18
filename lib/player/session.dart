@@ -10,6 +10,7 @@ import '../core/ai_service.dart';
 import '../core/api.dart';
 import '../core/skip_segments.dart';
 import '../core/continuation.dart';
+import '../core/diagnostic_report.dart';
 import '../l10n/strings.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
@@ -25,6 +26,7 @@ import 'cache_speed.dart';
 import 'hardware_decoding.dart';
 import 'media_relay.dart';
 import 'native_subtitle.dart';
+import 'playback_diagnostics.dart';
 import 'playback_reporter.dart';
 import 'progress_recovery.dart';
 import 'player_cache.dart';
@@ -125,6 +127,40 @@ class PlaybackSession extends ChangeNotifier {
   PlaybackReporter? _reporter;
   Timer? _errorTimer;
   final List<String> diagnostics = [];
+  PlaybackDiagnostics _diagnostic = PlaybackDiagnostics();
+
+  bool get _pausedForReport {
+    final state = player.state;
+    // A local tvOS item opens paused to select audio. Its first playing
+    // state callback may arrive after play() has completed.
+    return ready &&
+        !state.playing &&
+        !state.buffering &&
+        (state.completed || appleTvPlayer?.playbackRequested != true);
+  }
+
+  bool hasReport({bool leaving = false}) =>
+      app.reports != null &&
+      _sameAccount &&
+      !loading &&
+      (leaving || error != null || _videoRecoveryTimer?.isActive != true) &&
+      _diagnostic.available(error, stopped: leaving || _pausedForReport);
+
+  DiagnosticReport? takeReport({bool leaving = false}) {
+    if (!hasReport(leaving: leaving)) return null;
+    if (_originalRelay case final relay?) {
+      _diagnostic.relayStatus = relay.upstreamStatus;
+    }
+    return _diagnostic.take(
+      device: app.reports!.device,
+      error: error,
+      source: source,
+      audioTrackId: _mobileAudioChoice ?? audioTrackId,
+      transcode: transcode,
+      stopped: leaving || _pausedForReport,
+    );
+  }
+
   bool closed = false, ready = false, loading = true, transcode = false;
   Object? error;
   Json? source;
@@ -213,6 +249,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   StreamSubscription<PlayerLog>? _decoderLogs;
+  bool _observingDecoder = false;
   Timer? _videoRecoveryTimer;
   String? _originalHwdec;
   bool _softwareRetry = false;
@@ -363,9 +400,11 @@ class PlaybackSession extends ChangeNotifier {
         );
         if (diagnostics.length > 20) diagnostics.removeAt(0);
         final position = player.state.position;
+        final generation = _generation;
         _errorTimer?.cancel();
         _errorTimer = Timer(const Duration(seconds: 2), () {
           if (!closed &&
+              generation == _generation &&
               !player.state.completed &&
               player.state.position <= position &&
               (!ready || player.state.playing)) {
@@ -409,6 +448,7 @@ class PlaybackSession extends ChangeNotifier {
     Duration? position,
     bool useBitratePreset = false,
   }) {
+    _diagnostic = PlaybackDiagnostics();
     if (appleTvPlayer != null) {
       return _scheduleTvOpen(
         maxBitrate: maxBitrate,
@@ -881,12 +921,14 @@ class PlaybackSession extends ChangeNotifier {
           }
         }
         if (_tvAudioIndex != index) {
+          _diagnostic = PlaybackDiagnostics();
           await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
         }
       }
       if (closed || !ready || _tvAudioIndex != index) return;
     } else {
       error = null;
+      _diagnostic.missingAudio = false;
       _mobileAudioChoice = track.id;
       _audioPending = false;
       await player.setAudioTrack(track);
@@ -1239,6 +1281,12 @@ class PlaybackSession extends ChangeNotifier {
       await _timingChanges;
       await _syncWrite;
       await _subtitleVisibility.stop();
+      if (player.platform case final NativePlayer native
+          when _observingDecoder) {
+        await native
+            .unobserveProperty('hwdec-current')
+            .catchError((Object _) {});
+      }
       if (appleTvPlayer != null) await _retireTvRoute();
       await player.dispose();
     } finally {

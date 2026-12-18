@@ -16,6 +16,10 @@
         android:name="${applicationName}"
         android:banner="@drawable/jellume_tv_banner"
         android:icon="@mipmap/ic_launcher">
+        <!-- Only LocalCrashRecording loads the offline native recorder. -->
+        <provider
+            android:name="io.sentry.ndk.SentryNdkPreloadProvider"
+            tools:node="remove" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

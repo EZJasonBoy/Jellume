@@ -160,7 +160,9 @@ class MainActivity : FlutterActivity() {
         registerDistribution(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/device")
             .setMethodCallHandler { call, result ->
-                if (call.method == "isTelevision") {
+                if (call.method == "startCrashRecording") {
+                    result.success(LocalCrashRecording.start(applicationContext))
+                } else if (call.method == "isTelevision") {
                     result.success(isTelevision())
                 } else if (call.method == "appInfo") {
                     @Suppress("DEPRECATION")

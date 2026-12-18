@@ -19,6 +19,7 @@
 		3C79E57E41591552E24C6DD2 /* TopShelfBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4851E84B9FB9EB0B3229EA79 /* TopShelfBridge.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		7B44BCF8D52C4C15A5E0837D /* CloudBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84460E421E4F9A63C9B96BE /* CloudBackup.swift */; };
+		56644C296B5F4483A0D1462D /* LocalCrashRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = A64B96758C084F7890BCDE53 /* LocalCrashRecording.swift */; };
 		97A7F1CCC4D25FC2186066CA /* TopShelf.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 4931EB6450489A6CB09C3D59 /* TopShelf.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		97C146FB1CF9000082B4168C /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000082B4168C /* AppDelegate.swift */; };
 		97C1470A1CF9000082B4168D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000082B4168D /* Main.storyboard */; };
@@ -88,6 +89,7 @@
 		BB234FC8A575E3F0413075D2 /* TopShelf.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = TopShelf.xcconfig; sourceTree = "<group>"; };
 		C9BCD78B2DE317CF18FEB954 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D84460E421E4F9A63C9B96BE /* CloudBackup.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudBackup.swift; path = ../ios/Runner/CloudBackup.swift; sourceTree = "<group>"; };
+		A64B96758C084F7890BCDE53 /* LocalCrashRecording.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LocalCrashRecording.swift; path = ../ios/Runner/LocalCrashRecording.swift; sourceTree = "<group>"; };
 		F341655102ACA072380B8B3F /* Runner.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -146,6 +148,7 @@
 				090123150EF4F1174C7834B2 /* Pods */,
 				2764D4EE6C0F0549795D9D7A /* TopShelf */,
 				D84460E421E4F9A63C9B96BE /* CloudBackup.swift */,
+				A64B96758C084F7890BCDE53 /* LocalCrashRecording.swift */,
 			);
 			sourceTree = "<group>";
 		};
@@ -243,6 +246,7 @@
 				AAF50000000000000000F00D /* Embed Flutter.framework */,
 				85DCC0C8667BAB6AEBD13103 /* [CP] Embed Pods Frameworks */,
 				A9D5440E9593F8501D1C6D62 /* Embed App Extensions */,
+				6F81067242A9568319ADE3AB /* [CP] Copy Pods Resources */,
 			);
 			buildRules = (
 			);
@@ -338,6 +342,23 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		6F81067242A9568319ADE3AB /* [CP] Copy Pods Resources */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			name = "[CP] Copy Pods Resources";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
 		85DCC0C8667BAB6AEBD13103 /* [CP] Embed Pods Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -468,6 +489,7 @@
 				3C79E57E41591552E24C6DD2 /* TopShelfBridge.swift in Sources */,
 				2174207C3DEE53EE6BF6BBA2 /* TopShelfSnapshot.swift in Sources */,
 				7B44BCF8D52C4C15A5E0837D /* CloudBackup.swift in Sources */,
+				56644C296B5F4483A0D1462D /* LocalCrashRecording.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

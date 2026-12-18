@@ -18,6 +18,7 @@ import '../ui/trakt_resume.dart';
 import '../ui/components.dart';
 import '../ui/http_confirmation.dart';
 import '../ui/playback_glass.dart';
+import '../ui/report_dialog.dart';
 import '../ui/detail.dart';
 import '../ui/theme.dart';
 import '../ui/tv_mode.dart';
@@ -93,6 +94,38 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final _segmentFocus = FocusNode(debugLabel: 'Skip segment');
   bool _stopAfterEpisode = false, _dismissedNext = false;
   bool _foreground = true;
+  bool _reportScheduled = false;
+
+  bool _canPrompt(PlaybackSession owner) =>
+      mounted &&
+      _foreground &&
+      _canChangeMedia &&
+      !menuOpen &&
+      !playbackWindow.compact &&
+      !playbackWindow.shouldPause &&
+      identical(session, owner) &&
+      owner.app.active == owner.server &&
+      ModalRoute.isCurrentOf(context) == true;
+
+  void _promptAfterFrame(PlaybackSession owner) {
+    if (_reportScheduled || !owner.hasReport() || !_canPrompt(owner)) return;
+    _reportScheduled = true;
+    final generation = owner.mediaGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _reportScheduled = false;
+      if (!_canPrompt(owner) || owner.mediaGeneration != generation) return;
+      final report = owner.takeReport();
+      if (report == null) return;
+      hide?.cancel();
+      await requestReport(
+        context,
+        owner.app.reports!,
+        report,
+        isValid: () => _canPrompt(owner) && owner.mediaGeneration == generation,
+      );
+      if (mounted && !exiting) armHide();
+    });
+  }
 
   MediaItem? get _upNext {
     final s = session;
@@ -453,6 +486,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> exit() async {
     if (exiting) return;
+    final owner = session;
+    final report = owner != null && _canPrompt(owner)
+        ? owner.takeReport(leaving: true)
+        : null;
     exiting = true;
     if (casting != null) await _castKey.currentState?.finish();
     if (!mounted) return;
@@ -468,6 +505,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } catch (_) {}
     await _fullscreen.restore().catchError((Object _) {});
     if (!mounted) return;
+    if (report != null &&
+        owner != null &&
+        owner.app.active == owner.server &&
+        _foreground &&
+        ModalRoute.isCurrentOf(context) == true) {
+      await requestReport(
+        context,
+        owner.app.reports!,
+        report,
+        isValid: () => owner.app.active == owner.server,
+      );
+      if (!mounted) return;
+    }
     final route = ModalRoute.of(context);
     if (route?.isCurrent == true) {
       Navigator.pop(context);

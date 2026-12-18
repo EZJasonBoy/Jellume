@@ -1,6 +1,47 @@
 // Application copy keyed by the Simplified Chinese source template.
 // Columns: English, Traditional Chinese, Japanese. Keep placeholders identical.
 const messageCatalog = <String, List<String>>{
+  '上次运行时应用意外退出': [
+    'Jellume quit unexpectedly last time',
+    '上次使用時應用程式意外結束',
+    '前回、アプリが予期せず終了しました',
+  ],
+  '上次运行时发生错误': [
+    'An error occurred last time',
+    '上次使用時發生錯誤',
+    '前回の起動時にエラーが発生しました',
+  ],
+  '遇到错误后已恢复播放': [
+    'Playback recovered after an error',
+    '發生錯誤後已恢復播放',
+    'エラーの後、再生が再開しました',
+  ],
+  '是否通过 Sentry 发送本次错误报告？报告包含应用版本、设备平台、错误类型和可用的调用堆栈。': [
+    'Send this error report via Sentry? It includes the app version, platform, error type and available stack trace.',
+    '要透過 Sentry 傳送這份錯誤報告嗎？內容包括應用程式版本、裝置平台、錯誤類型及可用的呼叫堆疊。',
+    'このエラーを Sentry 経由で報告しますか？アプリのバージョン、端末のプラットフォーム、エラーの種類、取得できたスタックトレースが含まれます。',
+  ],
+  '是否通过 Sentry 发送本次播放报告？报告包含应用版本、设备平台、播放参数和错误信息，不含片名、播放地址或账号。': [
+    'Send this playback report via Sentry? It includes the app version, platform, playback settings and error details. It excludes media titles, URLs and accounts.',
+    '要透過 Sentry 傳送這份播放報告嗎？內容包括應用程式版本、裝置平台、播放參數與錯誤資訊，不含片名、播放網址或帳號。',
+    '今回の再生について Sentry 経由で報告しますか？アプリのバージョン、端末のプラットフォーム、再生設定、エラー情報が含まれます。作品名、再生 URL、アカウントは含まれません。',
+  ],
+  'Sentry 可能根据 IP 地址推断大致地区。若发送失败，应用会在 24 小时内重试。': [
+    'Sentry may infer your region from your IP address. If sending fails, Jellume will retry for up to 24 hours.',
+    'Sentry 可能根據 IP 位址推斷大致地區。若傳送失敗，應用程式會在 24 小時內重試。',
+    'Sentry は IP アドレスからおおよその地域を推定する場合があります。送信できない場合は最長 24 時間再試行します。',
+  ],
+  '不发送': ['Don’t send', '不傳送', '送信しない'],
+  '查看报告': ['View report', '檢視報告', '内容を確認'],
+  '发送报告': ['Send report', '傳送報告', '送信する'],
+  '诊断报告': ['Diagnostic report', '診斷報告', '診断レポート'],
+  '报告已发送': ['Report sent', '已傳送報告', 'レポートを送信しました'],
+  '未能发送报告，将在 24 小时内重试': [
+    'Couldn’t send the report. Jellume will retry for up to 24 hours.',
+    '無法傳送報告，將在 24 小時內重試',
+    'レポートを送信できませんでした。24 時間以内に再試行します。',
+  ],
+  '报告发送失败': ['Couldn’t send the report', '報告傳送失敗', 'レポートを送信できませんでした'],
   '网络设置': ['Network settings', '網路設定', 'ネットワーク設定'],
   '网络代理': ['Network proxy', '網路代理', 'ネットワークプロキシ'],
   '代理类型': ['Proxy type', '代理類型', 'プロキシの種類'],

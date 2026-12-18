@@ -6,6 +6,7 @@
 
 ## 本次修订与核对重点
 
+- 本地隐私政策新增 Sentry 自愿上报说明。上方的线上核对记录对应此前发布的版本。发布新文案前，复核发送前的逐次确认、失败重试、IP 推断地区以及项目的保留和删除设置。
 - Google Drive 可选登录的披露依据 [Google 登录说明](https://developers.google.com/identity/sign-in/ios/app-privacy) 和 iOS GoogleSignIn 10.1.0 的隐私清单。升级 SDK 时，复核账号信息、设备标识、分析用途和 IP 估算位置，并与应用读取邮箱和访问 `drive.appdata` 的行为分开说明。
 - 各平台、各渠道的新版均免费。七天体验、永久解锁、订阅、恢复购买和 RevenueCat 仅作旧版说明。保留原交易权益与退款查询途径，不承诺自动退款或取消订阅。
 - 新版媒体服务器与 WebDAV 连接默认使用 HTTPS。公网 IP 和域名必须使用 HTTPS，只有局域网私有 IP 字面量和回环 IP 可显式使用 HTTP。AI 仅允许本机回环 IP 且无 API 密钥时使用 HTTP。发布前对照 `lib/core/network_policy.dart` 和实际发行版本核验。旧版规则可能不同。

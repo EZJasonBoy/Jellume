@@ -20,6 +20,8 @@ import UIKit
                                       binaryMessenger: engineBridge.applicationRegistrar.messenger())
     device.setMethodCallHandler { call, result in
       switch call.method {
+      case "startCrashRecording":
+        result(LocalCrashRecording.start())
       case "appInfo":
         let info = Bundle.main.infoDictionary
         result(["version": info?["CFBundleShortVersionString"] as? String ?? "—",

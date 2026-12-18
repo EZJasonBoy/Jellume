@@ -141,8 +141,10 @@ private final class LocalDecoder {
       throw LocalPlaybackError("video")
     }
     let decoder = loaded && number("dwidth") > 0 ? string("hwdec-current") : nil
+    let decoderError = videoError
     if decoder == "no" || decoder == "videotoolbox" { videoError = false }
     return [
+      "decoderError": decoderError,
       "decoder": decoder == "videotoolbox" ? "videotoolbox" : (decoder == "no" ? "software" : "pending"),
       "ready": loaded, "completed": completed || string("eof-reached") == "yes",
       "position": number("time-pos"), "duration": number("duration"),

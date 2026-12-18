@@ -1,4 +1,10 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.Properties
+import java.util.UUID
 
 plugins {
     id("com.android.application")
@@ -77,8 +83,41 @@ android {
     }
 }
 
+// Match "sentry debug-files proguard uuid mapping.txt" without a CLI, network
+// access or an auth token on the build machine. Only the UUID ships in the APK.
+abstract class SentryMappingId : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mapping: RegularFileProperty
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        // Sentry's rust-proguard uses UUIDv5 in the DNS namespace of guardsquare.com.
+        val namespace = UUID.fromString("4f44f30f-24be-53d0-bab6-f47c7120ad6c")
+        val digest = MessageDigest.getInstance("SHA-1")
+        digest.update(ByteBuffer.allocate(16).putLong(namespace.mostSignificantBits)
+            .putLong(namespace.leastSignificantBits).array())
+        mapping.get().asFile.inputStream().use {
+            it.copyTo(DigestOutputStream(OutputStream.nullOutputStream(), digest))
+        }
+        val bytes = ByteBuffer.wrap(digest.digest())
+        val id = UUID((bytes.long and 0xffffffffffff0fffUL.toLong()) or 0x5000L,
+            (bytes.long and 0x3fffffffffffffffL) or Long.MIN_VALUE)
+        val file = assets.file("jellume-proguard.uuid").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(id.toString())
+    }
+}
+
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
+        if (variant.isMinifyEnabled) {
+            val mappingId = tasks.register<SentryMappingId>("write${variant.name.replaceFirstChar { it.uppercase() }}SentryMappingId") {
+                mapping.set(variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE))
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(mappingId, SentryMappingId::assets)
+        }
         // Flutter adds multiple default ABI filters, and --target-platform only
         // limits its AOT output. Also exclude other ABIs from plugin JNI libs.
         // Scope this to release so debug/profile can still run on emulators.
@@ -110,4 +149,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // File-only NDK bridge. Do not include sentry-android's automatic uploader.
+    implementation("io.sentry:sentry-native-ndk:0.17.8")
 }

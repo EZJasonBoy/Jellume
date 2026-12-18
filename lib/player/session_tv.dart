@@ -13,9 +13,11 @@ extension _TvPlayback on PlaybackSession {
     Object? failure,
     TvPlaybackPlan plan,
   ) {
+    _diagnostic.relayStatus = _originalRelay?.upstreamStatus;
     if (plan.stage != TvPlaybackStage.local || failure is! TvLocalFailure) {
       return (retry: false, cause: failure);
     }
+    _diagnostic.localFailure = failure;
     final tv = appleTvPlayer!;
     final relay = _originalRelay;
     final detail = [
@@ -30,6 +32,7 @@ extension _TvPlayback on PlaybackSession {
         failure.videoFailure &&
         transport == null) {
       _tvDiagnostic('retry local video with software decoding');
+      _diagnostic.recordFallback(PlaybackRecovery.software);
       return (retry: true, cause: null);
     }
     _tvFailureDetail = detail;
@@ -131,12 +134,28 @@ extension _TvPlayback on PlaybackSession {
           serverSubtitleIndices.clear();
           lastPosition = resume;
           final tv = appleTvPlayer!;
+          _diagnostic.backend = plan.stage == TvPlaybackStage.local
+              ? PlaybackBackend.mpv
+              : PlaybackBackend.avPlayer;
+          _diagnostic.decoder = plan.stage != TvPlaybackStage.local
+              ? DecoderMode.unknown
+              : softwareOnly || !app.flag('preferHwDecode')
+              ? DecoderMode.software
+              : DecoderMode.hardwareRequested;
+          _diagnostic.relayStatus = null;
+          tv.onDecoder = (mode, fallback) {
+            if (!current() || !identical(_tvPlan, plan)) return;
+            _diagnostic.observeDecoder(mode, fallback: fallback);
+          };
           tv.onDiagnostic = (message) {
             if (current()) _tvDiagnostic('${plan.stage.name} $message');
           };
           tv.onTerminalError = (cause) {
             if (!current() || !identical(_tvPlan, plan)) return;
             final decision = _tvFailure(cause, plan);
+            if (cause == null && plan.nextStage != null) {
+              _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
+            }
             unawaited(
               _scheduleTvOpen(
                 sourceId: pinned,
@@ -183,6 +202,7 @@ extension _TvPlayback on PlaybackSession {
             }
             stage = plan.nextStage;
             if (stage == null) rethrow;
+            _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
             continue;
           }
           if (!current()) return;
@@ -200,8 +220,9 @@ extension _TvPlayback on PlaybackSession {
           return;
         }
         if (current()) throw terminalCause ?? const _DecoderFailure();
-      } catch (e) {
+      } catch (e, stack) {
         if (current()) {
+          _diagnostic.stack = stack;
           error = e;
           loading = false;
           _notifyPlaybackChanged();
@@ -380,6 +401,7 @@ extension _TvPlayback on PlaybackSession {
     _originalRelay = null;
     _tvPlan = null;
     appleTvPlayer!.onTerminalError = null;
+    appleTvPlayer!.onDecoder = null;
     try {
       await player.stop();
     } finally {

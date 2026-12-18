@@ -50,8 +50,14 @@ def verify_project():
             "NSPrivacyAccessedAPICategory" + key: [value] for key, value in expected.items()
         }:
             raise SystemExit(f"{name} required reasons changed")
+        diagnostics = [{
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataType" + kind,
+            "NSPrivacyCollectedDataTypeLinked": False,
+            "NSPrivacyCollectedDataTypeTracking": False,
+            "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+        } for kind in ("CrashData", "OtherDiagnosticData", "CoarseLocation")] if name == "Runner" else []
         if (doc["NSPrivacyTracking"] is not False or doc["NSPrivacyTrackingDomains"] != []
-                or doc["NSPrivacyCollectedDataTypes"] != []):
+                or doc["NSPrivacyCollectedDataTypes"] != diagnostics):
             raise SystemExit(f"{name} privacy declarations changed")
 
 
@@ -62,6 +68,7 @@ def verify_bundle(app):
         if not packaged.is_file() or plistlib.loads(packaged.read_bytes()) != plistlib.loads(source.read_bytes()):
             raise SystemExit(f"Missing or stale {packaged}")
     for folder in (
+        "PLCrashReporter.bundle",
         "Frameworks/Flutter.framework",
         "Frameworks/video_player_tvos.framework/video_player_tvos_privacy.bundle",
         "flutter_secure_storage_tvos_flutter_secure_storage_tvos.bundle",

@@ -99,7 +99,12 @@ class FixtureApi extends MediaApi {
 
 class FixtureApp extends AppState {
   final FixtureApi fixture;
-  FixtureApp(super.preferences, this.fixture, {super.supportsNetworkProxy}) {
+  FixtureApp(
+    super.preferences,
+    this.fixture, {
+    super.supportsNetworkProxy,
+    super.reports,
+  }) {
     servers = [fixtureServer];
     activeId = fixtureServer.id;
     settings = {

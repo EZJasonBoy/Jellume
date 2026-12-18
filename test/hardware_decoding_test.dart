@@ -29,6 +29,30 @@ void main() {
     expect(matches('cplayer', 'Failed to open file'), isFalse);
   });
 
+  test('only final output rejection is a failure candidate', () {
+    bool matches(String prefix, String text, String level) =>
+        isVideoOutputFailure(
+          PlayerLog(prefix: prefix, level: level, text: text),
+        );
+    expect(
+      matches(
+        'cplayer',
+        'Error opening/initializing the selected video_out (--vo) device.',
+        'fatal',
+      ),
+      isTrue,
+    );
+    expect(
+      matches('cplayer', 'Error opening/initializing the VO window.', 'fatal'),
+      isTrue,
+    );
+    expect(
+      matches('vo/gpu/opengl', 'Could not create a GL context.', 'error'),
+      isFalse,
+    );
+    expect(matches('cplayer', 'Failed to open file', 'fatal'), isFalse);
+  });
+
   test(
     'physical Android TVs use direct MediaCodec regardless of model',
     () async {

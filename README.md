@@ -155,6 +155,14 @@ Connections, tokens and device identities use platform secure storage. General p
 
 Under **Settings → General → Advanced**, customize the User-Agent, client name, device name and version across all servers. Clear a field to restore its default. These settings leave the device ID and credentials intact.
 
+### Optional error reports
+
+In builds with Sentry enabled, Jellume asks on the next launch after a recorded crash or unhandled app error. A failed playback attempt prompts immediately. If playback recovers after a decoder or audio fallback, the prompt waits until you pause or leave the player. Internal retries share a report. A later playback failure gets its own prompt.
+
+Choose **View report** to inspect the event. **Don’t send**, Back and dismissing the dialog discard it. **Send report** authorizes only that event. If the connection fails, Jellume can retry while open for up to 24 hours. The local queue holds up to five approved reports. The system may clear the cache earlier.
+
+Reports include the version, platform, error category and available stack frames. Playback reports can include codec, resolution, decoder, fallback and HTTP status. Jellume excludes media titles, addresses, account details, tokens, raw messages and player logs. Sentry receives the network request and may infer an approximate region from the IP address. Automatic logs, tracing and session replay are disabled.
+
 ### Network proxy on Android TV and Apple TV
 
 On the TV, open **Settings → Network settings**, select **HTTP**, **HTTPS** or **SOCKS5**, and enter a host and port or paste a URL such as `http://127.0.0.1:7890`. A pasted URL selects the matching type. **Use proxy** starts off and requires a valid address. Clearing the address turns it off. Use a proxy that requires no credentials. HTTP connects to the proxy without TLS. HTTPS connections to a proxy or a destination use system certificate validation.
@@ -227,6 +235,16 @@ flutter devices
 | Run on Android | `flutter run --flavor direct -d ANDROID_DEVICE_ID` |
 | Analyze and test | `flutter analyze` and `flutter test` |
 | Build for the iOS simulator | `flutter build ios --simulator --debug` |
+
+### Sentry configuration
+
+Set the public project DSN in a local, ignored `.env.sentry.json` file as `{"SENTRY_DSN":"<public HTTPS DSN>"}`. Add `--dart-define-from-file=.env.sentry.json` to the run or build command, including `flutter-tvos`. For example, use `flutter run --flavor direct --dart-define-from-file=.env.sentry.json`. Without a valid DSN, recording and prompts stay off. The Direct, Play and unsigned iOS release workflows read the GitHub Actions repository variable `SENTRY_DSN`. Keep account tokens out of the client.
+
+The Dart Sentry SDK sends approved events. Android records JVM failures and uses Sentry Native with a file transport. iOS and tvOS use PLCrashReporter for local capture. The app records the release as `jellume@version+build` and separates `development`, `profile` and `production`. Retain matching Apple dSYMs, Android native symbols and R8 `mapping.txt` for each build. The app embeds the R8 mapping UUID. Symbol uploads are separate. Stripped third-party binaries such as the bundled Android libmpv may only show addresses. System kills, memory pressure and failures before the recorder starts may leave no stack.
+
+Run `flutter test test/error_reports_test.dart test/report_dialog_test.dart test/tvos_playback_session_test.dart` for consent, redaction and retry coverage. The native test `integration_test/error_reports_native_test.dart` uses a loopback server and a mock Sentry transport to exercise HTTP 403, HTTP 404 and a refused connection without sending real events.
+
+For decoder tests, run `bash tool/generate_truehd_fixture.sh` and start `node tool/fixture_server.cjs`. On a dedicated Android emulator with port 5277 forwarded via `adb reverse`, use `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/truehd_native_test.dart`. If the emulator cannot create an EGL surface, add `--define EXPECT_VIDEO_OUTPUT_FAILURE=true` to check the failure prompt path. In a separate run, use `--define HEADLESS_AUDIO_TEST=true` to test video decoder retries and audio track failures with video output disabled. These checks leave hardware decoding and display quality for physical devices.
 
 ### Cloud provider setup
 
