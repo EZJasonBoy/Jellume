@@ -36,7 +36,7 @@ class RemoteHost {
   final void Function() onConnected, onClosed;
   final Duration _idle;
   final Future<ByteData> Function(String) _load;
-  final _cipher = Xchacha20.poly1305Aead();
+  final _cipher = AesGcm.with256bits();
   final _qr = _randomBytes(32);
   late final Uri address = Uri(
     scheme: 'http',
@@ -222,7 +222,8 @@ class RemoteHost {
           request.uri.path == '/api' &&
           request.headers.value('origin') == address.origin &&
           request.headers.contentType?.mimeType == 'application/octet-stream' &&
-          request.contentLength >= 40 &&
+          request.contentLength >=
+              _cipher.nonceLength + _cipher.macAlgorithm.macLength &&
           request.contentLength <= (connected ? 256 * 1024 : 1024) &&
           _reading < 4) {
         _reading++;
@@ -262,13 +263,15 @@ class RemoteHost {
     final key = _key;
     final box = SecretBox.fromConcatenation(
       packet,
-      nonceLength: 24,
-      macLength: 16,
+      nonceLength: _cipher.nonceLength,
+      macLength: _cipher.macAlgorithm.macLength,
     );
+    // The high bit is reserved for TV replies under the same session key.
+    if (box.nonce.first >= 0x80) throw const FormatException();
     final clear = await _cipher.decrypt(
       box,
       secretKey: SecretKey(key ?? _qr),
-      aad: const [1, 0],
+      aad: const [2, 0],
     );
     final message = jsonDecode(utf8.decode(clear)) as Json;
     final action = message['action'] as String;
@@ -322,8 +325,8 @@ class RemoteHost {
     final sealed = await _cipher.encrypt(
       utf8.encode(jsonEncode(result)),
       secretKey: SecretKey(replyKey),
-      nonce: _randomBytes(24),
-      aad: [1, 1, ...box.nonce],
+      nonce: _randomBytes(_cipher.nonceLength)..[0] |= 0x80,
+      aad: [2, 1, ...box.nonce],
     );
     if (!_closed) {
       response.headers.contentType = ContentType.binary;

@@ -28,10 +28,14 @@ flutter build ipa --release
 上传 TestFlight 或送审前，按[出口合规流程](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance/)逐个核查 iOS 和 tvOS 交付包。
 
 - `lib/sync/server_sync.dart` 使用 Dart 的 `cryptography` 包，通过 PBKDF2-HMAC-SHA256 派生密钥，以 AES-256-GCM 加密备份。核对 iCloud、WebDAV 和 iOS 上的 Google Drive。
-- 电视扫码配置使用 XChaCha20-Poly1305。核对 `lib/core/remote/host.dart`、浏览器端的 `assets/remote/cipher.mjs` 和配对协议。手机包也要检查随 Flutter 资源打包的脚本。
+- 从 1.26.3 起，电视扫码配置使用 AES-256-GCM。核对 `lib/core/remote/host.dart`、浏览器端的 `assets/remote/cipher.mjs` 和配对协议。手机包也要检查随 Flutter 资源打包的脚本。
 - iOS 的 mpv 依赖包含 Mbed TLS 相关框架。核对归档内的二进制和 SDK，不能只按系统 HTTPS 作答。按问卷分别判断算法和协议的分类，不能凭算法名称推断整包豁免。
 
-两端 Runner 的 [`ITSAppUsesNonExemptEncryption`](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption) 当前均为 `false`。这项声明需要有相应的豁免依据。发布负责人应在上传前确认并留存分类依据、问卷结果及所需文件。依据不足时暂停上传，先核实声明与实际构建是否一致。
+两端 Runner 均省略 [`ITSAppUsesNonExemptEncryption`](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)。上传后逐个检查 TestFlight 构建的合规状态，按实际打包内容填写问卷，留存分类依据、问卷结果及所需文件。
+
+1.26.2（145）的两个归档都包含扫码配对脚本。[XChaCha 的 IETF 草案](https://datatracker.ietf.org/doc/draft-irtf-cfrg-xchacha/)已过期。此次在“App 信息”的加密文稿问卷中同时勾选标准算法和未被国际标准组织认定为标准的算法，法国分发选择“否”。页面要求附上美国工业与安全局（BIS）的 CCATS 批准表，缺少附件时无法保存。
+
+1.26.3（146）已将电视扫码配对改为 AES-256-GCM。核对两个归档中的配对脚本和 App Store 供应地区后，iOS 和 tvOS 构建问卷均选择在 Apple 操作系统之外使用标准加密算法，法国分发选择“否”。两份问卷均已保存，无需附加 CCATS 文件。此结果只适用于本次构建和发行范围，不能代替其他出口合规判断。
 
 ### 隐私与权限
 

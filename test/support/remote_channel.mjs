@@ -14,20 +14,43 @@ const send = (opts, origin = url.origin) =>
     body: opts.body,
   });
 const requests = [];
+const openPacket = async (rawKey, packet, aad) => {
+  const key = await webcrypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);
+  const plain = await webcrypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: packet.slice(0, 12), additionalData: Uint8Array.from(aad), tagLength: 128 },
+    key,
+    packet.slice(12),
+  );
+  return JSON.parse(new TextDecoder().decode(plain));
+};
 const transport = async (_, opts) => {
   requests.push(opts);
+  assert.equal(opts.body[0] & 0x80, 0);
   if (!mode && requests.length === 2) {
     // Try an unused packet, so the sequence check cannot mask a broken
     // origin check. None of the rejected attempts should consume it.
     assert.equal((await send(opts, 'https://untrusted.invalid')).status, 403);
     assert.equal((await send(opts, 'null')).status, 403);
+    assert.equal((await send({ ...opts, body: opts.body.slice(0, 27) })).status, 403);
     const tampered = opts.body.slice();
     tampered[tampered.length - 1] ^= 1;
     assert.equal((await send({ ...opts, body: tampered })).status, 403);
   }
   const response = await send(opts);
   assert.equal(Buffer.from(opts.body).includes('synthetic-private-value'), false);
-  assert.equal(Buffer.from(await response.clone().arrayBuffer()).includes('synthetic-private-value'), false);
+  const reply = new Uint8Array(await response.clone().arrayBuffer());
+  assert.equal(Buffer.from(reply).includes('synthetic-private-value'), false);
+  if (response.ok) assert.equal(reply[0] & 0x80, 0x80);
+  if (!mode && requests.length === 1) {
+    // Check both implementations against an independent AES-GCM provider.
+    const pair = await openPacket(Buffer.from(url.hash.slice(1), 'base64url'), opts.body, [2, 0]);
+    const key = Buffer.from(pair.data.key, 'base64');
+    assert.equal(key.length, 32);
+    const aad = [2, 1, ...opts.body.slice(0, 12)];
+    assert.deepEqual(await openPacket(key, reply, aad), { allowed: true });
+    aad[2] ^= 1;
+    await assert.rejects(openPacket(key, reply, aad));
+  }
   return response;
 };
 const channel = new Channel(transport);

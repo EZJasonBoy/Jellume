@@ -172,9 +172,9 @@ All providers use PBKDF2-SHA256 with 600,000 iterations and AES-256-GCM. iCloud 
 2. Scan the QR code, compare the six-digit codes and approve pairing on the TV. If necessary, switch to a network address the phone can reach.
 3. Paste server URLs, test accounts and edit settings in the browser. Review your changes and save them to the TV. Save or discard drafts before using backup or Trakt. Sensitive actions require TV confirmation.
 
-A QR code works once within three minutes. Only one phone can connect. Leaving the page, backgrounding the app or staying idle for ten minutes ends the session.
+A QR code works once within three minutes. Only one phone can connect. Leaving the page, backgrounding the app or staying idle for ten minutes ends the session. Scan again after updating the TV app.
 
-**Use a trusted LAN.** The initial page loads over HTTP, so an attacker on the network could replace its scripts. The pairing key is in the URL fragment. Configuration requests and responses use authenticated XChaCha20-Poly1305 encryption. Existing server tokens, device IDs and AI keys stay on the TV. Changing an AI endpoint requires entering the key again.
+**Use a trusted LAN.** The initial page loads over HTTP, so an attacker on the network could replace its scripts. The pairing key is in the URL fragment. Configuration requests and responses use authenticated AES-256-GCM encryption. Existing server tokens, device IDs and AI keys stay on the TV. Changing an AI endpoint requires entering the key again.
 
 ### Remote controls
 
@@ -224,7 +224,7 @@ flutter devices
 
 `flutter test` uses Node.js and loopback networking to test encryption, rejected pairing, replay protection and idle disconnects. For browser tests, install Playwright and Chrome, set `JELLUME_PLAYWRIGHT` to the absolute path of the `playwright` or `playwright-core` package and run `flutter test test/remote_browser_test.dart`. Install the matching WebKit and set `JELLUME_WEBKIT=1` to exercise WebKit.
 
-The browser assets live in `assets/remote/`. To rebuild `cipher.mjs`, create an entry point containing `export { xchacha20poly1305 } from "./chacha.js"` in `@noble/ciphers@2.5.0`. Bundle with esbuild 0.27.3 using `--bundle --target=es2020 --format=esm --minify`, retain the original MIT license and rerun communication tests. Ordinary builds need no npm installation.
+The browser assets live in `assets/remote/`. To rebuild `cipher.mjs`, create an entry point containing `export { gcm } from "./aes.js"` in `@noble/ciphers@2.5.0`. Bundle with esbuild 0.27.3 using `--bundle --target=es2020 --format=esm --minify`, retain the original MIT license and rerun communication tests. Ordinary builds need no npm installation.
 
 ### GitHub Actions
 
@@ -232,7 +232,7 @@ Pull requests and pushes to `main` run Flutter analysis, unit and widget tests, 
 
 The manual Android release workflow checks Direct APKs and Play bundles without signing keys. See the [CI release guide](CI_RELEASE.md) for Play Alpha, site deployment and credentials.
 
-Merges and pushes to `main` publish ARM64 and ARMv7 APKs, an unsigned iOS IPA and SHA-256 checksums in one [GitHub release](https://github.com/eater-altria/Jellume/releases/latest). **Sign the IPA before installation.** iCloud and DLNA discovery depend on the signing entitlements. Both iOS and tvOS set `ITSAppUsesNonExemptEncryption` to `false` for the current distribution region, which excludes France. Recheck [export compliance](IOS_RELEASE.md#加密出口合规) if distribution or encryption changes.
+Merges and pushes to `main` publish ARM64 and ARMv7 APKs, an unsigned iOS IPA and SHA-256 checksums in one [GitHub release](https://github.com/eater-altria/Jellume/releases/latest). **Sign the IPA before installation.** iCloud and DLNA discovery depend on the signing entitlements. Review [export compliance](IOS_RELEASE.md#加密出口合规) in App Store Connect for new iOS and tvOS uploads.
 
 ### Android releases
 

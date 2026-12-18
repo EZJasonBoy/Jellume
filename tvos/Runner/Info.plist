@@ -7,8 +7,6 @@
   <string>$(DEVELOPMENT_LANGUAGE)</string>
   <key>CFBundleDisplayName</key>
   <string>Jellume</string>
-  <key>ITSAppUsesNonExemptEncryption</key>
-  <false/>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

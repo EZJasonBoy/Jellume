@@ -248,7 +248,7 @@ Jellume 的 App ID 已经绑定 `iCloud.app.altriayu.jellume`，开发和生产�
 
 「更多」中的备份、Trakt 和缓存清理单独执行。请先保存或放弃草稿，再开始备份、修改 Trakt 或恢复默认设置。删除服务器连接、上传或恢复备份、断开 Trakt 和恢复默认设置都需要在电视上再次确认。使用 Google Drive 时，如果系统授权界面使应用进入后台，请完成授权后重新扫码。
 
-二维码只能配对一次，3 分钟内有效。一次只连接一部手机。退出电视配置页、应用进入后台或连接后闲置 10 分钟，服务都会关闭。网页不需要外部脚本或云端中转。配对密钥放在二维码链接的片段中，配置请求和响应使用 XChaCha20-Poly1305 加密并校验。已有的服务器令牌、设备标识和 AI 密钥不会发给手机。修改 AI 服务地址时需要重新填写密钥。媒体登录密码、WebDAV 密码和备份口令均不落盘。
+二维码只能配对一次，3 分钟内有效。一次只连接一部手机。退出电视配置页、应用进入后台或连接后闲置 10 分钟，服务都会关闭。网页不需要外部脚本或云端中转。配对密钥放在二维码链接的片段中，配置请求和响应使用 AES-256-GCM 加密并校验。升级电视端后，请重新扫码加载配套网页，旧网页无法连接新版本。已有的服务器令牌、设备标识和 AI 密钥不会发给手机。修改 AI 服务地址时需要重新填写密钥。媒体登录密码、WebDAV 密码和备份口令均不落盘。
 
 **仅在可信的局域网使用。** 浏览器首次从电视通过 HTTP 加载网页，无法防止同网攻击者主动替换网页脚本。访客网络、公共 Wi-Fi 或开启设备隔离的网络不适合使用。电视访问媒体服务器和 WebDAV 时沿用各自地址的协议，建议使用有效证书和 HTTPS。
 
@@ -290,7 +290,7 @@ Google Play 和 Direct 都提供 Android TV 界面，支持从电视主屏幕打
 
 1.3.4 在 Android TV 模拟器上验证了按方向键从详情页底部回到顶部、返回后恢复搜索结果焦点，以及打开和关闭播放设置。在 ARMv7 电视真机上验证了覆盖安装和启动。
 
-App Store Connect 目前的供应范围不包含法国。根据苹果针对标准加密算法和现有供应范围的问卷结果，iOS 和 tvOS 的 `ITSAppUsesNonExemptEncryption` 都设为 `false`。同步备份仍使用 PBKDF2-SHA256 和 AES-256-GCM。如果之后调整了供应范围或加密实现，需要重新核对 App Store Connect 的申报要求。
+iOS 和 tvOS 不再预填 `ITSAppUsesNonExemptEncryption`。上传新构建后，在 App Store Connect 核对加密出口合规问卷。从 1.26.3 起，电视扫码配对和同步备份均使用 AES-256-GCM，备份仍使用 PBKDF2-SHA256 派生密钥，原有备份格式不变。1.26.3（146）未在法国分发，两端的 TestFlight 问卷均已保存，Apple 未要求附加 CCATS 文件。详见 [Apple 发布指南](IOS_RELEASE.md#加密出口合规)。
 
 ### Apple TV 预览
 
@@ -381,7 +381,7 @@ Apple TV 真机第一次查询 CloudKit 时，服务端拒绝了 tvOS 应用标�
 
 `flutter test` 会使用 Node.js 和本机回环地址验证浏览器与电视间的加密通信、拒绝配对、重放拦截和闲置断开。完整浏览器测试使用合成媒体、Trakt、AI 和 WebDAV 响应。在本机安装 Playwright 和 Chrome 后，将 `JELLUME_PLAYWRIGHT` 设为 `playwright` 或 `playwright-core` 包的绝对路径，运行 `flutter test test/remote_browser_test.dart`。安装对应版本的 WebKit 后，额外设置 `JELLUME_WEBKIT=1` 可用 WebKit 运行同一流程。
 
-浏览器资源位于 `assets/remote/`。`cipher.mjs` 仅打包了 `@noble/ciphers@2.5.0` 的 `xchacha20poly1305`，文件头保留 MIT 许可。重建时可在该版本的包目录新建入口文件，内容为 `export { xchacha20poly1305 } from "./chacha.js"`，用 esbuild 0.27.3 和 `--bundle --target=es2020 --format=esm --minify` 生成模块，再附上原始许可并运行通信测试。应用运行和常规构建都不需要 npm。
+浏览器资源位于 `assets/remote/`。`cipher.mjs` 仅打包了 `@noble/ciphers@2.5.0` 的 `gcm`，文件头保留 MIT 许可。重建时可在该版本的包目录新建入口文件，内容为 `export { gcm } from "./aes.js"`，用 esbuild 0.27.3 和 `--bundle --target=es2020 --format=esm --minify` 生成模块，再附上原始许可并运行通信测试。应用运行和常规构建都不需要 npm。
 
 ### GitHub Actions
 

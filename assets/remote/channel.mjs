@@ -1,5 +1,6 @@
-import { xchacha20poly1305 } from './cipher.mjs';
+import { gcm } from './cipher.mjs';
 
+const nonceSize = 12;
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 const decode = (text) =>
   Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
@@ -28,9 +29,11 @@ export class Channel {
   }
 
   async request(action, data = {}, key = this.#key) {
-    const nonce = random(24);
+    const nonce = random(nonceSize);
+    // Keep request and response nonces disjoint under the session key.
+    nonce[0] &= 0x7f;
     const plain = utf8.encode(JSON.stringify({ action, data, seq: this.#sequence++ }));
-    const sealed = xchacha20poly1305(key, nonce, new Uint8Array([1, 0])).encrypt(plain);
+    const sealed = gcm(key, nonce, new Uint8Array([2, 0])).encrypt(plain);
     plain.fill(0);
     const body = new Uint8Array(nonce.length + sealed.length);
     body.set(nonce);
@@ -52,11 +55,14 @@ export class Channel {
       });
       if (!response.ok) throw new Error('连接已失效，请重新扫码');
       const packet = new Uint8Array(await response.arrayBuffer());
-      const clear = xchacha20poly1305(
+      if (packet.length < nonceSize + 16 || !(packet[0] & 0x80)) {
+        throw new Error('连接已失效，请重新扫码');
+      }
+      const clear = gcm(
         this.#key,
-        packet.subarray(0, 24),
-        new Uint8Array([1, 1, ...nonce]),
-      ).decrypt(packet.subarray(24));
+        packet.subarray(0, nonceSize),
+        new Uint8Array([2, 1, ...nonce]),
+      ).decrypt(packet.subarray(nonceSize));
       try {
         return JSON.parse(new TextDecoder().decode(clear));
       } finally {
