@@ -85,7 +85,7 @@
 - 在 iOS 构建之后完整执行 `flutter build apk --release --target-platform android-arm64`：通过。APK 约 34.1 MB，正式包名正确，原发布签名一致，仅包含 `arm64-v8a` 原生库。
 - 最终 release 已安装至本轮手机，三次进程冷启动通过。
 
-命令、素材准备和独立 Android 运行器见 [README.md](README.md#android-真机性能采样)。原始数据、时间线、APK 和截图保存在本地 `.tmp/performance-20261019/`、`docs/verification/`，不纳入 Git。重跑无需这些历史文件。
+命令、素材准备和独立 Android 运行器见 [中文 README](README.zh-CN.md#android-真机性能采样)。原始数据、时间线、APK 和截图保存在本地 `.tmp/performance-20261019/`、`docs/verification/`，不纳入 Git。重跑无需这些历史文件。
 
 本轮真实服务器网络、WebDAV 长耗时任务、4K / HEVC / AV1 / HDR、投屏、其他设备及长时间功耗未验证。短程样本不足以保证持续帧率或无内存泄漏。
 
