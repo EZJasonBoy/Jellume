@@ -34,6 +34,7 @@
 - **Library management** · Switch Jellyfin and Emby servers and accounts, filter by type, genre or tag, manage favorites and watched status, and export poster collages.
 - **Series and progress** · Browse history by series, autoplay across seasons, skip intros and credits or stop after an episode.
 - **[Trakt](#trakt)** · Sync watch history per server account and resume across devices and servers. If progress conflicts, choose where to resume or start over.
+- **Sources** · Compare resolution, dynamic range, audio format, size and bitrate on the detail page. Select a card or open **All** to switch versions. Badges use server metadata and bundled [Nuvio Badge Kit](https://github.com/jyotiprakash101/nuvio-badge-kit) artwork ([MIT](assets/badges/LICENSE)). Unknown dynamic range is omitted.
 - **Playback and quality** · Switch versions, choose original quality or a transcoding bitrate, jump to chapters and change audio tracks. Set separate Wi-Fi and cellular defaults on mobile.
 - **Playback preferences** · Remember audio and speed per series and keep single, dual or disabled subtitle settings per season.
 - **[Online subtitle search](#subtitle-search-and-timing)** · Search Xunlei by English or Chinese title or episode number. Compare language, format and duration, then load a result directly.

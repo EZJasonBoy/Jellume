@@ -30,30 +30,6 @@ Widget _traktInformation(BuildContext context, TraktMatch status, Json? ids) {
   );
 }
 
-Map<String, String> _sourceOptions(BuildContext context, List<Json> sources) {
-  String name(Json source) {
-    final title = string(source['Name']).trim();
-    final container = string(source['Container']).trim();
-    if (title.isNotEmpty) return title;
-    return container.isEmpty ? context.tr('媒体文件') : container;
-  }
-
-  final names = sources.map(name).toList();
-  final seen = <String>{};
-  final duplicates = names.where((title) => !seen.add(title)).toSet();
-  final options = <String, String>{};
-  for (final (index, source) in sources.indexed) {
-    final title = names[index];
-    options[string(source['Id'])] = duplicates.contains(title)
-        ? [
-            '$title #${index + 1}',
-            formatSize(number(source['Size'])),
-          ].where((part) => part.isNotEmpty).join(' · ')
-        : title;
-  }
-  return options;
-}
-
 class SourceInformation extends StatelessWidget {
   final Json source, fallback;
   final bool expanded;
@@ -71,7 +47,7 @@ class SourceInformation extends StatelessWidget {
         ? objects(fallback['MediaStreams'])
         : sourceStreams;
     final video = streams.where((s) => s['Type'] == 'Video').firstOrNull ?? {};
-    final bitrate = number(source['Bitrate'], number(video['BitRate']));
+    final info = SourceSummary(source, fallback: fallback);
     String tracks(String type) => streams
         .where((s) => s['Type'] == type)
         .map(
@@ -85,12 +61,8 @@ class SourceInformation extends StatelessWidget {
     final summary = {
       context.tr('分辨率'): resolution(video, false),
       context.tr('编码'): string(video['Codec']).toUpperCase(),
-      context.tr('码率'): bitrate > 0
-          ? '${(bitrate / 1000000).toStringAsFixed(2)} Mbps'
-          : '',
-      context.tr('大小'): formatSize(
-        number(source['Size'], number(fallback['Size'])),
-      ),
+      context.tr('码率'): info.bitrate,
+      context.tr('大小'): info.size,
       context.tr('音轨'): tracks('Audio'),
       context.tr('字幕'): tracks('Subtitle'),
     };

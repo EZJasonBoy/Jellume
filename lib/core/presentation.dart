@@ -105,3 +105,82 @@ List<String> listMetadata(
     fallback: cover,
   );
 }
+
+class SourceSummary {
+  final String quality, range, audio, size, bitrate, container;
+  SourceSummary._(
+    this.quality,
+    this.range,
+    this.audio,
+    this.size,
+    this.bitrate,
+    this.container,
+  );
+
+  factory SourceSummary(Json source, {Json fallback = const {}}) {
+    final streams = objects(source['MediaStreams']);
+    final tracks = streams.isEmpty
+        ? objects(fallback['MediaStreams'])
+        : streams;
+    final video =
+        tracks
+            .where((s) => s['Type'] == 'Video' && s['IsExternal'] != true)
+            .firstOrNull ??
+        <String, dynamic>{};
+    final audio = tracks.where((s) => s['Type'] == 'Audio');
+    final track =
+        audio
+            .where(
+              (s) =>
+                  s['Index'] != null &&
+                  s['Index'] == source['DefaultAudioStreamIndex'],
+            )
+            .firstOrNull ??
+        audio.where((s) => s['IsDefault'] == true).firstOrNull ??
+        audio.firstOrNull ??
+        <String, dynamic>{};
+    final hdr = hdrLabel(video);
+    final sdr = [
+      video['VideoRangeType'],
+      video['VideoRange'],
+    ].any((v) => string(v).toUpperCase() == 'SDR');
+    final rate = [
+      source['Bitrate'],
+      source['BitRate'],
+      fallback['Bitrate'],
+      video['BitRate'],
+    ].map((v) => number(v)).where((n) => n > 0).firstOrNull;
+    final height = number(video['Height']).toInt();
+    final quality = resolution(video, true);
+    return SourceSummary._(
+      quality.isEmpty && height > 0 ? '${height}p' : quality,
+      hdr.isNotEmpty
+          ? hdr
+          : sdr
+          ? 'SDR'
+          : '',
+      _audioLabel(track),
+      formatSize(number(source['Size'], number(fallback['Size']))),
+      rate == null ? '' : '${(rate / 1000000).toStringAsFixed(2)} Mbps',
+      string(source['Container'], string(fallback['Container'])).toUpperCase(),
+    );
+  }
+
+  static String _audioLabel(Json track) {
+    final description = [
+      'DisplayTitle',
+      'Title',
+      'Profile',
+      'Codec',
+    ].map((k) => string(track[k])).join(' ');
+    if (RegExp(r'\bAtmos\b', caseSensitive: false).hasMatch(description)) {
+      return 'Dolby Atmos';
+    }
+    return switch (string(track['Codec']).toLowerCase()) {
+      'ac3' || 'ac-3' => 'Dolby Digital',
+      'eac3' || 'e-ac-3' => 'Dolby Digital Plus',
+      'truehd' => 'Dolby TrueHD',
+      _ => string(track['Codec']).toUpperCase(),
+    };
+  }
+}

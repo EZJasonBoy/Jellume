@@ -124,20 +124,29 @@ void main() {
         }),
       );
       await _open(tester, api, appleTv: appleTv);
-      final picker = find.byType(GlassPicker<String>);
+      final picker = find.widgetWithText(TextButton, '全部');
+      final first = find.widgetWithText(PressableCard, '1080p');
+      final second = find.widgetWithText(PressableCard, '4K');
       await _press(tester, LogicalKeyboardKey.arrowDown);
-      expect(_focused(picker), isTrue);
+      expect(_focused(first), isTrue);
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expect(_focused(second), isTrue);
       await _press(tester, LogicalKeyboardKey.select);
-      await _press(tester, LogicalKeyboardKey.arrowDown);
-      expect(_focused(find.widgetWithText(ListTile, '4K')), isTrue);
-      await _press(tester, LogicalKeyboardKey.select);
+      expect(_focused(second), isTrue);
+      expect(
+        tester
+            .widget<SourceInformation>(
+              find.byType(SourceInformation, skipOffstage: false),
+            )
+            .source['Id'],
+        'two',
+      );
+      await _press(tester, LogicalKeyboardKey.arrowUp);
       expect(_focused(picker), isTrue);
-      expect(tester.widget<GlassPicker<String>>(picker).value, 'two');
       await _press(tester, LogicalKeyboardKey.select);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(_focused(picker), isTrue);
-      expect(tester.widget<GlassPicker<String>>(picker).value, 'two');
     });
 
     testWidgets('TV restart returns focus to its trigger (appleTv=$appleTv)', (

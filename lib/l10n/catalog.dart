@@ -803,6 +803,8 @@ const messageCatalog = <String, List<String>>{
   '从头观看': ['Watch from start', '從頭觀看', '最初から見る'],
   '从头播放': ['Play from beginning', '從頭播放', '最初から再生'],
   '收藏与观看状态': ['Favorites and watch status', '收藏與觀看狀態', 'お気に入りと視聴状態'],
+  '资源': ['Sources', '資源', 'ソース'],
+  '全部': ['All', '全部', 'すべて'],
   '媒体版本': ['Media version', '媒體版本', 'メディアバージョン'],
   '收起简介': ['Show less', '收起簡介', '概要を折りたたむ'],
   '展开简介': ['Show more', '展開簡介', '概要を展開'],

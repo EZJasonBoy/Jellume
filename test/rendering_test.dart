@@ -60,8 +60,26 @@ void main() {
           ...media('Film').data,
           'UserData': {'PlaybackPositionTicks': 200000000},
           'MediaSources': [
-            {'Id': 'first', 'Name': '1080p'},
-            {'Id': 'second', 'Name': '1080p', 'Size': 1073741824},
+            {
+              'Id': 'first',
+              'Name': '1080p',
+              'Size': 1073741824,
+              'Bitrate': 2940000,
+            },
+            {
+              'Id': 'second',
+              'Name': '1080p',
+              'Size': 1073741824,
+              'Bitrate': 4950000,
+              'MediaStreams': [
+                {
+                  'Type': 'Video',
+                  'Width': 1920,
+                  'Height': 1080,
+                  'VideoRangeType': 'HDR10Plus',
+                },
+              ],
+            },
           ],
         }),
       );
@@ -76,6 +94,20 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      void checkSourceAlignment() {
+        final first = find.widgetWithText(PressableCard, '1080p #1');
+        final second = find.widgetWithText(PressableCard, '1080p #2');
+        expect(tester.getSize(first).height, tester.getSize(second).height);
+        double rateY(Finder card, String rate) => tester
+            .getBottomLeft(find.descendant(of: card, matching: find.text(rate)))
+            .dy;
+        expect(
+          rateY(first, '2.94 Mbps'),
+          closeTo(rateY(second, '4.95 Mbps'), .01),
+        );
+      }
+
+      checkSourceAlignment();
       final restart = find.widgetWithText(FilledButton, '从头观看');
       expect(
         tester.getCenter(restart).dy,
@@ -91,17 +123,20 @@ void main() {
       expect(find.text('标记为已观看'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('媒体版本'));
+      await tester.tap(find.text('全部'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SheetHeader, '媒体版本'), findsOneWidget);
+      expect(find.widgetWithText(SheetHeader, '资源'), findsOneWidget);
       expect(
         tester
             .widget<ListTile>(find.widgetWithText(ListTile, '1080p #1'))
             .selected,
         isTrue,
       );
-      await tester.tap(find.widgetWithText(ListTile, '1080p #2 · 1.0 GB'));
+      await tester.tap(find.widgetWithText(ListTile, '1080p #2'));
       await tester.pumpAndSettle();
+      checkSourceAlignment();
+      expect(find.text('4.95 Mbps'), findsWidgets);
+      expect(find.text('1080p'), findsWidgets);
       await tester.tap(restart);
       final page = popPlayerRoute(tester.element(restart));
       expect(page.sourceId, 'second');
