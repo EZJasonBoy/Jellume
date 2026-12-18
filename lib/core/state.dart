@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'api.dart';
 import 'client_identity.dart';
 import 'models.dart';
+import 'network_proxy.dart';
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
 
@@ -18,6 +19,7 @@ class PersistenceError extends StateError {
 class AppState extends ChangeNotifier {
   final SharedPreferences preferences;
   final bool supportsDirectMediaCodec;
+  final bool supportsNetworkProxy;
   final FlutterSecureStorage secure;
   late final TraktCoordinator trakt;
   List<Server> servers = [];
@@ -28,6 +30,44 @@ class AppState extends ChangeNotifier {
   int cardSettingsRevision = 0, favoriteRevision = 0;
   Future<void> _writes = Future.value();
   static const _rollbackKey = 'backupRollback';
+  static const _proxyKey = 'network.proxy.v1';
+  NetworkProxy _proxy = NetworkProxy.off;
+  NetworkProxy get networkProxy => _proxy;
+
+  void _applyProxy(NetworkProxy value) {
+    _proxy = value;
+    if (!_disposed) AppNetwork.configure(value);
+  }
+
+  Future<void> _writeProxy(NetworkProxy value) => secure.write(
+    key: _proxyKey,
+    value: value.matches(NetworkProxy.off) ? null : jsonEncode(value.toJson()),
+  );
+
+  // Address edits retain the switch state at commit time.
+  Future<void> saveNetworkProxy(String url, {bool? enabled, ProxyType? type}) =>
+      _enqueue(() async {
+        if (!supportsNetworkProxy) throw UnsupportedError('TV only');
+        final next = NetworkProxy.tryParse(
+          url,
+          enabled: enabled ?? (_proxy.enabled && url.trim().isNotEmpty),
+          type: type ?? _proxy.type,
+        );
+        if (next == null) {
+          throw const FormatException(NetworkProxy.invalidMessage);
+        }
+        if (_proxy.matches(next)) return;
+        try {
+          await _writeProxy(next);
+        } catch (_) {
+          throw PersistenceError('设置保存失败');
+        }
+        _applyProxy(next);
+        settingsWriteError = null;
+        settingsRevision++;
+        if (!_disposed) notifyListeners();
+      });
+
   String? _pendingRollback;
   bool _storageUnavailable = false;
   bool _disposed = false;
@@ -61,6 +101,7 @@ class AppState extends ChangeNotifier {
     FlutterSecureStorage? secure,
     TraktApi? traktApi,
     this.supportsDirectMediaCodec = false,
+    this.supportsNetworkProxy = false,
   }) : secure = secure ?? const FlutterSecureStorage() {
     trakt = TraktCoordinator(
       preferences,
@@ -115,8 +156,17 @@ class AppState extends ChangeNotifier {
     Object? saved;
     Object? savedActive;
     Json? loadedSettings;
+    String? savedProxy;
     try {
       _pendingRollback = await secure.read(key: _rollbackKey);
+      if (supportsNetworkProxy) {
+        savedProxy = await secure.read(key: _proxyKey);
+        if (object(_decode(_pendingRollback)) case {
+          'networkProxy': final previous,
+        }) {
+          savedProxy = previous as String?;
+        }
+      }
       await _recover();
       saved = await secure.read(key: 'servers');
       savedActive = preferences.get('activeServer');
@@ -133,9 +183,16 @@ class AppState extends ChangeNotifier {
       loadedSettings = object(previous['settings']);
     } catch (_) {
       // With no trustworthy snapshot, do not overwrite either store.
+      _applyProxy(
+        supportsNetworkProxy ? NetworkProxy.unavailable : NetworkProxy.off,
+      );
       _storageUnavailable = true;
       settingsWriteError = PersistenceError('无法读取安全存储，请解锁设备后重启应用');
       return;
+    }
+    _applyProxy(NetworkProxy.restore(savedProxy));
+    if (_proxy.blocked) {
+      settingsWriteError ??= PersistenceError('无法读取代理设置，请重新保存');
     }
     if (loadedSettings != null) {
       final migratedCache = migrateCacheSettings(loadedSettings);
@@ -217,8 +274,15 @@ class AppState extends ChangeNotifier {
     await _changeSettings({...settings, key: value});
   });
 
-  Future<void> resetSettings() =>
-      _enqueue(() => _changeSettings({...defaults}));
+  Future<void> resetSettings() => _enqueue(() async {
+    if (_proxy.matches(NetworkProxy.off)) return _changeSettings({...defaults});
+    await _commitBackup(
+      servers,
+      settingsSnapshot: {...defaults},
+      nextProxy: NetworkProxy.off,
+      selection: (previous: activeId, next: activeId),
+    );
+  });
 
   Future<void> _changeSettings(Json next) async {
     await _writeSettings(next);
@@ -346,6 +410,12 @@ class AppState extends ChangeNotifier {
         );
         await _writeAiTarget(previous['aiTarget'] as String?);
       }
+      if (supportsNetworkProxy && previous.containsKey('networkProxy')) {
+        await secure.write(
+          key: _proxyKey,
+          value: previous['networkProxy'] as String?,
+        );
+      }
       if (previous.containsKey('activeServer')) {
         await _writeSelection(previous['activeServer'] as String?);
       }
@@ -401,6 +471,7 @@ class AppState extends ChangeNotifier {
     List<Server> nextServers, {
     Json? nextSettings,
     ({String services, String target})? nextAi,
+    NetworkProxy? nextProxy,
     int? expectedRevision,
     int? expectedSettingsRevision,
     ({String? previous, String? next})? selection,
@@ -408,6 +479,7 @@ class AppState extends ChangeNotifier {
   }) {
     final baseRevision = expectedRevision ?? revision;
     final baseSettingsRevision = expectedSettingsRevision ?? settingsRevision;
+    if (!supportsNetworkProxy) nextProxy = null;
     final serverSnapshot = List<Server>.unmodifiable(nextServers);
     final settingsSnapshot = nextSettings == null
         ? null
@@ -422,67 +494,93 @@ class AppState extends ChangeNotifier {
                       : !serverSnapshot.any((s) => s.id == selection.next))))) {
         throw const FormatException('本机服务器列表已改变，请重新预览');
       }
-      if ((settingsSnapshot != null || nextAi != null || selection != null) &&
+      if ((settingsSnapshot != null ||
+              nextAi != null ||
+              nextProxy != null ||
+              selection != null) &&
           settingsRevision != baseSettingsRevision) {
         throw const FormatException('本机设置已改变，请重新预览');
       }
       if (settingsSnapshot == null &&
           nextAi == null &&
+          nextProxy == null &&
           selection == null &&
           scope == null) {
         await _persistServers(serverSnapshot);
         return;
       }
-      final serversChanged =
-          selection == null || !listEquals(servers, serverSnapshot);
-      final selectionChanged = selection != null && selection.next != activeId;
-      // Only secure storage may hold the previous account credentials.
-      // Removing the undo record commits all writes.
-      try {
-        final undo = jsonEncode({
-          'servers': _encodeServers(servers),
-          'settings': settings,
-          if (selectionChanged) 'activeServer': activeId,
-          if (nextAi != null) ...{
-            'aiServices': await secure.read(key: _aiServicesKey),
-            'aiTarget': aiTarget,
-          },
-        });
-        scope?.check();
-        await secure.write(key: _rollbackKey, value: undo);
-        _pendingRollback = undo;
-        if (serversChanged) {
-          await secure.write(
-            key: 'servers',
-            value: _encodeServers(serverSnapshot),
-          );
-        }
-        if (nextAi != null) {
-          await _writeAiConsent(null);
-          await secure.write(key: _aiServicesKey, value: nextAi.services);
-          await _writeAiTarget(nextAi.target);
-        }
-        if (settingsSnapshot != null) await _writeSettings(settingsSnapshot);
-        if (selectionChanged) await _writeSelection(selection.next);
-        scope?.check();
-        await secure.delete(key: _rollbackKey);
-        _pendingRollback = null;
-      } catch (error) {
-        await _recover();
-        if (error is Cancelled) rethrow;
-        throw PersistenceError('备份保存失败');
-      }
-      if (settingsSnapshot != null || nextAi != null) {
-        _applySettings(
-          settingsSnapshot == null ? settings : {...settingsSnapshot},
+      await _commitBackup(
+        serverSnapshot,
+        settingsSnapshot: settingsSnapshot,
+        nextAi: nextAi,
+        nextProxy: nextProxy,
+        selection: selection,
+        scope: scope,
+      );
+    });
+  }
+
+  Future<void> _commitBackup(
+    List<Server> serverSnapshot, {
+    Json? settingsSnapshot,
+    ({String services, String target})? nextAi,
+    NetworkProxy? nextProxy,
+    ({String? previous, String? next})? selection,
+    RequestScope? scope,
+  }) async {
+    final serversChanged =
+        selection == null || !listEquals(servers, serverSnapshot);
+    final selectionChanged = selection != null && selection.next != activeId;
+    // Only secure storage may hold the previous account credentials.
+    // Removing the undo record commits all writes.
+    try {
+      final undo = jsonEncode({
+        'servers': _encodeServers(servers),
+        'settings': settings,
+        if (selectionChanged) 'activeServer': activeId,
+        if (nextProxy != null)
+          'networkProxy': await secure.read(key: _proxyKey),
+        if (nextAi != null) ...{
+          'aiServices': await secure.read(key: _aiServicesKey),
+          'aiTarget': aiTarget,
+        },
+      });
+      scope?.check();
+      await secure.write(key: _rollbackKey, value: undo);
+      _pendingRollback = undo;
+      if (serversChanged) {
+        await secure.write(
+          key: 'servers',
+          value: _encodeServers(serverSnapshot),
         );
       }
-      if (serversChanged || selectionChanged) {
-        _applyServers(serverSnapshot, selection: selection);
-      } else if (!_disposed) {
-        notifyListeners();
+      if (nextAi != null) {
+        await _writeAiConsent(null);
+        await secure.write(key: _aiServicesKey, value: nextAi.services);
+        await _writeAiTarget(nextAi.target);
       }
-    });
+      if (nextProxy != null) await _writeProxy(nextProxy);
+      if (settingsSnapshot != null) await _writeSettings(settingsSnapshot);
+      if (selectionChanged) await _writeSelection(selection.next);
+      scope?.check();
+      await secure.delete(key: _rollbackKey);
+      _pendingRollback = null;
+    } catch (error) {
+      await _recover();
+      if (error is Cancelled) rethrow;
+      throw PersistenceError('备份保存失败');
+    }
+    if (nextProxy != null) _applyProxy(nextProxy);
+    if (settingsSnapshot != null || nextAi != null || nextProxy != null) {
+      _applySettings(
+        settingsSnapshot == null ? settings : {...settingsSnapshot},
+      );
+    }
+    if (serversChanged || selectionChanged) {
+      _applyServers(serverSnapshot, selection: selection);
+    } else if (!_disposed) {
+      notifyListeners();
+    }
   }
 
   String _encodeServers(List<Server> items) =>

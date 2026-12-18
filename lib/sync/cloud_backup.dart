@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
+import '../core/network_proxy.dart';
 import 'server_sync.dart';
 
 enum BackupProvider { iCloud, googleDrive, webDav }
@@ -163,7 +164,7 @@ class GoogleDriveBackup extends BackupStore {
     Future<String> Function()? authorize,
     http.Client? client,
   }) : _authorize = authorize ?? authorizeDrive,
-       _client = client ?? http.Client();
+       _client = client ?? AppNetwork.client();
   final ChooseBackup? chooseVersion;
   final Future<String> Function() _authorize;
   final http.Client _client;

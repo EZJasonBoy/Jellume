@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:http/http.dart' as http;
 
+import '../core/network_proxy.dart';
 import 'dlna.dart';
 
 Duration? parseDlnaTime(String? text) {
@@ -26,7 +27,7 @@ class DlnaTimeline {
 
   Future<void> stopIfOwned() async {
     if (_replaced) return;
-    final client = http.Client();
+    final client = AppNetwork.client();
     try {
       await renderer.action(client, 'Stop');
     } catch (_) {

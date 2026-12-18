@@ -22,6 +22,7 @@ import {
 const symbols = {
   通用: 'general',
   高级设置: 'general',
+  网络设置: 'network',
   列表: 'grid',
   播放: 'play',
   播放界面: 'tv',
@@ -164,7 +165,8 @@ export function preferences(ui) {
     ui.changed();
   }
   search.oninput = filter;
-  for (const [name, specs] of Object.entries({ ...draft.fields, 'AI 配置': [] })) {
+  for (const [name, specs] of Object.entries({ ...draft.fields, 网络设置: [], 'AI 配置': [] })) {
+    if (name === '网络设置' && !draft.proxy) continue;
     const heading = t(name);
     const group = el('details', '', el('summary', '', icon(symbols[name]), heading, icon('next', 17)));
     group.open = ui.expanded?.has(name) ?? false;
@@ -177,6 +179,7 @@ export function preferences(ui) {
     };
     if (name === '弹幕') group.append(demo.screen);
     const boxes = specs.map((spec) => field(spec, values, change));
+    if (name === '网络设置') boxes.push(proxySettings(ui));
     if (name === 'AI 配置') boxes.push(aiSettings(ui));
     group.append(...boxes);
     if (name === '高级设置')
@@ -197,6 +200,70 @@ export function preferences(ui) {
   view.append(noResult);
   filter();
   return view;
+}
+
+function proxySettings(ui) {
+  const proxy = ui.draft.proxy;
+  const types = ['http', 'https', 'socks5'];
+  const picker = select(types, types.map((type) => type.toUpperCase()), proxy.type);
+  const entry = input(proxy.url, { inputMode: 'url', maxLength: 300 });
+  const feedback = el('small', { role: 'status', className: 'failure' });
+  const enable = toggle('开启代理', proxy.enabled, (value) => {
+    proxy.enabled = value;
+    ui.changed();
+  });
+  const checkbox = enable.querySelector('input');
+  function update() {
+    const text = entry.value.trim();
+    const match = /^(?:([a-z0-9]+):\/\/)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?\/?$/i.exec(text);
+    let valid = false;
+    if (match && (match[1] || match[3])) {
+      const scheme = (match[1] || picker.value).toLowerCase().replace(/^sock5$/, 'socks5');
+      if (types.includes(scheme)) {
+        picker.value = scheme;
+        try {
+          const host = match[2].toLowerCase();
+          const parsed = new URL('http://' + host);
+          const validHost = host.startsWith('[') || (host.length <= 253 &&
+            parsed.hostname === host &&
+            host.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)));
+          valid = validHost && (!match[3] || (+match[3] > 0 && +match[3] <= 65535));
+        } catch {
+          // The TV validates the entire address again before applying changes.
+        }
+      }
+    }
+    proxy.type = picker.value;
+    proxy.url = valid ? proxy.type + '://' + text.replace(/^.*:\/\//, '').replace(/\/$/, '') : text;
+    entry.placeholder = proxy.type + '://127.0.0.1:7890';
+    checkbox.disabled = !valid;
+    if (!valid) checkbox.checked = proxy.enabled = false;
+    const error = text && !valid ? t('请输入有效的代理地址，不含账号、密码、路径或参数') : '';
+    entry.setCustomValidity(error);
+    feedback.textContent = error;
+    feedback.hidden = !error;
+  }
+  entry.oninput = () => {
+    proxy.blocked = false;
+    update();
+    ui.changed();
+  };
+  picker.onchange = () => {
+    entry.value = entry.value.trim().replace(/^[a-z0-9]+:\/\//i, picker.value + '://');
+    entry.oninput();
+  };
+  update();
+  const box = el(
+    'div', 'field',
+    label('代理类型', picker),
+    label('代理地址', entry),
+    feedback,
+    enable,
+    hint('可填写主机和端口，或粘贴完整 URL。清空地址会关闭代理。'),
+    hint('开启后，所有应用内 HTTP 和 HTTPS 请求都经过代理，包括局域网请求。代理不可用时不会直连。请只使用可信的代理。'),
+  );
+  if (proxy.blocked) box.append(hint('无法读取代理设置，请重新保存'));
+  return box;
 }
 
 function aiSettings(ui) {

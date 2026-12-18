@@ -4,6 +4,7 @@ import '../core/ai_service.dart';
 import '../core/api.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
+import '../core/network_proxy.dart';
 import '../core/state.dart';
 import 'cloud_backup.dart';
 import 'server_sync.dart';
@@ -25,6 +26,9 @@ class BackupCoordinator {
 
   Future<BackupPreview> preview(bool upload, String passphrase) async {
     _store.check();
+    if (upload && _app.networkProxy.blocked) {
+      throw const FormatException('无法读取代理设置，请重新保存');
+    }
     final remote = await _store.read();
     _store.check();
     if (!upload && remote == null) {
@@ -42,12 +46,16 @@ class BackupCoordinator {
         exportSettings(_settings),
         incoming.servers.length,
         ai,
+        // A phone updating a shared snapshot preserves the TV's settings
+        // without importing or activating its proxy on the phone.
+        _app.supportsNetworkProxy ? _app.networkProxy : incoming.proxy,
       );
     }
     return RestorePreview(
       planImport(_local, incoming.servers),
       planSettingsImport(_settings, incoming.settings),
       incoming.ai,
+      proxy: _app.supportsNetworkProxy ? incoming.proxy : null,
     );
   }
 
@@ -72,6 +80,7 @@ class BackupCoordinator {
       passphrase,
       settings: preview.settings,
       ai: preview.ai,
+      proxy: preview.proxy,
     );
     _checkRevision(true);
     saving();
@@ -86,15 +95,18 @@ class BackupCoordinator {
     final plan = preview.plan;
     final settings = preview.settings;
     final ai = preview.ai;
-    _checkRevision(settings.included || ai != null);
+    final proxy = _app.supportsNetworkProxy ? preview.proxy : null;
+    final includesSettings = settings.included || ai != null || proxy != null;
+    _checkRevision(includesSettings);
     final failures = await checkRestoredSessions(
       plan.servers.take(plan.added + plan.updated),
       scope,
+      restoringProxy: proxy,
       identity: settings.included
           ? ClientIdentity((key) => settings.settings[key])
           : _app.clientIdentity,
     );
-    _checkRevision(settings.included || ai != null);
+    _checkRevision(includesSettings);
     scope.check();
     saving();
     await _app.restoreBackup(
@@ -103,6 +115,7 @@ class BackupCoordinator {
           ? null
           : (services: jsonEncode(ai.services), target: ai.target),
       nextSettings: settings.included ? settings.settings : null,
+      nextProxy: proxy,
       expectedRevision: _revision,
       expectedSettingsRevision: _settingsRevision,
       scope: scope,
@@ -115,10 +128,19 @@ sealed class BackupPreview {
   bool get hasBlockedHttp => servers.any((server) => server.blockedHttp);
   List<Server> get servers;
   AiBackup? get ai;
+  NetworkProxy? get proxy;
 }
 
 final class UploadPreview extends BackupPreview {
-  UploadPreview(this.servers, this.settings, this.remoteCount, this.ai);
+  UploadPreview(
+    this.servers,
+    this.settings,
+    this.remoteCount,
+    this.ai,
+    this.proxy,
+  );
+  @override
+  final NetworkProxy? proxy;
   @override
   final AiBackup ai;
   @override
@@ -128,7 +150,9 @@ final class UploadPreview extends BackupPreview {
 }
 
 final class RestorePreview extends BackupPreview {
-  RestorePreview(this.plan, this.settings, this.ai);
+  RestorePreview(this.plan, this.settings, this.ai, {this.proxy});
+  @override
+  final NetworkProxy? proxy;
   @override
   final AiBackup? ai;
   final ImportPlan plan;

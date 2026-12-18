@@ -1,11 +1,11 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:http/http.dart' as http;
 
 import 'api.dart';
 import 'http_transport.dart';
 import 'network_policy.dart';
+import 'network_proxy.dart';
 import 'state.dart';
 
 const translationLanguages = [
@@ -191,7 +191,7 @@ class AiService {
     RequestScope scope, [
     Object? body,
   ]) async {
-    final client = http.Client();
+    final client = AppNetwork.client();
     try {
       final bytes = await readHttpBytes(
         client,

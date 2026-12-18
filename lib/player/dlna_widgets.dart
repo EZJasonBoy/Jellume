@@ -10,6 +10,7 @@ import 'dlna.dart';
 import 'dlna_relay.dart';
 import 'dlna_progress.dart';
 import '../core/models.dart';
+import '../core/network_proxy.dart';
 import 'session.dart';
 
 class DlnaPicker extends StatefulWidget {
@@ -128,7 +129,7 @@ class DlnaPlayback extends StatefulWidget {
 }
 
 class DlnaPlaybackState extends State<DlnaPlayback> {
-  final _client = http.Client();
+  final _client = AppNetwork.client();
   late final _relay = DlnaRelay(
     widget.session.app.api(widget.session.server),
     widget.renderer,
@@ -288,7 +289,7 @@ class DlnaPlaybackState extends State<DlnaPlayback> {
     _poll?.cancel();
     _client.close();
     if (_playing && readFinal && !_ended) {
-      final client = http.Client();
+      final client = AppNetwork.client();
       try {
         // Query before Stop: many TVs return 00:00:00 once stopped.
         final reading = await _timeline!.read(client);

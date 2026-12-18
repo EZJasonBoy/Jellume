@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/remote/configuration.dart';
 import 'package:jellume/core/remote/preferences.dart';
 import 'package:jellume/core/state.dart';
@@ -120,8 +121,9 @@ void main() {
   }
 
   setUp(() async {
+    addTearDown(() => AppNetwork.configure(NetworkProxy.off));
     final fixture = TraktFixture()..seed();
-    app = await fixture.app();
+    app = await fixture.app(supportsNetworkProxy: true);
     addTearDown(app.dispose);
     prompts = [];
     allow = false;
@@ -135,6 +137,43 @@ void main() {
     'active': state['active'],
     'servers': [for (final server in objects(state['servers'])) server['ref']],
   };
+
+  test('proxy edits need TV approval and a fresh pairing snapshot', () async {
+    final state = await read();
+    expect(state['proxy']['enabled'], isFalse);
+    final proxy = {
+      'type': 'socks5',
+      'url': 'socks5://proxy.invalid:7890',
+      'enabled': true,
+    };
+    Future<Json> save(Json next) =>
+        remote.handle('save', {...unchanged(state), 'proxy': next});
+    for (final url in ['', 'http://example.invalid', 'socks5://a:b@host']) {
+      await expectLater(save({...proxy, 'url': url}), throwsFormatException);
+    }
+    expect(prompts, isEmpty);
+    await expectLater(save(proxy), throwsA(isA<Cancelled>()));
+    expect(prompts.single, contains('HTTP'));
+    expect(app.networkProxy.enabled, isFalse);
+    allow = true;
+    final updated = await save(proxy);
+    expect(updated['proxy'], {...proxy, 'blocked': false});
+    expect(app.networkProxy.enabled, isTrue);
+    expect(app.networkProxy.type, ProxyType.socks5);
+    expect(app.settings, isNot(contains('proxy')));
+    await expectLater(save(proxy), throwsFormatException);
+    final again = await remote.handle('save', unchanged(updated));
+    expect(again['proxy'], updated['proxy']);
+    await app.saveNetworkProxy('https://other.invalid', enabled: false);
+    await expectLater(
+      remote.handle('save', {...unchanged(again), 'proxy': proxy}),
+      throwsFormatException,
+    );
+    expect(app.networkProxy.type, ProxyType.https);
+    final reset = await remote.handle('reset', unchanged(await read()));
+    expect(reset['proxy'], state['proxy']);
+    expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+  });
 
   test('paired browser cannot approve AI requests on behalf of the TV', () async {
     await AiSettings(app).save([ai]);
@@ -542,15 +581,17 @@ void main() {
 
   for (final exit in [true, false]) {
     test(
-      'server, AI, settings and selection roll back together (cancel=$exit)',
+      'server, AI, proxy, settings and selection roll back together (cancel=$exit)',
       () async {
         final prefs = _SelectionFailure(app.preferences);
-        final state = AppState(prefs);
+        final state = AppState(prefs, supportsNetworkProxy: true);
         addTearDown(state.dispose);
         await state.saveServers([fixtureServer, other]);
         await state.select(fixtureServer);
         await AiSettings(state).save([ai]);
         await state.setSetting('themeMode', 'light');
+        await state.saveNetworkProxy('https://before.invalid', enabled: true);
+        allow = true;
         final config = service(state);
         final snapshot = await config.handle('read', {});
         final last = objects(snapshot['servers']).last['ref'];
@@ -568,18 +609,21 @@ void main() {
             'active': last,
             'servers': [last, snapshot['active']],
             'settings': {'themeMode': 'dark'},
+            'proxy': NetworkProxy.off.toJson(),
             'target': 'English',
             'services': [],
           }),
           throwsA(exit ? isA<Cancelled>() : isA<PersistenceError>()),
         );
-        final restarted = AppState(prefs.base);
+        final restarted = AppState(prefs.base, supportsNetworkProxy: true);
         addTearDown(restarted.dispose);
         await restarted.load();
         for (final check in [state, restarted]) {
           expect(check.servers.first.id, fixtureServer.id);
           expect(check.activeId, fixtureServer.id);
           expect(check.text('themeMode'), 'light');
+          expect(check.networkProxy.url, 'https://before.invalid');
+          expect(check.networkProxy.enabled, isTrue);
           expect((await AiSettings(check).load()).single.key, ai.key);
           expect(AiSettings(check).target, translationLanguages.first);
         }

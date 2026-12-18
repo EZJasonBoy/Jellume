@@ -68,6 +68,7 @@ class _TraktTestApp extends AppState {
     required this.library,
     required super.secure,
     required super.traktApi,
+    super.supportsNetworkProxy,
   });
 
   @override
@@ -111,11 +112,16 @@ class TraktFixture {
 
   TraktApi api() => TraktApi(secure, client: MockClient(send), now: () => now);
 
-  Future<AppState> app({bool enabled = true, FixtureApi? library}) async {
+  Future<AppState> app({
+    bool enabled = true,
+    FixtureApi? library,
+    bool supportsNetworkProxy = false,
+  }) async {
     final app =
         _TraktTestApp(
             await SharedPreferences.getInstance(),
             library: library ?? FixtureApi(),
+            supportsNetworkProxy: supportsNetworkProxy,
             secure: secure,
             traktApi: api(),
           )

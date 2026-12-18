@@ -13,6 +13,38 @@ import 'package:jellume/ui/settings.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  testWidgets('phones and tablets have no network proxy settings', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final size in const [Size(320, 568), Size(1024, 768)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: Scaffold(body: SettingsPage())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('通用'), findsOneWidget);
+      expect(find.text('列表'), findsOneWidget);
+      expect(find.text('网络设置'), findsNothing);
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: SettingsDetail(group: 'network')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('开启代理'), findsNothing);
+      expect(find.byType(TextFormField), findsNothing);
+    }
+  });
+
   testWidgets('settings title fades and returns while back stays pinned', (
     tester,
   ) async {

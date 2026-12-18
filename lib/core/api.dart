@@ -9,6 +9,7 @@ import 'client_identity.dart';
 import '../l10n/strings.dart';
 import 'models.dart';
 import 'network_policy.dart';
+import 'network_proxy.dart';
 import 'subtitles.dart';
 
 import 'http_transport.dart';
@@ -95,7 +96,7 @@ Uri normalizeAddress(
 class MediaApi {
   final Server server;
   final ClientIdentity identity;
-  MediaApi(this.server, {this.identity = const ClientIdentity()});
+  MediaApi(this.server, {this.identity = const ClientIdentity(), this._client});
 
   String get userAgent => identity.userAgent;
 
@@ -114,7 +115,7 @@ class MediaApi {
         .bytes,
   );
   http.Client? _client;
-  http.Client get client => _client ??= http.Client();
+  http.Client get client => _client ??= AppNetwork.client();
   void close() {
     _client?.close();
     _client = null;

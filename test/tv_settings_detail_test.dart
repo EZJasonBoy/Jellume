@@ -1,5 +1,8 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/network_proxy.dart';
+import 'package:jellume/core/state.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
 import 'package:jellume/ui/theme.dart';
@@ -8,6 +11,17 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+
+class _ProxyStorage implements FlutterSecureStorage {
+  bool writable = true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName != #write) return super.noSuchMethod(invocation);
+    if (!writable) throw StateError('Synthetic storage failure');
+    return Future<void>.value();
+  }
+}
 
 Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.sendKeyEvent(key);
@@ -27,6 +41,140 @@ bool hasFocus(Finder widget) => find
 void main() {
   for (final appleTv in [false, true]) {
     final platform = appleTv ? 'Apple TV' : 'Android TV';
+    testWidgets(
+      '$platform remote selects the proxy type, edits and toggles it',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = appleTv
+            ? const Size(1920, 1080)
+            : const Size(960, 540);
+        addTearDown(tester.view.reset);
+        SharedPreferences.setMockInitialValues({});
+        final storage = _ProxyStorage();
+        final app = AppState(
+          await SharedPreferences.getInstance(),
+          secure: storage,
+          supportsNetworkProxy: true,
+        );
+        addTearDown(app.dispose);
+        addTearDown(() => AppNetwork.configure(NetworkProxy.off));
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: TvMode(
+              enabled: true,
+              appleTv: appleTv,
+              lightweightRendering: !appleTv,
+              child: const MaterialApp(
+                scrollBehavior: TvScrollBehavior(),
+                home: SettingsDetail(group: 'network'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final picker = find.byKey(const ValueKey('setting/proxyType'));
+        final input = find.byType(TvKeyboardTarget);
+        final toggle = find.ancestor(
+          of: find.text('开启代理'),
+          matching: find.byType(ListTile),
+        );
+        const select = LogicalKeyboardKey.select;
+        const down = LogicalKeyboardKey.arrowDown;
+        expect(hasFocus(picker), isTrue);
+        expect(tester.widget<ListTile>(toggle).enabled, isFalse);
+        await press(tester, select);
+        await press(tester, down);
+        await press(tester, down);
+        if (!appleTv) {
+          final focused = find.ancestor(
+            of: find.text('SOCKS5'),
+            matching: find.byType(TvFocusHighlight),
+          );
+          expect(Focus.of(tester.element(focused)).hasFocus, isTrue);
+        }
+        await press(tester, select);
+        expect(app.networkProxy.type, ProxyType.socks5);
+        expect(hasFocus(picker), isTrue);
+        await press(tester, down);
+        expect(hasFocus(input), isTrue);
+        await press(tester, select);
+        await tester.enterText(
+          find.byType(TextField).last,
+          'http://name@127.0.0.1',
+        );
+        await press(tester, down);
+        await press(tester, select);
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.text(NetworkProxy.invalidMessage), findsOneWidget);
+        expect(
+          tester
+              .widget<TextField>(find.byType(TextField).last)
+              .focusNode!
+              .hasFocus,
+          isTrue,
+        );
+        expect(app.networkProxy.url, isEmpty);
+        await tester.enterText(find.byType(TextField).last, '127.0.0.1:7890');
+        await press(tester, down);
+        await press(tester, select);
+        expect(hasFocus(input), isTrue);
+        expect(app.networkProxy.url, 'socks5://127.0.0.1:7890');
+        expect(app.networkProxy.enabled, isFalse);
+        expect(tester.widget<ListTile>(toggle).enabled, isTrue);
+        await press(tester, down);
+        await press(tester, select);
+        expect(app.networkProxy.enabled, isTrue);
+        await press(tester, select);
+        expect(app.networkProxy.enabled, isFalse);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        expect(hasFocus(input), isTrue);
+        await press(tester, select);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(hasFocus(input), isTrue);
+        expect(app.networkProxy.url, 'socks5://127.0.0.1:7890');
+
+        storage.writable = false;
+        await press(tester, select);
+        await tester.enterText(
+          find.byType(TextField).last,
+          'https://proxy.invalid:8443',
+        );
+        await press(tester, down);
+        await press(tester, select);
+        expect(hasFocus(input), isTrue);
+        expect(app.settingsWriteError, isA<PersistenceError>());
+        expect(app.networkProxy.url, 'socks5://127.0.0.1:7890');
+        expect(
+          tester.widget<TvKeyboardTarget>(input).controller.text,
+          app.networkProxy.url,
+        );
+        storage.writable = true;
+        await press(tester, select);
+        await tester.enterText(
+          find.byType(TextField).last,
+          'https://proxy.invalid:8443',
+        );
+        await press(tester, down);
+        await press(tester, select);
+        expect(app.networkProxy.type, ProxyType.https);
+        expect(app.settingsWriteError, isNull);
+        await press(tester, down);
+        await press(tester, select);
+        expect(app.networkProxy.enabled, isTrue);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        await press(tester, select);
+        await tester.enterText(find.byType(TextField).last, '   ');
+        await press(tester, down);
+        await press(tester, select);
+        expect(hasFocus(input), isTrue);
+        expect(app.networkProxy.enabled, isFalse);
+        expect(app.networkProxy.url, isEmpty);
+        expect(tester.widget<ListTile>(toggle).enabled, isFalse);
+      },
+    );
+
     testWidgets('$platform exposes only usable playback controls', (
       tester,
     ) async {

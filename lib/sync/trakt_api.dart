@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/http_transport.dart';
 import '../core/models.dart';
+import '../core/network_proxy.dart';
 import 'trakt_progress.dart';
 
 /// Public OAuth application identifier. Override with the development ID for local testing.
@@ -89,7 +90,7 @@ class TraktAccount {
 /// The media server, OAuth and playback requests never share headers or URLs.
 class TraktApi {
   TraktApi(this._secure, {http.Client? client, this.now = DateTime.now})
-    : _client = client ?? http.Client();
+    : _client = client ?? AppNetwork.client();
 
   static const _key = 'trakt.account.v1';
   final FlutterSecureStorage _secure;

@@ -6,10 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/main.dart';
 import 'package:jellume/sync/backup_coordinator.dart';
 import 'package:jellume/sync/cloud_backup.dart';
+import 'package:jellume/sync/remote_backup.dart';
 import 'package:jellume/sync/server_sync.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -59,13 +61,14 @@ class _Store extends BackupStore {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Preferences prefs;
-  AppState create() {
-    final app = AppState(prefs);
+  AppState create({bool television = false}) {
+    final app = AppState(prefs, supportsNetworkProxy: television);
     addTearDown(app.dispose);
     return app;
   }
 
   setUp(() async {
+    addTearDown(() => AppNetwork.configure(NetworkProxy.off));
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     prefs = _Preferences(await SharedPreferences.getInstance());
@@ -143,8 +146,9 @@ void main() {
   test(
     'rollback retry uses the old pair across repeated startup failure',
     () async {
-      final app = create();
+      final app = create(television: true);
       await app.saveServers([fixtureServer]);
+      await app.saveNetworkProxy('https://old.invalid', enabled: true);
       await app.setSetting('themeMode', 'light');
       var attempts = 0;
       prefs.write = (value) async {
@@ -152,7 +156,11 @@ void main() {
         throw Exception(fixtureServer.token);
       };
       await expectLater(
-        app.restoreBackup([], nextSettings: {'themeMode': 'dark'}),
+        app.restoreBackup(
+          [],
+          nextSettings: {'themeMode': 'dark'},
+          nextProxy: NetworkProxy.off,
+        ),
         throwsA(
           isA<PersistenceError>().having(
             (e) => e.message,
@@ -166,17 +174,20 @@ void main() {
         isNot(contains(fixtureServer.token)),
       );
       expect(prefs.get('settings'), isNot(contains(fixtureServer.token)));
-      final blocked = create();
+      final blocked = create(television: true);
       await blocked.load();
       expect(blocked.text('themeMode'), 'light');
+      expect(blocked.networkProxy.matches(app.networkProxy), isTrue);
       expect(blocked.servers.single.id, fixtureServer.id);
       expect(blocked.settingsWriteError, isNotNull);
       await expectLater(blocked.saveServers([]), throwsStateError);
       prefs.write = null;
-      final recovered = create();
+      final recovered = create(television: true);
       await recovered.load();
       expect(recovered.settingsWriteError, isNull);
       expect(recovered.text('themeMode'), 'light');
+      expect(recovered.networkProxy.enabled, isTrue);
+      expect(recovered.networkProxy.url, 'https://old.invalid');
       expect(jsonDecode(prefs.get('settings') as String)['themeMode'], 'light');
       expect(await recovered.secure.read(key: 'backupRollback'), isNull);
     },
@@ -239,6 +250,135 @@ void main() {
   const service = AiService('Example', 'https://example.test/v1', key, 'model');
   const secret = 'synthetic-passphrase';
 
+  test(
+    'remote restore needs separate TV approval before enabling a proxy',
+    () async {
+      final app = create(television: true);
+      const secret = 'temporary passphrase';
+      final proxy = NetworkProxy.tryParse(
+        'https://proxy.invalid:8443',
+        enabled: true,
+      )!;
+      final encrypted = await encryptSnapshot([], secret, proxy: proxy);
+      var approveProxy = false;
+      final prompts = <String>[];
+      final backup = RemoteBackup(
+        app,
+        (_, arguments) async {
+          final destination = arguments.single as String;
+          prompts.add(destination);
+          return destination == 'iCloud' || approveProxy;
+        },
+        appleTv: true,
+        openStore: (_, _) => _Store(encrypted),
+      );
+      addTearDown(backup.cancel);
+      const data = {'provider': 'iCloud', 'upload': false, 'secret': secret};
+      final preview = await backup.start(data);
+      expect(preview['proxyEnabled'], isTrue);
+      expect(jsonEncode(preview), isNot(contains('proxy.invalid')));
+      await expectLater(backup.apply(), throwsA(isA<Cancelled>()));
+      expect(prompts, ['iCloud', proxy.url]);
+      expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+      expect(await app.secure.read(key: 'network.proxy.v1'), isNull);
+
+      approveProxy = true;
+      await backup.start(data);
+      expect(await backup.apply(), {'failed': 0});
+      expect(app.networkProxy.matches(proxy), isTrue);
+    },
+  );
+
+  test(
+    'phones skip TV proxy settings but preserve them in a shared backup',
+    () async {
+      final phone = create();
+      final proxy = NetworkProxy.tryParse(
+        'http://proxy.invalid:7890',
+        enabled: true,
+      )!;
+      final store = _Store(null);
+      final first = BackupCoordinator(phone, store);
+      expect((await first.preview(true, secret)).proxy, isNull);
+      store.body = await encryptSnapshot(
+        [],
+        secret,
+        proxy: proxy,
+        settings: {'language': 'en'},
+      );
+      final restore = BackupCoordinator(phone, store);
+      final preview = await restore.preview(false, secret) as RestorePreview;
+      expect(preview.proxy, isNull);
+      await restore.restore(preview, RequestScope(), () {});
+      expect(phone.text('language'), 'en');
+      expect(phone.networkProxy.matches(NetworkProxy.off), isTrue);
+      expect(await phone.secure.read(key: 'network.proxy.v1'), isNull);
+      final update = BackupCoordinator(phone, store);
+      final upload = await update.preview(true, secret) as UploadPreview;
+      await update.upload(upload, secret, () {});
+      final saved = await decryptSnapshot(store.body!, secret);
+      expect(saved.proxy!.matches(proxy), isTrue);
+      expect(phone.networkProxy.enabled, isFalse);
+    },
+  );
+
+  test(
+    'a damaged proxy record cannot silently replace a cloud backup',
+    () async {
+      final app = create(television: true);
+      await app.secure.write(key: 'network.proxy.v1', value: '{');
+      await app.load();
+      final store = _Store('previous');
+      await expectLater(
+        BackupCoordinator(app, store).preview(true, secret),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            '无法读取代理设置，请重新保存',
+          ),
+        ),
+      );
+      expect(store.body, 'previous');
+    },
+  );
+
+  test(
+    'proxy is encrypted, previewed, revision checked and restored on restart',
+    () async {
+      final app = create(television: true);
+      const url = 'socks5://proxy.invalid:7890';
+      await app.saveNetworkProxy(url, enabled: true);
+      final store = _Store(null);
+      final upload = BackupCoordinator(app, store);
+      final outgoing = await upload.preview(true, secret) as UploadPreview;
+      expect(outgoing.proxy!.url, url);
+      expect(jsonEncode(outgoing.settings), isNot(contains('proxy.invalid')));
+      await upload.upload(outgoing, secret, () {});
+      expect(store.body, isNot(contains('proxy.invalid')));
+      await app.saveNetworkProxy('', enabled: false);
+      final stale = BackupCoordinator(app, store);
+      final old = await stale.preview(false, secret) as RestorePreview;
+      expect(old.proxy?.url, url);
+      expect(app.networkProxy.enabled, isFalse);
+      await app.saveNetworkProxy('https://other.invalid', enabled: false);
+      await expectLater(
+        stale.restore(old, RequestScope(), () => fail('stale')),
+        throwsFormatException,
+      );
+      final restore = BackupCoordinator(app, store);
+      final incoming = await restore.preview(false, secret) as RestorePreview;
+      await restore.restore(incoming, RequestScope(), () {
+        expect(app.networkProxy.enabled, isFalse);
+      });
+      expect(app.networkProxy.matches(outgoing.proxy!), isTrue);
+      expect(prefs.get('settings'), isNot(contains('proxy.invalid')));
+      final restarted = create(television: true);
+      await restarted.load();
+      expect(restarted.networkProxy.matches(outgoing.proxy!), isTrue);
+    },
+  );
+
   test('AI backup preserves order, credentials and target, rejecting stale restores', () async {
     final app = create();
     final ai = AiSettings(app);
@@ -273,8 +413,9 @@ void main() {
     expect(prefs.get('settings'), isNot(contains(key)));
   });
 
-  test('old backups retain AI settings', () async {
-    final app = create();
+  test('old backups retain AI and proxy settings', () async {
+    final app = create(television: true);
+    await app.saveNetworkProxy('https://proxy.invalid', enabled: true);
     final ai = AiSettings(app);
     await ai.save([service]);
     await ai.setTarget('English');
@@ -284,31 +425,45 @@ void main() {
     );
     final preview = await restore.preview(false, secret) as RestorePreview;
     expect(preview.ai, isNull);
+    expect(preview.proxy, isNull);
     await restore.restore(preview, RequestScope(), () {});
+    expect(app.networkProxy.url, 'https://proxy.invalid');
+    expect(app.networkProxy.enabled, isTrue);
     expect((await ai.load()).single.key, key);
     expect(ai.target, 'English');
   });
 
-  test('failed restore rolls AI settings back with the other writes', () async {
-    final app = create();
-    final ai = AiSettings(app);
-    await ai.save([service]);
-    prefs.write = (_) async {
-      prefs.write = null;
-      return false;
-    };
-    await expectLater(
-      app.restoreBackup(
-        [fixtureServer],
-        nextSettings: {},
-        nextAi: (services: '[]', target: 'English'),
-      ),
-      throwsStateError,
-    );
-    expect((await ai.load()).single.key, key);
-    expect(app.aiTarget, isNull);
-    expect(app.servers, isEmpty);
-  });
+  test(
+    'failed restore rolls AI and proxy settings back with the other writes',
+    () async {
+      final app = create(television: true);
+      await app.saveNetworkProxy('https://before.invalid', enabled: true);
+      final ai = AiSettings(app);
+      await ai.save([service]);
+      prefs.write = (_) async {
+        prefs.write = null;
+        return false;
+      };
+      await expectLater(
+        app.restoreBackup(
+          [fixtureServer],
+          nextSettings: {},
+          nextAi: (services: '[]', target: 'English'),
+          nextProxy: NetworkProxy.off,
+        ),
+        throwsStateError,
+      );
+      expect((await ai.load()).single.key, key);
+      expect(app.aiTarget, isNull);
+      final restarted = create(television: true);
+      await restarted.load();
+      for (final state in [app, restarted]) {
+        expect(state.networkProxy.url, 'https://before.invalid');
+        expect(state.networkProxy.enabled, isTrue);
+      }
+      expect(app.servers, isEmpty);
+    },
+  );
 
   test('invalid AI backups reject unsafe endpoints and unknown languages', () {
     expect(

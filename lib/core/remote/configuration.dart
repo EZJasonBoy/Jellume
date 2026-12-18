@@ -5,6 +5,7 @@ import '../ai_service.dart';
 import '../api.dart';
 import '../models.dart';
 import '../network_policy.dart';
+import '../network_proxy.dart';
 import '../state.dart';
 import 'editor.dart';
 import 'preferences.dart';
@@ -141,6 +142,8 @@ String remoteError(Object error) => switch (error) {
         '无效的配置项',
         '请等待当前操作完成',
         'AI 配置无效',
+        NetworkProxy.invalidMessage,
+        '无法读取代理设置，请重新保存',
         '云端配置已改变，请重新预览后再同步',
         '加密口令至少 10 个字符',
         '云端尚无同步文件，请先从其他客户端上传',

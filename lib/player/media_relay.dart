@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 import 'hls_routes.dart';
 import 'tv_disk_cache.dart';
 
@@ -195,14 +196,12 @@ class MediaRelay {
         out.statusCode = HttpStatus.serviceUnavailable;
         return;
       }
-      final client = upstream = HttpClient()
-        ..autoUncompress = false
-        ..connectionTimeout = const Duration(seconds: 10);
+      final client = upstream = AppNetwork.mediaClient();
       _clients.add(client);
       unawaited(
         out.done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
           downstreamClosed = true;
-          client.close(force: true);
+          AppNetwork.closeMedia(client);
         }),
       );
       if (_cache != null && _hls == null && incoming.method == 'GET') {
@@ -356,7 +355,7 @@ class MediaRelay {
       } catch (_) {
         /* renderer disconnected */
       }
-      upstream?.close(force: true);
+      AppNetwork.closeMedia(upstream);
       _clients.remove(upstream);
     }
   }
@@ -486,7 +485,7 @@ class MediaRelay {
     _closed = true;
     unawaited(_cache?.close());
     for (final client in _clients) {
-      client.close(force: true);
+      AppNetwork.closeMedia(client);
     }
     unawaited(_server?.close(force: true));
   }

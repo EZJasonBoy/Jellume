@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'http_transport.dart';
 import 'models.dart';
+import 'network_proxy.dart';
 
 typedef SubtitleRelease = ({
   String title,
@@ -84,7 +85,8 @@ Uint8List _normalizeEncoding(({Uint8List bytes, bool traditional}) file) {
 }
 
 class XunleiSubtitles {
-  XunleiSubtitles({http.Client? client}) : _client = client ?? http.Client();
+  XunleiSubtitles({http.Client? client})
+    : _client = client ?? AppNetwork.client();
   final http.Client _client;
   void close() => _client.close();
 

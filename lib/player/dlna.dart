@@ -9,6 +9,7 @@ import 'package:xml/xml.dart';
 
 import '../core/http_transport.dart';
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 
 bool supportsDlnaCasting({required bool television}) =>
     !television &&
@@ -180,7 +181,7 @@ class DlnaRenderer {
 }
 
 class DlnaDiscovery {
-  final _client = http.Client();
+  final _client = AppNetwork.client();
   final _done = Completer<void>();
   RawDatagramSocket? _socket;
   Timer? _retry;

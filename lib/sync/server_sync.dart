@@ -10,6 +10,7 @@ import '../core/api.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 import '../core/playback_quality.dart';
 
 const syncFormat = 'myjellyfinclient-servers';
@@ -52,7 +53,13 @@ class SyncSnapshot {
   final List<Server> servers;
   final Json? settings;
   final AiBackup? ai;
-  const SyncSnapshot({required this.servers, this.settings, this.ai});
+  final NetworkProxy? proxy;
+  const SyncSnapshot({
+    required this.servers,
+    this.settings,
+    this.ai,
+    this.proxy,
+  });
 }
 
 Json validateSettings(Object? value) {
@@ -235,8 +242,15 @@ Future<String> encryptSnapshot(
   String passphrase, {
   Json? settings,
   AiBackup? ai,
+  NetworkProxy? proxy,
 }) => Isolate.run(
-  () => _encryptSnapshot(servers, passphrase, settings: settings, ai: ai),
+  () => _encryptSnapshot(
+    servers,
+    passphrase,
+    settings: settings,
+    ai: ai,
+    proxy: proxy,
+  ),
 );
 
 Future<String> _encryptSnapshot(
@@ -244,6 +258,7 @@ Future<String> _encryptSnapshot(
   String passphrase, {
   Json? settings,
   AiBackup? ai,
+  NetworkProxy? proxy,
 }) async {
   _validateServers(
     servers.map((s) => s.toJson()).toList(),
@@ -259,6 +274,7 @@ Future<String> _encryptSnapshot(
       'servers': servers.map((s) => s.toJson()).toList(),
       'settings': ?validatedSettings,
       'ai': ?ai,
+      'networkProxy': ?proxy,
     }),
   );
   if (payload.length > syncLimit ~/ 2) throw const FormatException('同步配置过大');
@@ -330,6 +346,9 @@ Future<SyncSnapshot> _decryptSnapshot(String input, String passphrase) async {
     servers: servers,
     settings: settings,
     ai: payload.containsKey('ai') ? AiBackup.fromJson(payload['ai']) : null,
+    proxy: payload.containsKey('networkProxy')
+        ? NetworkProxy.fromJson(payload['networkProxy'])
+        : null,
   );
 }
 
@@ -397,6 +416,7 @@ Future<Map<Server, Object>> checkRestoredSessions(
   Iterable<Server> servers,
   RequestScope scope, {
   ClientIdentity identity = const ClientIdentity(),
+  NetworkProxy? restoringProxy,
 }) async {
   final failures = <Server, Object>{};
   Future<void> check(Server server) async {
@@ -405,7 +425,11 @@ Future<Map<Server, Object>> checkRestoredSessions(
       failures[server] = const FormatException(httpPolicyMessage);
       return;
     }
-    final api = MediaApi(server, identity: identity);
+    final api = MediaApi(
+      server,
+      identity: identity,
+      client: AppNetwork.client(restoring: restoringProxy),
+    );
     try {
       final result = await api.get('/Users/${api.uid}/Views', scope: scope);
       if (object(result)['Items'] is! List) {
@@ -441,7 +465,7 @@ Uri syncAddress(String input) {
 }
 
 class WebDav {
-  final http.Client client = http.Client();
+  final http.Client client = AppNetwork.client();
   bool closed = false;
   void close() {
     closed = true;

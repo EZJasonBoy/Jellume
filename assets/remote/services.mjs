@@ -191,6 +191,11 @@ function backup(ui) {
                 : '将用备份中的 {0} 个 AI 服务及其密钥替换本机列表，并恢复目标语言。',
               result.ai,
             ),
+        upload
+          ? hint('将加密备份代理类型、地址和开关状态。')
+          : result.proxyEnabled === null
+            ? hint('此备份不含代理设置，将保留本机配置。')
+            : hint(result.proxyEnabled ? '将恢复代理设置并开启代理。' : '将恢复代理设置并关闭代理。'),
         result.blockedHttp && hint('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。'),
         hint('配置包含登录令牌和应用设置，以加密形式保存。'),
       );

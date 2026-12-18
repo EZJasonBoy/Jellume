@@ -82,7 +82,7 @@ button,a.action,summary {
   transition: background-color .16s, transform .16s;
 }
 button:active,summary:active { transform: scale(.98) }
-button:disabled { opacity: .48; cursor: default }
+button:disabled,input:disabled { opacity: .48; cursor: default }
 button.primary,a.action { background: var(--active); color: var(--on-active) }
 button.quiet { background: transparent; color: var(--active) }
 button.danger { color: var(--red) }

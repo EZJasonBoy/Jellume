@@ -150,6 +150,14 @@ function diff() {
   const active = draft.servers.find((s) => s.ref === draft.active);
   if (active && origin(active) !== state.active) changes.push(t('当前服务器'));
   const data = { settings, servers, active: draft.active };
+  const proxy = draft.proxy;
+  if (proxy && (proxy.type !== state.proxy.type || proxy.url !== state.proxy.url ||
+      proxy.enabled !== state.proxy.enabled || proxy.blocked !== state.proxy.blocked)) {
+    data.proxy = { type: proxy.type, url: proxy.url, enabled: proxy.enabled };
+    changes.push(
+      [t('网络代理'), proxy.url || proxy.type.toUpperCase(), t(proxy.enabled ? '已开启' : '已关闭')].join(' · '),
+    );
+  }
   const servicesEdited = JSON.stringify(draft.services) !== JSON.stringify(state.services);
   if (servicesEdited || state.target !== draft.target) {
     if (servicesEdited)
@@ -197,7 +205,7 @@ async function save() {
   if (!(await confirmAction('确认更改', summary, '保存并同步到电视'))) return;
   const before = ui.state.servers;
   const deleted = before.length > data.servers.length || before.some((s) => !data.servers.includes(s.ref));
-  accept(await call('save', data, deleted ? '正在保存，如有提示请在电视上确认' : '正在保存…'));
+  accept(await call('save', data, deleted || data.proxy ? '正在保存，如有提示请在电视上确认' : '正在保存…'));
   toast('已同步到电视');
 }
 function validInputs() {

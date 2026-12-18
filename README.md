@@ -155,6 +155,14 @@ Connections, tokens and device identities use platform secure storage. General p
 
 Under **Settings → General → Advanced**, customize the User-Agent, client name, device name and version across all servers. Clear a field to restore its default. These settings leave the device ID and credentials intact.
 
+### Network proxy on Android TV and Apple TV
+
+On the TV, open **Settings → Network settings**, select **HTTP**, **HTTPS** or **SOCKS5**, and enter a host and port or paste a URL such as `http://127.0.0.1:7890`. A pasted URL selects the matching type. **Use proxy** starts off and requires a valid address. Clearing the address turns it off. Use a proxy that requires no credentials. HTTP connects to the proxy without TLS. HTTPS connections to a proxy or a destination use system certificate validation.
+
+The proxy handles all outgoing HTTP and HTTPS requests made by Jellume on the TV, including LAN requests, library access, artwork, video and HLS segments, subtitle search, AI translation, Trakt, WebDAV and the Google Drive API. If the proxy fails, those requests fail without a direct retry. Only use a trusted proxy, which can read unencrypted HTTP traffic. Local playback between the decoder and Jellume, incoming phone pairing, UDP discovery, system services such as CloudKit and sign-in, and external browsers are outside this setting.
+
+To configure a TV from a paired phone, use **Settings → Network settings** in the browser, save and confirm on the TV. `127.0.0.1` refers to the TV itself. For a proxy on another computer, enter its reachable network address. The proxy type, address and switch are stored in platform secure storage and included in encrypted cloud backups. Restoring an older backup without proxy settings leaves the TV’s current proxy unchanged. The phone and tablet apps do not offer a proxy setting or activate a TV proxy on restore. When they update a shared backup, they preserve any TV proxy settings already in it.
+
 ### Encrypted backups
 
 Open **Settings → General → Cloud backup** to preview, back up or restore connections and supported settings.
@@ -225,7 +233,9 @@ flutter devices
 - Associate both Apple Runner IDs with `iCloud.app.altriayu.jellume`, refresh provisioning profiles and deploy the `ServerBackup.snapshot` Asset field to production. Release builds use the production container. See [Apple's CloudKit guidance](https://developer.apple.com/documentation/technotes/tn3164-debugging-the-synchronization-of-nspersistentcloudkitcontainer).
 - Enable the Drive API and `drive.appdata` scope in one Google Cloud project. Register both Android package names with their installed signing certificate SHA-1 fingerprints. Set `JELLUME_GOOGLE_IOS_CLIENT_ID` and `JELLUME_GOOGLE_IOS_URL_SCHEME` in `ios/Flutter/GoogleDrive.xcconfig` using the iOS OAuth client ID and reversed scheme. No client secret is required.
 
-### Remote configuration tests
+### Network and remote configuration tests
+
+The proxy transport tests use the `openssl` command to create temporary certificates for local TLS checks.
 
 `flutter test` uses Node.js and loopback networking to test encryption, rejected pairing, replay protection and idle disconnects. For browser tests, install Playwright and Chrome, set `JELLUME_PLAYWRIGHT` to the absolute path of the `playwright` or `playwright-core` package and run `flutter test test/remote_browser_test.dart`. Install the matching WebKit and set `JELLUME_WEBKIT=1` to exercise WebKit.
 
@@ -310,6 +320,10 @@ flutter drive --driver=test_driver/integration_test.dart \
 ```
 
 For the mobile HLS relay, use `integration_test/default_bitrate_native_test.dart` as the target with the same fixtures. It checks the local URL, video width and progress across segments. See [integration_test/](integration_test/) for more tests.
+
+Use `integration_test/network_proxy_native_test.dart` to check that phones and tablets ignore a saved proxy and that TVs use it for playback negotiation, HLS, original quality and progress reports. On an Android TV emulator, run `adb -s DEVICE_ID reverse tcp:5277 tcp:5277` first. If the emulator lacks working video output, add `--dart-define=HEADLESS_VIDEO_TEST=true` to check decoding and progress without testing the picture. For Apple TV, also run `python3 tool/generate_tvos_fixture.py` and use `flutter-tvos drive` with the same target. The default fixture port is `5277`. To change it, pass the same `JELLUME_FIXTURE_PORT` to the server and to the app with `--dart-define`.
+
+Remote-control checks on the Android TV API 34 and tvOS 27.2 simulators covered proxy selection, keyboard dismissal, switching the proxy on and off, and focus restoration. Both simulators sent HLS, original media and progress reports through a local test proxy. The Android TV emulator reported `EGL_BAD_ATTRIBUTE` with the proxy both on and off, so its playback checks used headless mode. Video output on physical TVs remains unverified.
 
 ### tvOS playback tests
 

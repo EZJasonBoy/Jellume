@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/http_transport.dart';
+import '../core/network_proxy.dart';
 import 'hls_routes.dart';
 import 'player_cache.dart';
 
@@ -78,7 +79,7 @@ class TvDiskCache {
   }
 
   void _disconnect() {
-    _client?.close(force: true);
+    AppNetwork.closeMedia(_client);
     _client = null;
     final old = _input;
     _input = null;
@@ -91,9 +92,7 @@ class TvDiskCache {
     _disconnect();
     await _pending;
     if (_closed || generation != _generation) throw const Cancelled();
-    final client = _client = HttpClient()
-      ..autoUncompress = false
-      ..connectionTimeout = const Duration(seconds: 10);
+    final client = _client = AppNetwork.mediaClient();
     final HttpClientResponse source;
     try {
       source = await open(client, 'bytes=$position-');

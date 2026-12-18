@@ -11,6 +11,7 @@ import 'package:xml/xml.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 import 'danmaku_text_cache.dart';
 
 class DanmakuComment {
@@ -89,7 +90,7 @@ List<DanmakuComment> _parseDanmaku(String input) {
 }
 
 class DanmakuService {
-  final http.Client _client = http.Client();
+  final http.Client _client = AppNetwork.client();
   bool closed = false;
   void close() {
     closed = true;

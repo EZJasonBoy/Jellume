@@ -107,6 +107,7 @@ class RemoteBackup {
           'count': preview.servers.length,
           if (preview.hasBlockedHttp) 'blockedHttp': true,
           'ai': preview.ai?.services.length,
+          'proxyEnabled': preview.proxy?.enabled,
           'account': store.account,
           if (preview is UploadPreview) ...{
             'remote': preview.remoteCount,
@@ -177,6 +178,8 @@ class RemoteBackup {
         return {'failed': 0};
       }
       final restore = preview as RestorePreview;
+      await confirmProxyChange(app.networkProxy, restore.proxy, confirm);
+      work.store.check();
       final destinations = restore.httpDestinations;
       if (destinations.isNotEmpty &&
           !await confirm(httpWarning, [destinations])) {
