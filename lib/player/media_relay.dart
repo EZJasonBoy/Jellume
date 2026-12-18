@@ -10,6 +10,8 @@ import '../core/network_proxy.dart';
 import 'hls_routes.dart';
 import 'tv_disk_cache.dart';
 
+typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
+
 /// Relays one original file or HLS session. DLNA accepts only original files.
 /// The consumer receives a temporary URL without media server credentials.
 class MediaRelay {
@@ -46,6 +48,7 @@ class MediaRelay {
   final _path = const Uuid().v4();
   final _clients = <HttpClient>{};
   final void Function(String)? onDiagnostic;
+  final MediaRangeObserver? _inspectRange;
   int _gets = 0, _heads = 0, _denied = 0;
   int? _httpStatus;
   String? _transportError;
@@ -73,6 +76,7 @@ class MediaRelay {
     Json media, {
     TvDiskCache? cache,
     bool hls = false,
+    MediaRangeObserver? inspectRange,
     Duration rangeIdleTimeout = const Duration(seconds: 8),
   }) : this._(
          api,
@@ -86,6 +90,7 @@ class MediaRelay {
          rangeIdleTimeout,
          null,
          hls: hls,
+         inspectRange: inspectRange,
        );
 
   MediaRelay.forPeer(
@@ -120,6 +125,7 @@ class MediaRelay {
     this._rangeIdleTimeout,
     this._remainingBytes, {
     bool hls = false,
+    this._inspectRange,
   }) : _hls = hls ? HlsRoutes() : null,
        extension = string(media['Container']).split(',').first.toLowerCase(),
        mime = switch (string(media['Container'])
@@ -320,6 +326,7 @@ class MediaRelay {
         final bytes = sampling
             ? response.timeout(_rangeIdleTimeout)
             : _mediaBytes(client, incoming, response, () => downstreamClosed);
+        final inspect = _rangeInspector(response);
         await out.addStream(
           rejectNestedPlaylist(bytes).map((chunk) {
             if (sampling) {
@@ -329,6 +336,7 @@ class MediaRelay {
             if (chunk.isNotEmpty && !firstRead.isCompleted) {
               firstRead.complete();
             }
+            inspect?.call(chunk);
             return chunk;
           }),
         );
@@ -358,6 +366,18 @@ class MediaRelay {
       AppNetwork.closeMedia(upstream);
       _clients.remove(upstream);
     }
+  }
+
+  // Observe exactly what reaches mpv, including a validated continuation of
+  // an interrupted GET. Never concatenate independent seek or index requests.
+  void Function(List<int>)? _rangeInspector(HttpClientResponse response) {
+    final inspect = _inspectRange;
+    if (inspect == null) return null;
+    if (response.statusCode == HttpStatus.ok) return inspect(0);
+    final range = response.headers.value('content-range') ?? '';
+    final start = RegExp(r'^bytes (\d+)-').firstMatch(range);
+    final offset = int.tryParse(start?[1] ?? '');
+    return offset == null ? null : inspect(offset);
   }
 
   // Only resume known byte ranges. A server ignoring Range must never make

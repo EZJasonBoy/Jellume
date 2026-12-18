@@ -230,40 +230,65 @@ class PlaybackMenus {
                 ListTile(
                   title: Text(context.tr('导入字幕文件')),
                   leading: const Icon(CupertinoIcons.folder),
-                  onTap: subtitleLoading
+                  onTap: subtitleLoading || !s.ready
                       ? null
-                      : () async {
-                          final file = await FilePicker.platform.pickFiles(
-                            type: FileType.custom,
-                            allowedExtensions: ['srt', 'ass', 'ssa', 'vtt'],
-                          );
-                          if (file == null ||
-                              !sheetContext.mounted ||
-                              s.closed ||
-                              ModalRoute.of(sheetContext)?.isCurrent != true) {
-                            return;
-                          }
-                          final picked = file.files.single;
-                          if (picked.path == null) return;
-                          s.importedCaptions[picked.name] = File(picked.path!);
-                          await chooseSubtitle(
-                            sheetContext,
-                            updateSheet,
-                            s,
-                            () => s.selectSubtitle(
-                              SubtitleTrack.uri(
-                                Uri.file(picked.path!).toString(),
-                                title: picked.name,
-                              ),
-                            ),
-                          );
-                        },
+                      : () => _importLocal(sheetContext, updateSheet),
                 ),
             ],
           ),
         ),
       ),
     ], trigger);
+  }
+
+  Future<void> _importLocal(BuildContext sheet, StateSetter update) async {
+    final s = session;
+    final account = s.app.active;
+    final generation = s.mediaGeneration;
+    final route = ModalRoute.of(sheet);
+    bool current() =>
+        sheet.mounted &&
+        route?.isCurrent == true &&
+        isCurrent() &&
+        !s.closed &&
+        s.ready &&
+        s.app.active == account &&
+        s.mediaGeneration == generation;
+    // Android's MIME map can omit SUP. Filter the selected extension on TVs.
+    const text = ['srt', 'ass', 'ssa', 'vtt'];
+    final androidTv = s.androidTvDisplay != null;
+    final FilePickerResult? file;
+    try {
+      file = await FilePicker.platform.pickFiles(
+        type: androidTv ? FileType.any : FileType.custom,
+        allowedExtensions: androidTv ? null : text,
+      );
+    } catch (_) {
+      if (current()) {
+        update(() {
+          subtitleError = const FormatException('无法打开系统文件选择器，请尝试服务器外挂字幕');
+        });
+      }
+      return;
+    }
+    if (file == null || !sheet.mounted || !current()) return;
+    final picked = file.files.single;
+    await chooseSubtitle(sheet, update, s, () async {
+      final ext = picked.extension?.toLowerCase();
+      final sup = androidTv && ext == 'sup';
+      if (picked.path == null || (androidTv && !sup && !text.contains(ext))) {
+        throw const FormatException('字幕加载失败，请重试');
+      }
+      final local = File(picked.path!);
+      if (sup) {
+        s.tvSurface?.registerSup(local);
+      } else {
+        s.importedCaptions[picked.name] = local;
+      }
+      await s.selectSubtitle(
+        SubtitleTrack.uri(local.uri.toString(), title: picked.name),
+      );
+    });
   }
 
   Future<void> _importDownload(

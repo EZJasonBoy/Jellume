@@ -168,6 +168,13 @@ extension _MobilePlayback on PlaybackSession {
         await player.setAudioTrack(AudioTrack(audioChoice, null, null));
         if (closed || generation != _generation) return;
       }
+      if (_tvSurface case final surface?) {
+        await surface.prepare(
+          transcode ? null : tvSurfacePlan(selected, androidTvDisplay!),
+          scope,
+        );
+        if (closed || generation != _generation || !_sameAccount) return;
+      }
       final url = await _serveMedia(mediaUri, selected);
       if (closed || generation != _generation) return;
       final backend = player.platform;
@@ -281,7 +288,9 @@ extension _MobilePlayback on PlaybackSession {
   void _listenForDecoderFailures(int generation, Uri url) {
     _decoderLogs = player.stream.log.listen((event) {
       if (closed || generation != _generation) return;
-      final outputFailure = app.reports != null && isVideoOutputFailure(event);
+      final outputFailure =
+          (app.reports != null || _tvSurface?.active == true) &&
+          isVideoOutputFailure(event);
       if ((isVideoDecoderError(event) || outputFailure) &&
           (_mobileHardwareEnabled || app.reports != null) &&
           item.data['MediaType'] != 'Audio') {
@@ -319,6 +328,8 @@ extension _MobilePlayback on PlaybackSession {
       return;
     }
     try {
+      final surface = _tvSurface;
+      if (surface != null && surface.active && !surface.attached) return;
       final idle = await native.getProperty('idle-active') == 'yes';
       final vid = await native.getProperty('vid');
       // A selected video is still running, including when mpv recovered
@@ -337,9 +348,10 @@ extension _MobilePlayback on PlaybackSession {
         }
         return;
       }
+      final retryTexture = surface?.active == true;
       if (_softwareRetry ||
           !_mobileHardwareEnabled ||
-          _diagnostic.outputFailure) {
+          (_diagnostic.outputFailure && !retryTexture)) {
         // A rejected software track can leave audio playing indefinitely.
         // Position changes from audio must not dismiss this terminal error.
         error = const FormatException('视频解码或媒体连接失败，请重试或更换媒体版本');
@@ -348,18 +360,29 @@ extension _MobilePlayback on PlaybackSession {
       }
       final state = player.state;
       final checkpoint = lastPosition;
-      _softwareRetry = true;
       _diagnostic.recovering = true;
-      _diagnostic.decoder = DecoderMode.software;
-      _diagnostic.recordFallback(PlaybackRecovery.software);
       _errorTimer?.cancel();
       if (diagnostics.length >= 20) diagnostics.removeAt(0);
-      diagnostics.add('mpv video retry hwdec=no');
-      await native.setProperty('hwdec', 'no');
-      if (!current()) return;
+      if (retryTexture) {
+        // mediacodec_embed cannot present software frames. Let the normal GPU
+        // output try both hardware and software on the same media relay.
+        diagnostics.add('mpv video retry with texture');
+        _diagnostic.outputFailure = false;
+      } else {
+        _softwareRetry = true;
+        _diagnostic.decoder = DecoderMode.software;
+        _diagnostic.recordFallback(PlaybackRecovery.software);
+        diagnostics.add('mpv video retry hwdec=no');
+        await native.setProperty('hwdec', 'no');
+        if (!current()) return;
+      }
       // mpv marks a rejected track as unusable until the file is reloaded.
       await player.stop();
       if (!current()) return;
+      if (retryTexture) {
+        await surface!.useTexture();
+        if (!current()) return;
+      }
       await native.setProperty('vid', 'auto');
       if (!current()) return;
       // Reuse the existing relay or HLS session. The server must not see a

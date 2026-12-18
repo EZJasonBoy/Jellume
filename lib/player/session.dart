@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -21,6 +22,8 @@ import '../core/tvos_playback.dart';
 import '../core/truehd_audio.dart';
 import '../sync/trakt_coordinator.dart';
 import '../sync/trakt_progress.dart';
+import 'android_tv_surface.dart';
+import 'android_tv_video.dart';
 import 'apple_tv_player.dart';
 import 'cache_speed.dart';
 import 'hardware_decoding.dart';
@@ -111,6 +114,9 @@ class PlaybackSession extends ChangeNotifier {
   late final Player player;
   VideoController get video => _video!;
   VideoController? _video;
+  final Size? androidTvDisplay;
+  AndroidTvSurface? _tvSurface;
+  AndroidTvSurface? get tvSurface => _tvSurface;
   late final AppleTvPlayer? appleTvPlayer;
   final RequestScope scope = RequestScope();
   RequestScope _mobileScope = RequestScope();
@@ -274,6 +280,7 @@ class PlaybackSession extends ChangeNotifier {
     this.strings = AppStrings.source,
     PlayerCacheStorage? cacheStorage,
     VideoControllerConfiguration? videoConfiguration,
+    this.androidTvDisplay,
     bool appleTv = false,
     AppleTvPlayer Function(PlayerConfiguration)? appleTvPlayerFactory,
   }) : _cacheStorage = cacheStorage ?? PlayerCacheStorage.instance {
@@ -295,13 +302,37 @@ class PlaybackSession extends ChangeNotifier {
       platformPlayer: appleTvPlayer,
     );
     if (!appleTv) {
+      final config = videoConfiguration ?? playbackVideoConfiguration(app);
+      final display = androidTvDisplay;
+      final backend = player.platform;
+      if (display != null &&
+          app.supportsDirectMediaCodec &&
+          config.hwdec == 'mediacodec,auto-safe' &&
+          config.vo == null &&
+          backend is NativePlayer) {
+        _tvSurface = AndroidTvSurface(
+          write: backend.setProperty,
+          read: backend.getProperty,
+          captionTime: () => captionTimeMs,
+          restoreFrame: () async {
+            if (closed || !ready || player.state.completed) return;
+            await player.seek(player.state.position);
+          },
+        );
+        progress.addListener(_tvSurface!.updateCaption);
+      }
       _video = VideoController(
-        player,
-        configuration: videoConfiguration ?? playbackVideoConfiguration(app),
+        display == null
+            ? player
+            : AndroidTvVideoOutput(player, display, surface: _tvSurface),
+        configuration: config,
       );
     }
     _cacheSpeedMonitor = CacheSpeedMonitor.forPlayer(player);
-    _subtitleVisibility = NativeSubtitleVisibility.forPlayer(player);
+    _subtitleVisibility = NativeSubtitleVisibility.forPlayer(
+      player,
+      onCodec: _tvSurface?.selectSubtitle,
+    );
     subscriptions.add(
       player.stream.position.listen((position) {
         if (closed) return;
@@ -438,6 +469,7 @@ class PlaybackSession extends ChangeNotifier {
       media,
       cache: cache,
       hls: transcode,
+      inspectRange: _tvSurface?.pgs?.range,
     );
     return relay.open();
   }
@@ -961,6 +993,27 @@ class PlaybackSession extends ChangeNotifier {
     final generation = ++_subtitleGeneration;
     if (_syncWrite != null) await _syncWrite;
     if (closed || generation != _subtitleGeneration) return;
+    if (!restoring &&
+        app.supportsDirectMediaCodec &&
+        _usesSourceTracks &&
+        source?['IsInfiniteStream'] != true &&
+        source?['LiveStreamId'] == null) {
+      final state = player.state;
+      final refresh = await _subtitleVisibility.needsPausedRefresh(
+        state,
+        track,
+      );
+      if (closed || generation != _subtitleGeneration || !_sameAccount) return;
+      if (refresh &&
+          !player.state.playing &&
+          player.state.position == state.position) {
+        // Avoid reporting a user-initiated seek.
+        await player.seek(state.position);
+        if (closed || generation != _subtitleGeneration || !_sameAccount) {
+          return;
+        }
+      }
+    }
     if (_isKnownNonBitmapTrack(track)) {
       await _subtitleVisibility.hide();
       if (closed || generation != _subtitleGeneration) return;
@@ -1058,6 +1111,9 @@ class PlaybackSession extends ChangeNotifier {
     final file = File('${directory.path}/subtitle');
     await file.writeAsBytes(bytes, flush: true);
     if (!current()) throw const Cancelled();
+    if (bytes.length >= 13 && bytes[0] == 0x50 && bytes[1] == 0x47) {
+      _tvSurface?.registerSup(file);
+    }
     final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
 
     await _subtitleVisibility.hide();
@@ -1121,7 +1177,9 @@ class PlaybackSession extends ChangeNotifier {
         file,
         _SyncSource(added, file, serverTrack?.index),
       );
-      if (serverTrack == null) importedCaptions[title] = file;
+      if (serverTrack == null && !isBitmapSubtitleCodec(added.codec)) {
+        importedCaptions[title] = file;
+      }
       selectedServerSubtitle = serverTrack?.index;
       if (appleTvPlayer != null) _tvSubtitle = added;
       if (serverTrack?.index != null) {
@@ -1288,7 +1346,11 @@ class PlaybackSession extends ChangeNotifier {
             .catchError((Object _) {});
       }
       if (appleTvPlayer != null) await _retireTvRoute();
-      await player.dispose();
+      try {
+        await _tvSurface?.close();
+      } finally {
+        await player.dispose();
+      }
     } finally {
       for (final directory in _subtitleDirectories) {
         try {

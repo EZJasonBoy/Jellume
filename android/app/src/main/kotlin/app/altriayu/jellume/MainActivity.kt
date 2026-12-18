@@ -158,6 +158,12 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerDistribution(flutterEngine.dartExecutor.binaryMessenger)
+        if (isTelevision()) {
+            flutterEngine.platformViewsController.registry.registerViewFactory(
+                TvVideoSurfaceFactory.TYPE,
+                TvVideoSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger),
+            )
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/device")
             .setMethodCallHandler { call, result ->
                 if (call.method == "startCrashRecording") {

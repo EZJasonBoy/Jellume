@@ -113,12 +113,22 @@ extension _PlayerPageView on _PlayerPageState {
             : Stack(
                 fit: StackFit.expand,
                 children: [
+                  if (s.tvSurface case final surface?)
+                    AndroidTvSurfaceView(
+                      key: ObjectKey(surface),
+                      surface: surface,
+                      player: s.player,
+                      fit: fit,
+                    ),
                   if (s.appleTvPlayer case final player?)
                     ExcludeFocus(key: ObjectKey(s), child: player.video(fit))
                   else
                     Video(
                       key: ObjectKey(s),
                       controller: s.video,
+                      fill: s.tvSurface == null
+                          ? Colors.black
+                          : Colors.transparent,
                       controls: NoVideoControls,
                       subtitleViewConfiguration: SubtitleViewConfiguration(
                         style: const SubtitleViewConfiguration().style.copyWith(

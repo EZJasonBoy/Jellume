@@ -9,6 +9,51 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/player/media_relay.dart';
 
 void main() {
+  test(
+    'subtitle inspection follows GET offsets without changing the response',
+    () async {
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      const data = [1, 2, 3, 4, 5, 6];
+      final requests = <String>[];
+      origin.listen((request) async {
+        final range = request.headers.value('range');
+        requests.add('${request.method} ${range ?? "full"}');
+        final response = request.response;
+        if (range != null) {
+          response.statusCode = HttpStatus.partialContent;
+          response.headers.set('content-range', 'bytes 2-5/6');
+        }
+        final bytes = range == null ? data : data.sublist(2);
+        response.contentLength = bytes.length;
+        if (request.method == 'GET') response.add(bytes);
+        await response.close();
+      });
+      final url = 'http://127.0.0.1:${origin.port}';
+      final api = MediaApi(Server.fromJson({'id': 'lab', 'address': url}));
+      addTearDown(api.close);
+      final inspected = <int, List<int>>{};
+      final relay = MediaRelay.local(
+        api,
+        Uri.parse('$url/test.mkv'),
+        {'Container': 'mkv'},
+        inspectRange: (offset) {
+          final received = inspected[offset] = <int>[];
+          return received.addAll;
+        },
+      );
+      addTearDown(relay.close);
+      final local = await relay.open();
+      await http.head(local);
+      expect(inspected, isEmpty);
+      expect((await http.get(local)).bodyBytes, data);
+      final partial = await http.get(local, headers: {'range': 'bytes=2-'});
+      expect(partial.bodyBytes, data.sublist(2));
+      expect(inspected, {0: data, 2: data.sublist(2)});
+      expect(requests, ['HEAD full', 'GET full', 'GET bytes=2-']);
+    },
+  );
+
   test('local media rejection keeps only the upstream status', () async {
     final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => origin.close(force: true));

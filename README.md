@@ -207,6 +207,29 @@ With playback controls hidden, press Select to pause or resume, Left or Right to
 
 Direct and Google Play builds include the TV interface. Choose ARMv7 for TVs limited to 32-bit apps. Physical TVs prefer direct MediaCodec decoding by default. If video appears corrupted, disable that option under **Settings → Video** and reopen the title. For rendering issues, try Skia compatibility mode and force-stop the app before restarting. Skia leaves video acceleration settings unchanged.
 
+On some 4K TVs, Android gives apps a 1080p UI. With hardware decoding and direct MediaCodec enabled, Jellume can send the original video to a separate SurfaceView at its source resolution. This applies to non-rotated HEVC, H.264, VP9 and AV1 files with known dimensions larger than the UI, up to 4096×2160. The TV must support the stream. Controls and subtitles stay at UI resolution.
+
+Text subtitles and common Blu-ray PGS subtitles can overlay the video without reducing its resolution. The PGS overlay reads embedded MKV tracks and external SUP files up to 16 MiB. A TV needs a system file picker for local imports. Server-hosted SUP files require an accessible download URL. Complex PGS compositions, other bitmap formats and failed direct output can switch playback to the texture renderer for the rest of the session. The switch may briefly interrupt playback. This renderer also handles live streams and transcoded video. It fits the picture to the UI, up to 1080p on the test TV.
+
+An isolated ARMv7 release build played synthetic clips from a local server on a Xiaomi MiTV-MFZP0. SurfaceFlinger reported a 3840×2160 video layer alongside the 1920×1080 UI. The following figures include startup and use mpv’s video output drop counter.
+
+| Video | Video bitrate | Frame rate | Subtitles | Duration | Dropped / total frames |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Dolby Vision 7.6 MEL | 60.0 Mbps | 23.976 fps | PGS | 24 s | 0 / 576 |
+| Dolby Vision 7.6 MEL | 94.3 Mbps | 23.976 fps | PGS | 24 s | 1 / 576 |
+| HEVC Main 10 | 60.1 Mbps | 23.976 fps | PGS | 288 s | 1 / 6,912 |
+| HEVC Main 10 | 60.1 Mbps | 23.976 fps | PGS | 96 s | 1 / 2,304 |
+| HEVC Main 10 | 60.1 Mbps | 23.976 fps | SRT | 96 s | 1 / 2,304 |
+| HEVC Main 10 | 59.9 Mbps | 29.97 fps | PGS | 48 s | 2 / 1,440 |
+| HEVC Main 10 | 60.5 Mbps | 59.94 fps | PGS | 48 s | 9 / 2,880 |
+| H.264 | 59.9 Mbps | 23.976 fps | ASS | 48 s | 0 / 1,152 |
+| VP9 | 63.3 Mbps | 23.976 fps | ASS | 48 s | 0 / 1,151 |
+| AV1 | 67.2 Mbps | 23.976 fps | ASS | 48 s | 1 / 1,151 |
+
+The 288 s clip dropped one frame at startup. AV1 took about 0.6 s between the first two frames. Switching repeatedly between PGS and SRT while paused preserved the playback position, though SRT sometimes appeared late.
+
+The HEVC Main 10 clips used BT.2020/PQ and mono DTS. The dual-layer Dolby Vision clips used a minimal enhancement layer (MEL) and a default mono DTS-HD MA track at 48 kHz and 24 bits. The TV used `OMX.MTK.VIDEO.DECODER.HEVC`. These tests do not establish whether the panel activated HDR or Dolby Vision, or whether the TV output lossless audio. Full enhancement layers (FEL), original discs and other TVs remain untested.
+
 ### Apple TV
 
 AVPlayer handles compatible MP4, M4V and MOV files. For MKV, incompatible audio or unsupported decoding, Jellume uses [MPVKit 1.0.0](https://github.com/mpvkit/MPVKit/tree/1.0.0). It restores the selected version, position, audio and loaded text subtitles. AVPlayer manages its own cache.

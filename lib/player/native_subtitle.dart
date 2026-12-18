@@ -18,6 +18,7 @@ class NativeSubtitleVisibility {
   )?
   observeProperty;
   final Future<void> Function(String property)? unobserveProperty;
+  final Future<void> Function(String codec)? onCodec;
 
   final List<String> _registered = <String>[];
   Future<void>? _inFlight;
@@ -32,14 +33,19 @@ class NativeSubtitleVisibility {
     this.writeProperty,
     this.observeProperty,
     this.unobserveProperty,
+    this.onCodec,
   });
 
-  factory NativeSubtitleVisibility.forPlayer(Player player) {
+  factory NativeSubtitleVisibility.forPlayer(
+    Player player, {
+    Future<void> Function(String codec)? onCodec,
+  }) {
     final platform = player.platform;
     if (platform is! NativePlayer || platform.configuration.libass) {
       return NativeSubtitleVisibility();
     }
     return NativeSubtitleVisibility(
+      onCodec: onCodec,
       readProperty: (name) => platform.getProperty(name),
       writeProperty: (name, value) => platform.setProperty(name, value),
       observeProperty: (name, listener) =>
@@ -52,6 +58,37 @@ class NativeSubtitleVisibility {
 
   /// Current applied `sub-visibility` state, exposed for tests.
   bool? get visible => _visible;
+
+  /// On Android TV, mpv can stall switching between embedded bitmap and
+  /// SubRip tracks while paused. Refresh the frame without resuming playback.
+  Future<bool> needsPausedRefresh(PlayerState state, SubtitleTrack next) async {
+    final switching =
+        _visible == true && next.codec == 'subrip' ||
+        _visible == false && isBitmapSubtitleCodec(next.codec);
+    if (_closed ||
+        !switching ||
+        state.playing ||
+        state.completed ||
+        state.buffering ||
+        state.position <= Duration.zero ||
+        state.position >= state.duration ||
+        next.uri ||
+        next.data ||
+        int.tryParse(next.id) == null) {
+      return false;
+    }
+    try {
+      if (_visible == false &&
+          await readProperty!('current-tracks/sub/codec') != 'subrip') {
+        return false;
+      }
+      return await readProperty!('seekable') == 'yes' &&
+          !_closed &&
+          await readProperty!('seeking') == 'no';
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Prepares observers before opening a media item and resets native
   /// visibility to hidden so a new item never inherits bitmap visibility from a
@@ -147,6 +184,8 @@ class NativeSubtitleVisibility {
         final codec = await read('current-tracks/sub/codec');
         if (_closed) return;
         final wantVisible = isBitmapSubtitleCodec(codec);
+        if (onCodec != null) await onCodec!(codec);
+        if (_closed) return;
         if (_visible != wantVisible) {
           await write('sub-visibility', wantVisible ? 'yes' : 'no');
           if (!_closed) _visible = wantVisible;

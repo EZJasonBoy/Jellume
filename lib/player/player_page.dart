@@ -22,6 +22,7 @@ import '../ui/report_dialog.dart';
 import '../ui/detail.dart';
 import '../ui/theme.dart';
 import '../ui/tv_mode.dart';
+import 'android_tv_surface_view.dart';
 import 'danmaku.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
@@ -213,6 +214,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     playbackWindow.start();
   }
 
+  // Use physical UI pixels, independent of logical density and PiP window size.
+  Size? get _androidTvDisplay => !_appleTv && TvMode.isTelevision(context)
+      ? View.of(context).display.size
+      : null;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -253,6 +259,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             restart: widget.restart,
             traktPlan: widget.traktPlan,
             strings: context.strings,
+            androidTvDisplay: _androidTvDisplay,
             appleTv: _appleTv,
           )
           ..addListener(update)
@@ -912,6 +919,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         traktPlan: selected?.plan,
         restart: selected?.restart ?? false,
         strings: context.strings,
+        androidTvDisplay: _androidTvDisplay,
         appleTv: _appleTv,
       );
       try {

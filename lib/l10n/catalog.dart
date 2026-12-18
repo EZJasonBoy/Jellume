@@ -464,6 +464,11 @@ const messageCatalog = <String, List<String>>{
     "字幕載入失敗，請重試",
     "字幕を読み込めません。再試行してください",
   ],
+  "无法打开系统文件选择器，请尝试服务器外挂字幕": [
+    "Couldn’t open the system file picker. Try an external subtitle from the server.",
+    "無法開啟系統檔案選擇器，請嘗試伺服器外掛字幕",
+    "システムのファイル選択画面を開けません。サーバーの外部字幕をお試しください。",
+  ],
   "字幕文件过大": ["Subtitle file is too large", "字幕檔案過大", "字幕ファイルが大きすぎます"],
   "字幕文件为空": ["Subtitle file is empty", "字幕檔案為空", "字幕ファイルが空です"],
   "海报按比例缩放至最多 720 像素宽。": [

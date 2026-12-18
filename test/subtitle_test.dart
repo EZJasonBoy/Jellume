@@ -6,9 +6,66 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/subtitles.dart';
 import 'package:jellume/player/native_subtitle.dart';
+import 'package:media_kit/media_kit.dart' show PlayerState, SubtitleTrack;
 import 'support/fixture_api.dart';
 
 void main() {
+  test(
+    'paused frame refresh covers embedded SubRip and bitmap switches',
+    () async {
+      const paused = PlayerState(
+        position: Duration(seconds: 5),
+        duration: Duration(seconds: 90),
+      );
+      const text = SubtitleTrack('2', 'English', 'eng', codec: 'subrip');
+      final properties = {
+        'current-tracks/sub/codec': 'hdmv_pgs_subtitle',
+        'seekable': 'yes',
+        'seeking': 'no',
+      };
+      final visibility = NativeSubtitleVisibility(
+        readProperty: (name) async => properties[name]!,
+        writeProperty: (_, _) async {},
+      );
+      addTearDown(visibility.stop);
+      expect(await visibility.needsPausedRefresh(paused, text), isFalse);
+      await visibility.sync();
+      expect(await visibility.needsPausedRefresh(paused, text), isTrue);
+      properties['seekable'] = 'no';
+      expect(await visibility.needsPausedRefresh(paused, text), isFalse);
+      properties['seekable'] = 'yes';
+      properties['seeking'] = 'yes';
+      expect(await visibility.needsPausedRefresh(paused, text), isFalse);
+      properties['seeking'] = 'no';
+      for (final state in [
+        paused.copyWith(playing: true),
+        paused.copyWith(completed: true),
+        paused.copyWith(buffering: true),
+        paused.copyWith(position: Duration.zero),
+        paused.copyWith(duration: Duration.zero),
+        paused.copyWith(position: paused.duration),
+      ]) {
+        expect(await visibility.needsPausedRefresh(state, text), isFalse);
+      }
+      for (final next in [
+        SubtitleTrack.no(),
+        SubtitleTrack.auto(),
+        const SubtitleTrack('3', null, null, codec: 'hdmv_pgs_subtitle'),
+        const SubtitleTrack('4', null, null, codec: 'subrip', uri: true),
+        const SubtitleTrack('5', null, null, codec: 'subrip', data: true),
+      ]) {
+        expect(await visibility.needsPausedRefresh(paused, next), isFalse);
+      }
+      properties['current-tracks/sub/codec'] = 'subrip';
+      await visibility.sync();
+      const bitmap = SubtitleTrack('1', null, null, codec: 'hdmv_pgs_subtitle');
+      expect(await visibility.needsPausedRefresh(paused, bitmap), isTrue);
+      expect(await visibility.needsPausedRefresh(paused, text), isFalse);
+      properties['current-tracks/sub/codec'] = '';
+      expect(await visibility.needsPausedRefresh(paused, bitmap), isFalse);
+    },
+  );
+
   test('Jellyfin filesystem ASS delivery uses the subtitle stream endpoint', () {
     final api = MediaApi(fixtureServer);
     addTearDown(api.close);
