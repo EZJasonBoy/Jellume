@@ -6,6 +6,7 @@ import '../../sync/server_sync.dart';
 import '../ai_service.dart';
 import '../api.dart';
 import '../models.dart';
+import '../network_proxy.dart';
 import '../state.dart';
 import 'preferences.dart';
 
@@ -13,6 +14,20 @@ typedef ConfirmRemoteAction = Future<bool> Function(
   String message,
   List<Object> arguments,
 );
+
+Future<void> confirmProxyChange(
+  NetworkProxy current,
+  NetworkProxy? next,
+  ConfirmRemoteAction confirm,
+) async {
+  if (next == null || current.matches(next)) return;
+  final approved = next.enabled
+      ? await confirm('允许通过 {0} 转发应用内的 HTTP 和 HTTPS 请求？代理可以读取未加密的 HTTP 内容。', [
+          next.url,
+        ])
+      : await confirm('允许更新代理设置并关闭代理？', const []);
+  if (!approved) throw const Cancelled();
+}
 
 String remoteText(Object? value, {int max = 1024, bool empty = false}) {
   if (value is! String ||
@@ -88,6 +103,13 @@ class RemoteEditor {
       ],
       'active': current,
       'settings': preferences.read(app.settings),
+      if (app.supportsNetworkProxy)
+        'proxy': {
+          'type': app.networkProxy.type.name,
+          'url': app.networkProxy.url,
+          'enabled': app.networkProxy.enabled,
+          'blocked': app.networkProxy.blocked,
+        },
       'services': [
         for (final (index, service) in _ai.indexed)
           {
@@ -279,6 +301,12 @@ class RemoteEditor {
       next[next.indexOf(selected)] = selected.approveHttp();
     }
     final settings = preferences.apply(app.settings, edits);
+    if (data.containsKey('proxy') && !app.supportsNetworkProxy) {
+      throw const FormatException('无效的配置项');
+    }
+    final proxy = data.containsKey('proxy')
+        ? NetworkProxy.fromJson(data['proxy'])
+        : null;
     ({String services, String target})? ai;
     if (data.containsKey('services')) {
       final services = data['services'];
@@ -304,10 +332,14 @@ class RemoteEditor {
     }
     scope.check();
     check(data);
+    await confirmProxyChange(app.networkProxy, proxy, confirm);
+    scope.check();
+    check(data);
     await app.restoreBackup(
       next,
       nextSettings: edits.isEmpty ? null : settings,
       nextAi: ai,
+      nextProxy: proxy,
       expectedRevision: _revision,
       expectedSettingsRevision: _settingsRevision,
       selection: (previous: _active, next: _servers[active]?.id),
@@ -317,12 +349,18 @@ class RemoteEditor {
   }
 
   Future<void> reset(Json data, RequestScope scope) async {
-    if (!await confirm('恢复默认设置', const [])) throw const Cancelled();
+    if (!await confirm(
+      app.networkProxy.matches(NetworkProxy.off) ? '恢复默认设置' : '恢复默认设置并清除代理？',
+      const [],
+    )) {
+      throw const Cancelled();
+    }
     scope.check();
     check(data);
     await app.restoreBackup(
       app.servers,
       nextSettings: AppState.defaults,
+      nextProxy: NetworkProxy.off,
       expectedRevision: _revision,
       expectedSettingsRevision: _settingsRevision,
       selection: (previous: _active, next: _active),

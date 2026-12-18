@@ -24,6 +24,7 @@ import 'tv_mode.dart';
 part 'detail_layout.dart';
 part 'detail_people.dart';
 part 'detail_source_information.dart';
+part 'detail_sources.dart';
 
 class DetailPage extends StatefulWidget {
   final Server server;
@@ -799,21 +800,15 @@ class _DetailPageState extends State<DetailPage>
                       readableError(error!, context.strings),
                       retry: load,
                     ),
-                  if (item.sources.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Glass(
-                        effect: GlassEffect.panel,
-                        radius: 22,
-                        padding: EdgeInsets.zero,
-                        child: GlassPicker<String>(
-                          title: context.tr('媒体版本'),
-                          value: sourceId,
-                          options: _sourceOptions(context, item.sources),
-                          valueMaxLines: 2,
-                          onChanged: (id) => setState(() => sourceId = id),
-                        ),
-                      ),
+                  if (hasSource)
+                    _SourceList(
+                      item: item,
+                      selected: sourceId,
+                      onChanged: (id) {
+                        if (media.sources.any((s) => s['Id'] == id)) {
+                          setState(() => sourceId = id);
+                        }
+                      },
                     ),
                   if (!tv && item.genres.isNotEmpty)
                     Padding(
@@ -1141,20 +1136,20 @@ class _DetailPageState extends State<DetailPage>
                         match.status,
                         match.media?.ids,
                       ),
-                    if (hasSource && item.sources.isEmpty)
-                      SourceInformation(source: item.data, expanded: true)
-                    else
-                      for (final source in item.sources)
-                        SourceInformation(
-                          key: ValueKey(source['Id'] ?? source),
-                          source: source,
-                          fallback: item.sources.length == 1
-                              ? item.data
-                              : const {},
-                          expanded:
-                              item.sources.length == 1 ||
-                              sourceId != null && source['Id'] == sourceId,
-                        ),
+                    if (hasSource)
+                      SourceInformation(
+                        key: ValueKey(sourceId),
+                        source:
+                            item.sources
+                                .where((s) => s['Id'] == sourceId)
+                                .firstOrNull ??
+                            item.sources.firstOrNull ??
+                            item.data,
+                        fallback: item.sources.length == 1
+                            ? item.data
+                            : const {},
+                        expanded: true,
+                      ),
                   ],
                 ),
               ),

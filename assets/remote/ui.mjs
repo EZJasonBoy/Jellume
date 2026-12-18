@@ -48,6 +48,7 @@ const paths = {
   trash: 'M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7M14 10v7',
   tv: 'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM8 21h8M12 17v4',
   general: 'M3 6h6M14 6h7M3 18h7M15 18h6M11.5 3a3 3 0 1 0 .1 0M12.5 15a3 3 0 1 0 .1 0',
+  network: 'M12 2a10 10 0 1 1-.1 0M2 12h20M12 2C6 8 6 16 12 22C18 16 18 8 12 2Z',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   play: 'M12 2a10 10 0 1 1-.1 0M10 8l6 4-6 4z',
   audio: 'M3 9h4l5-5v16l-5-5H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12',

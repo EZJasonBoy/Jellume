@@ -49,6 +49,7 @@ Future<void> main() async {
   if (!androidTv) await Glass.initialize();
   final app = AppState(
     await SharedPreferences.getInstance(),
+    supportsNetworkProxy: androidTv || isAppleTv,
     supportsDirectMediaCodec: await detectDirectMediaCodecSupport(
       androidTv: androidTv,
     ),

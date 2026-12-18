@@ -227,6 +227,21 @@ class _SyncPageState extends State<SyncPage> {
                         preview.ai!.services.length,
                       ]),
               ),
+              if (app.supportsNetworkProxy) ...[
+                const SizedBox(height: 6),
+                Text(
+                  preview is UploadPreview
+                      ? context.tr('将加密备份代理类型、地址和开关状态。')
+                      : switch (preview.proxy) {
+                          null => context.tr('此备份不含代理设置，将保留本机配置。'),
+                          final proxy when proxy.enabled => context.tr(
+                            '将恢复代理设置并启用 {0}。',
+                            [proxy.url],
+                          ),
+                          _ => context.tr('将恢复代理设置并关闭代理。'),
+                        },
+                ),
+              ],
               const SizedBox(height: 14),
               if (preview.hasBlockedHttp)
                 Text(context.tr('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。')),
@@ -295,7 +310,9 @@ class _SyncPageState extends State<SyncPage> {
             upload
                 ? '加密配置已上传'
                 : preview is RestorePreview &&
-                      (preview.settings.included || preview.ai != null)
+                      (preview.settings.included ||
+                          preview.ai != null ||
+                          preview.proxy != null)
                 ? '服务器连接和设置已恢复'
                 : '服务器连接已恢复',
           ),

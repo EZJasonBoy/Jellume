@@ -136,7 +136,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
               itemBuilder: (dialog, index) {
                 final entry = entries[index];
                 final selected = entry.key == value;
-                return DecoratedBox(
+                final option = DecoratedBox(
                   decoration: selected
                       ? panelSheen(dialog, 18, selected: true)
                       : const BoxDecoration(),
@@ -150,6 +150,12 @@ class GlassPicker<T extends Object> extends StatelessWidget {
                         : null,
                     onTap: () => Navigator.pop(dialog, entry.key),
                   ),
+                );
+                // The opaque TV fallback obscures the underlying Material ink.
+                if (!TvMode.usesLightweightRendering(dialog)) return option;
+                return Focus(
+                  canRequestFocus: false,
+                  child: TvFocusHighlight(radius: 18, child: option),
                 );
               },
             ),

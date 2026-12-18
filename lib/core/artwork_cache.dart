@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'http_transport.dart';
+import 'network_proxy.dart';
 
 /// Disposable image bytes only. Neither URLs nor account credentials are saved
 /// in the index. All index/file mutations are serialized; downloads are bounded.
@@ -29,7 +30,7 @@ class ArtworkCache {
     this.unusedAge = const Duration(days: 30),
     this.refreshAge = const Duration(days: 7),
   }) : directory = directory ?? _defaultDirectory,
-       clientFactory = clientFactory ?? http.Client.new,
+       clientFactory = clientFactory ?? AppNetwork.client,
        now = now ?? DateTime.now;
 
   static Future<Directory> _defaultDirectory() async =>

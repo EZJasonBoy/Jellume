@@ -564,6 +564,7 @@ class TvKeyboardTarget extends StatelessWidget {
     this.obscureText = false,
     this.enabled = true,
     this.onSubmitted,
+    this.validator,
   });
 
   final String label;
@@ -573,6 +574,7 @@ class TvKeyboardTarget extends StatelessWidget {
   final List<TextInputFormatter>? inputFormatters;
   final bool obscureText, enabled;
   final ValueChanged<String>? onSubmitted;
+  final String? Function(String)? validator;
 
   Future<void> _edit(BuildContext context) async {
     final value = await showDialog<String>(
@@ -584,6 +586,7 @@ class TvKeyboardTarget extends StatelessWidget {
         keyboardType: keyboardType,
         inputFormatters: inputFormatters,
         obscureText: obscureText,
+        validator: validator,
       ),
     );
     if (!context.mounted || value == null) return;
@@ -606,12 +609,14 @@ class _TvKeyboardDialog extends StatefulWidget {
     required this.keyboardType,
     required this.inputFormatters,
     required this.obscureText,
+    required this.validator,
   });
 
   final String label, initialValue;
   final TextInputType? keyboardType;
   final List<TextInputFormatter>? inputFormatters;
   final bool obscureText;
+  final String? Function(String)? validator;
 
   @override
   State<_TvKeyboardDialog> createState() => _TvKeyboardDialogState();
@@ -619,11 +624,24 @@ class _TvKeyboardDialog extends StatefulWidget {
 
 class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
   late final input = TextEditingController(text: widget.initialValue);
+  final inputFocus = FocusNode();
   final confirmFocus = FocusNode();
+  String? error;
+
+  void submit() {
+    final message = widget.validator?.call(input.text);
+    if (message != null) {
+      setState(() => error = message);
+      inputFocus.requestFocus();
+      return;
+    }
+    Navigator.pop(context, input.text);
+  }
 
   @override
   void dispose() {
     input.dispose();
+    inputFocus.dispose();
     confirmFocus.dispose();
     super.dispose();
   }
@@ -643,6 +661,7 @@ class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
         },
         child: TextField(
           autofocus: true,
+          focusNode: inputFocus,
           controller: input,
           keyboardType: widget.keyboardType,
           inputFormatters: widget.inputFormatters,
@@ -650,7 +669,11 @@ class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
           autocorrect: false,
           enableSuggestions: false,
           textInputAction: TextInputAction.done,
-          onSubmitted: (value) => Navigator.pop(context, value),
+          decoration: InputDecoration(errorText: error, errorMaxLines: 4),
+          onChanged: (_) {
+            if (error != null) setState(() => error = null);
+          },
+          onSubmitted: (_) => submit(),
         ),
       ),
     ),
@@ -661,7 +684,7 @@ class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
       ),
       FilledButton(
         focusNode: confirmFocus,
-        onPressed: () => Navigator.pop(context, input.text),
+        onPressed: submit,
         child: Text(context.tr('确认')),
       ),
     ],

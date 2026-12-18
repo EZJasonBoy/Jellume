@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import 'network_proxy.dart';
+
 const repositoryUrl = 'https://github.com/eater-altria/Jellume';
 const releasesUrl = '$repositoryUrl/releases/latest';
 
@@ -77,7 +79,7 @@ class DirectRelease {
 
 /// One client per dialog. No media server credentials or shared cookies.
 class DirectUpdate {
-  DirectUpdate({http.Client? client}) : _client = client ?? http.Client();
+  DirectUpdate({http.Client? client}) : _client = client ?? AppNetwork.client();
   final http.Client _client;
   static const _timeout = Duration(seconds: 30);
   bool _closed = false;

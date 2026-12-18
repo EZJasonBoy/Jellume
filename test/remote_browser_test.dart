@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/ai_service.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/remote/configuration.dart';
 import 'package:jellume/core/remote/host.dart';
 import 'package:jellume/core/state.dart';
@@ -19,21 +20,24 @@ void main() {
       // Only loopback fixtures are used here, including the synthetic WebDAV server.
       final overrides = HttpOverrides.current;
       HttpOverrides.global = null;
+      addTearDown(() => AppNetwork.configure(NetworkProxy.off));
       addTearDown(() => HttpOverrides.global = overrides);
       final fixture = TraktFixture()..seed(linked: false);
       final app = AppState(
         await SharedPreferences.getInstance(),
         traktApi: fixture.api(),
         supportsDirectMediaCodec: true,
+        supportsNetworkProxy: true,
       );
       addTearDown(app.dispose);
       await app.load();
       final requests = <String>[];
       final embyDevices = <String>[];
-      final checks = <({String? ua, String? auth})>[];
+      final checks = <({String? ua, String? auth, bool proxied})>[];
       final media = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => media.close(force: true));
       String? saved;
+      final davRequests = <(String, bool)>[];
       media.listen((request) async {
         final path = request.uri.path;
         requests.add(path);
@@ -63,6 +67,7 @@ void main() {
           checks.add((
             ua: request.headers.value('user-agent'),
             auth: request.headers.value('x-emby-authorization'),
+            proxied: request.uri.isAbsolute,
           ));
           value = {'Items': []};
         } else if (path == '/v1/models') {
@@ -82,6 +87,7 @@ void main() {
             ],
           };
         } else if (path.endsWith('/myjellyfinclient-servers-v1.json')) {
+          davRequests.add((request.method, request.uri.isAbsolute));
           if (request.method == 'GET') {
             if (saved == null) {
               request.response.statusCode = 404;
@@ -153,6 +159,13 @@ void main() {
       );
       expect((await AiSettings(app).load()).single.model, 'demo-1');
       expect(saved, isNotNull);
+      // The current route is used to fetch the backup. Its confirmed
+      // incoming proxy is already in use for the restored server check.
+      expect(davRequests, [('GET', true), ('PUT', true), ('GET', false)]);
+      expect(checks.last.proxied, isTrue);
+      expect(app.networkProxy.url, 'http://127.0.0.1:${media.port}');
+      expect(app.networkProxy.enabled, isTrue);
+      expect(saved, isNot(contains(app.networkProxy.url)));
       expect(saved, isNot(contains('synthetic-media-token')));
       expect(approvals, contains('允许从电视移除 {0} 个服务器连接？'));
       expect(approvals, contains('断开 Trakt 连接'));

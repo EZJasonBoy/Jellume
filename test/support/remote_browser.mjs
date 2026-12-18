@@ -104,6 +104,26 @@ try {
   await save();
   await tap('设置');
   await screenshot('settings');
+  await clickText('网络设置');
+  const proxyType = page.getByRole('combobox', { name: '代理类型' });
+  const proxyUrl = page.getByLabel('代理地址', { exact: true });
+  const useProxy = page.getByLabel('开启代理', { exact: true });
+  assert.equal(await useProxy.isDisabled(), true);
+  await proxyType.selectOption('socks5');
+  await proxyUrl.fill('127.0.0.1:7890');
+  await useProxy.check();
+  await proxyUrl.fill('http://name@127.0.0.1');
+  assert.equal(await useProxy.isChecked(), false);
+  assert.equal(await useProxy.isDisabled(), true);
+  assert.equal(await proxyUrl.evaluate((field) => field.matches(':invalid')), true);
+  await proxyUrl.fill('https://proxy.invalid:7890');
+  assert.equal(await proxyType.inputValue(), 'https');
+  await proxyType.selectOption('socks5');
+  assert.equal(await proxyUrl.inputValue(), 'socks5://proxy.invalid:7890');
+  await proxyUrl.fill(media);
+  assert.equal(await proxyType.inputValue(), 'http');
+  await useProxy.check();
+  await screenshot('network');
   await clickText('高级设置');
   const ua = page.getByLabel('自定义 UA', { exact: true });
   const identity = page.locator('details').filter({ has: ua });
@@ -182,6 +202,10 @@ try {
   await page.getByText('加密配置已上传').waitFor({ timeout: 35000 });
   // Session verification during restore must use the incoming identity.
   await tap('设置');
+  if (!(await proxyUrl.isVisible())) await clickText('网络设置');
+  assert.equal(await useProxy.isChecked(), true);
+  await proxyUrl.fill('');
+  assert.equal(await useProxy.isDisabled(), true);
   if (!(await ua.isVisible())) await clickText('高级设置');
   await ua.fill('');
   await fill('客户端名称（Client）', '');
@@ -199,6 +223,9 @@ try {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.emulateMedia({ colorScheme: 'light' });
   await tap('设置');
+  if (!(await proxyUrl.isVisible())) await clickText('网络设置');
+  assert.equal(await useProxy.isChecked(), true);
+  assert.equal(await proxyUrl.inputValue(), media);
   if (!(await ua.isVisible())) await clickText('高级设置');
   assert.equal(await ua.inputValue(), 'TV/1.0 (Browser)');
   await page.locator('input[type=search]').fill('音轨');

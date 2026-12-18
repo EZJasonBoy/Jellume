@@ -1,6 +1,76 @@
 // Application copy keyed by the Simplified Chinese source template.
 // Columns: English, Traditional Chinese, Japanese. Keep placeholders identical.
 const messageCatalog = <String, List<String>>{
+  '网络设置': ['Network settings', '網路設定', 'ネットワーク設定'],
+  '网络代理': ['Network proxy', '網路代理', 'ネットワークプロキシ'],
+  '代理类型': ['Proxy type', '代理類型', 'プロキシの種類'],
+  '代理地址': ['Proxy URL', '代理位址', 'プロキシ URL'],
+  '开启代理': ['Use proxy', '啟用代理', 'プロキシを使用'],
+  '请先填写有效的代理地址': [
+    'Enter a valid proxy URL first.',
+    '請先填寫有效的代理位址。',
+    '先に有効なプロキシ URL を入力してください。',
+  ],
+  '请输入有效的代理地址，不含账号、密码、路径或参数': [
+    'Enter a valid proxy URL without credentials, a path or parameters.',
+    '請填寫有效的代理位址，不含帳號、密碼、路徑或參數。',
+    'アカウント、パスワード、パス、パラメーターを含まない有効なプロキシ URL を入力してください。',
+  ],
+  '无法读取代理设置，请重新保存': [
+    'Could not read proxy settings. Save them again.',
+    '無法讀取代理設定，請重新儲存。',
+    'プロキシ設定を読み込めません。もう一度保存してください。',
+  ],
+  '可填写主机和端口，或粘贴完整 URL。清空地址会关闭代理。': [
+    'Enter a host and port or paste a full URL. Clearing the URL turns off the proxy.',
+    '可填寫主機和連接埠，或貼上完整 URL。清空位址會關閉代理。',
+    'ホストとポートを入力するか、完全な URL を貼り付けてください。URL を消去するとプロキシはオフになります。',
+  ],
+  '开启后，所有应用内 HTTP 和 HTTPS 请求都经过代理，包括局域网请求。代理不可用时不会直连。请只使用可信的代理。': [
+    'All in-app HTTP and HTTPS requests, including local network requests, go through the proxy. If it is unavailable, requests fail. Only use a proxy you trust.',
+    '啟用後，所有應用程式內的 HTTP 和 HTTPS 請求都會經過代理，包括區域網路請求。代理無法使用時不會直接連線。請只使用可信任的代理。',
+    'ローカルネットワークを含む、アプリ内のすべての HTTP と HTTPS のリクエストがプロキシを経由します。プロキシが利用できない場合は直接接続しません。信頼できるプロキシのみ使用してください。',
+  ],
+  '允许通过 {0} 转发应用内的 HTTP 和 HTTPS 请求？代理可以读取未加密的 HTTP 内容。': [
+    'Route in-app HTTP and HTTPS requests through {0}? The proxy can read unencrypted HTTP content.',
+    '允許透過 {0} 轉送應用程式內的 HTTP 和 HTTPS 請求？代理可以讀取未加密的 HTTP 內容。',
+    'アプリ内の HTTP と HTTPS のリクエストを {0} 経由で送信しますか？暗号化されていない HTTP の内容はプロキシから読み取れます。',
+  ],
+  '允许更新代理设置并关闭代理？': [
+    'Update proxy settings and turn off the proxy?',
+    '允許更新代理設定並關閉代理？',
+    'プロキシ設定を更新し、プロキシをオフにしますか？',
+  ],
+  '恢复默认设置并清除代理？': [
+    'Reset settings and clear the proxy?',
+    '回復預設設定並清除代理？',
+    '設定を初期化し、プロキシを消去しますか？',
+  ],
+  '将加密备份代理类型、地址和开关状态。': [
+    'The encrypted backup will include the proxy type, URL and on/off setting.',
+    '將加密備份代理類型、位址和開關狀態。',
+    'プロキシの種類、URL、オン／オフの設定を暗号化してバックアップします。',
+  ],
+  '此备份不含代理设置，将保留本机配置。': [
+    'This backup has no proxy settings. The current settings will be kept.',
+    '此備份不含代理設定，將保留本機設定。',
+    'このバックアップにプロキシ設定はありません。現在の設定を維持します。',
+  ],
+  '将恢复代理设置并启用 {0}。': [
+    'The restored proxy will be enabled at {0}.',
+    '將回復代理設定並啟用 {0}。',
+    'プロキシ設定を復元し、{0} を有効にします。',
+  ],
+  '将恢复代理设置并开启代理。': [
+    'The proxy settings will be restored and the proxy will be enabled.',
+    '將回復代理設定並啟用代理。',
+    'プロキシ設定を復元し、プロキシをオンにします。',
+  ],
+  '将恢复代理设置并关闭代理。': [
+    'The proxy settings will be restored and the proxy will be turned off.',
+    '將回復代理設定並關閉代理。',
+    'プロキシ設定を復元し、プロキシをオフにします。',
+  ],
   '受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。': [
     'Blocked HTTP connections stay offline. Edit their addresses in the server list to use HTTPS.',
     '受限的 HTTP 連線會保留為離線設定。請在伺服器列表中編輯位址，改用 HTTPS。',
@@ -803,6 +873,8 @@ const messageCatalog = <String, List<String>>{
   '从头观看': ['Watch from start', '從頭觀看', '最初から見る'],
   '从头播放': ['Play from beginning', '從頭播放', '最初から再生'],
   '收藏与观看状态': ['Favorites and watch status', '收藏與觀看狀態', 'お気に入りと視聴状態'],
+  '资源': ['Sources', '資源', 'ソース'],
+  '全部': ['All', '全部', 'すべて'],
   '媒体版本': ['Media version', '媒體版本', 'メディアバージョン'],
   '收起简介': ['Show less', '收起簡介', '概要を折りたたむ'],
   '展开简介': ['Show more', '展開簡介', '概要を展開'],

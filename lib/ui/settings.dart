@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/strings.dart';
 import '../core/api.dart' show normalizeAddress;
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
 import '../core/direct_update.dart';
@@ -55,6 +56,7 @@ const _sections = [
 final settingGroups = Map<String, (String, IconData)>.unmodifiable({
   for (final section in _sections) ...section,
 });
+const _networkSettings = MapEntry('network', ('网络设置', CupertinoIcons.globe));
 
 class _SettingField extends StatefulWidget {
   final String value;
@@ -63,6 +65,7 @@ class _SettingField extends StatefulWidget {
   final void Function(String) onCommit;
   final InputDecoration decoration;
   final TextInputType? keyboardType;
+  final int revision;
   const _SettingField({
     required this.value,
     required this.normalize,
@@ -70,6 +73,7 @@ class _SettingField extends StatefulWidget {
     required this.decoration,
     this.invalidMessage,
     this.keyboardType,
+    this.revision = 0,
   });
   @override
   State<_SettingField> createState() => _SettingFieldState();
@@ -104,7 +108,9 @@ class _SettingFieldState extends State<_SettingField> {
   @override
   void didUpdateWidget(_SettingField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value && !focus.hasFocus) {
+    if ((widget.value != oldWidget.value ||
+            widget.revision != oldWidget.revision) &&
+        !focus.hasFocus) {
       committed = widget.value;
       controller.text = widget.value;
     }
@@ -124,6 +130,11 @@ class _SettingFieldState extends State<_SettingField> {
 
   @override
   Widget build(BuildContext context) {
+    final validate = widget.invalidMessage == null
+        ? null
+        : (String? text) => widget.normalize(text ?? '') == null
+              ? widget.invalidMessage
+              : null;
     final field = TextFormField(
       controller: controller,
       focusNode: focus,
@@ -136,11 +147,7 @@ class _SettingFieldState extends State<_SettingField> {
       autovalidateMode: widget.normalize(widget.value) == null
           ? AutovalidateMode.always
           : AutovalidateMode.onUserInteraction,
-      validator: widget.invalidMessage == null
-          ? null
-          : (value) => widget.normalize(value ?? '') == null
-                ? widget.invalidMessage
-                : null,
+      validator: validate,
       onFieldSubmitted: (_) => commit(),
       onTapOutside: (_) => focus.unfocus(),
     );
@@ -149,6 +156,7 @@ class _SettingFieldState extends State<_SettingField> {
             label: widget.decoration.labelText!,
             controller: controller,
             keyboardType: widget.keyboardType,
+            validator: validate,
             onSubmitted: (_) => commit(),
             child: field,
           )
@@ -161,6 +169,8 @@ bool _supportsTouchControls(BuildContext context) =>
 
 bool _available(BuildContext context, String group) => switch (group) {
   'gesture' => _supportsTouchControls(context),
+  'network' =>
+    TvMode.isTelevision(context) && AppScope.read(context).supportsNetworkProxy,
   'video' => !TvMode.isAppleTv(context),
   _ => true,
 };
@@ -186,6 +196,9 @@ class SettingsPage extends StatelessWidget {
   Widget _tvGrid(BuildContext context) {
     final groups = [
       for (final entry in settingGroups.entries) ...[
+        if (entry.key == 'playback' &&
+            _available(context, _networkSettings.key))
+          _networkSettings,
         if (entry.key == 'about' && TvMode.isTelevision(context))
           const MapEntry('remote', ('远程配置', CupertinoIcons.qrcode)),
         if (_available(context, entry.key)) entry,
@@ -450,8 +463,22 @@ class _SettingsDetailState extends State<SettingsDetail> {
     String? subtitle,
     Widget? leading,
   ]) {
-    final value = app.flag(key);
-    void change(bool next) => app.setSetting(key, next);
+    return _switchRow(
+      title,
+      app.flag(key),
+      (next) => app.setSetting(key, next),
+      subtitle,
+      leading,
+    );
+  }
+
+  Widget _switchRow(
+    String title,
+    bool value,
+    ValueChanged<bool>? change, [
+    String? subtitle,
+    Widget? leading,
+  ]) {
     final label = Text(title, style: rowStyle);
     final description = subtitle == null
         ? null
@@ -473,7 +500,8 @@ class _SettingsDetailState extends State<SettingsDetail> {
         leading: leading,
         title: label,
         subtitle: description,
-        onTap: () => change(!value),
+        enabled: change != null,
+        onTap: change == null ? null : () => change(!value),
         // On TV the row handles Select. A focus stop on its trailing switch
         // would consume an extra directional step on the way back.
         trailing: ExcludeFocus(
@@ -587,6 +615,74 @@ class _SettingsDetailState extends State<SettingsDetail> {
     child: Text(text, style: descriptionStyle),
   );
 
+  int _proxyFieldRevision = 0;
+
+  _SettingSection _networkSection(AppState app) {
+    final saved = app.networkProxy;
+    Future<void> save(String url, {ProxyType? type, bool? enabled}) async {
+      try {
+        await app.saveNetworkProxy(url, type: type, enabled: enabled);
+      } on PersistenceError {
+        // The application reports storage failures without showing the URL.
+        if (mounted) setState(() => _proxyFieldRevision++);
+      }
+    }
+
+    return _SettingSection(context.tr('网络代理'), [
+      GlassPicker<ProxyType>(
+        key: const ValueKey('setting/proxyType'),
+        title: context.tr('代理类型'),
+        options: {for (final option in ProxyType.values) option: option.label},
+        value: saved.type,
+        onChanged: (next) {
+          final address = saved.authority;
+          save(address.isEmpty ? '' : '${next.name}://$address', type: next);
+        },
+      ),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: _SettingField(
+          revision: _proxyFieldRevision,
+          value: saved.url,
+          keyboardType: TextInputType.url,
+          normalize: (text) => NetworkProxy.tryParse(
+            text,
+            type: saved.type,
+            enabled: false,
+          )?.url,
+          invalidMessage: context.tr(NetworkProxy.invalidMessage),
+          decoration: InputDecoration(
+            labelText: context.tr('代理地址'),
+            hintText: '${saved.type.name}://127.0.0.1:7890',
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            errorMaxLines: 4,
+          ),
+          onCommit: save,
+        ),
+      ),
+      _switchRow(
+        context.tr('开启代理'),
+        saved.enabled,
+        saved.url.isEmpty
+            ? null
+            : (enabled) => save(saved.url, enabled: enabled),
+        saved.url.isEmpty ? context.tr('请先填写有效的代理地址') : null,
+      ),
+      if (saved.blocked)
+        ListTile(
+          title: Text(context.tr('无法读取代理设置，请重新保存')),
+          trailing: Text(context.tr('清空')),
+          onTap: () => save('', type: ProxyType.http, enabled: false),
+        ),
+      note(context.tr('可填写主机和端口，或粘贴完整 URL。清空地址会关闭代理。')),
+      note(
+        context.tr(
+          '开启后，所有应用内 HTTP 和 HTTPS 请求都经过代理，包括局域网请求。代理不可用时不会直连。请只使用可信的代理。',
+        ),
+      ),
+    ]);
+  }
+
   _SettingSection _defaultBitrates(AppState app) {
     final options = [
       context.tr('原画'),
@@ -609,11 +705,15 @@ class _SettingsDetailState extends State<SettingsDetail> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.select(context, (s) => s.settings)!;
+    if (widget.group == 'network') {
+      AppScope.select(context, (s) => s.networkProxy);
+    }
     if (!_available(context, widget.group)) return const SizedBox.shrink();
     if (widget.group == 'ai') return AiSettingsPage(app: app);
     final appleTv = TvMode.isAppleTv(context);
     final touch = _supportsTouchControls(context);
     final List<_SettingSection> sections = switch (widget.group) {
+      'network' => [_networkSection(app)],
       'about' => [
         _SettingSection('Jellume', [
           _infoRow('应用版本', 'version'),
@@ -733,7 +833,13 @@ class _SettingsDetailState extends State<SettingsDetail> {
                 animationStyle: TvMode.animationStyleOf(context),
                 builder: (dialog) => GlassConfirmation(
                   title: Text(dialog.tr('恢复默认设置')),
-                  content: Text(dialog.tr('将恢复显示、播放和弹幕等设置。')),
+                  content: Text(
+                    dialog.tr(
+                      app.networkProxy.matches(NetworkProxy.off)
+                          ? '将恢复显示、播放和弹幕等设置。'
+                          : '恢复默认设置并清除代理？',
+                    ),
+                  ),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(dialog, false),
@@ -1110,9 +1216,11 @@ class _SettingsDetailState extends State<SettingsDetail> {
       ],
       _ => [],
     };
-    final title = context.tr(
-      widget.group == 'identity' ? '客户端标识' : settingGroups[widget.group]!.$1,
-    );
+    final title = context.tr(switch (widget.group) {
+      'identity' => '客户端标识',
+      'network' => _networkSettings.value.$1,
+      _ => settingGroups[widget.group]!.$1,
+    });
     if (TvMode.isTelevision(context)) {
       return _TvSettingsDetail(
         key: ValueKey(widget.group),

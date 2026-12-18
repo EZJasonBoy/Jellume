@@ -631,10 +631,23 @@ class PlaybackSession extends ChangeNotifier {
         return;
       }
     }
+    final remembered = app.flag('rememberSubtitle') ? savedSub : null;
+    final language = app.text('preferredSubtitleLanguage');
+    if ((remembered == null || remembered == 'auto') &&
+        language != 'off' &&
+        app.api(server).isRemoteOrStrmJellyfinSource(source ?? {})) {
+      final selected = _automaticSidecar(language, subs);
+      if (selected != null) {
+        // Do not delay video startup or persist this as a manual selection.
+        unawaited(
+          selectServerSubtitle(selected, restoring: true)
+              .catchError((Object _) {}),
+        );
+        return;
+      }
+    }
     if (appleTvPlayer != null && !_usesSourceTracks) {
       _subtitlePending = false;
-      final language = app.text('preferredSubtitleLanguage');
-      final remembered = app.flag('rememberSubtitle') ? savedSub : null;
       if (remembered == 'no' || language == 'off') return;
       final available = serverSubtitles;
       final selected =
@@ -717,6 +730,38 @@ class PlaybackSession extends ChangeNotifier {
                 .firstOrNull;
       if (chosen != null) await _applySubtitleTrack(chosen);
     }
+  }
+
+  ServerSubtitle? _automaticSidecar(
+    String language,
+    List<SubtitleTrack> tracks,
+  ) {
+    final active = player.state.track.subtitle.id;
+    if (language == 'auto' && active != 'auto' && active != 'no') return null;
+    if (language != 'auto' &&
+        tracks.any(
+          (track) =>
+              track.id != 'auto' &&
+              track.id != 'no' &&
+              matchesSubtitleLanguage(_subtitleMatchLabel(track), language),
+        )) {
+      return null;
+    }
+    final index = source?['DefaultSubtitleStreamIndex'];
+    ServerSubtitle? first, marked;
+    for (final track in serverSubtitles) {
+      if (track.isExternal != true) continue;
+      final stream = _streamAt('Subtitle', track.index);
+      if (stream?['IsTextSubtitleStream'] == false) continue;
+      final label = '${track.language} ${track.title}';
+      if (language != 'auto' && !matchesSubtitleLanguage(label, language)) {
+        continue;
+      }
+      if (index != null && track.index == index) return track;
+      if (stream?['IsDefault'] == true) marked ??= track;
+      first ??= track;
+    }
+    return marked ?? first;
   }
 
   String _subtitleMatchLabel(SubtitleTrack track) {

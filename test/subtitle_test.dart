@@ -9,6 +9,44 @@ import 'package:jellume/player/native_subtitle.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  test('Jellyfin filesystem ASS delivery uses the subtitle stream endpoint', () {
+    final api = MediaApi(fixtureServer);
+    addTearDown(api.close);
+    const share = r'\\fixture\media\Media\电影\Example.chi.ass';
+    Uri track(String delivery, {String path = share}) => api.serverSubtitles(
+      'movie',
+      {
+        'Id': 'version',
+        'IsRemote': true,
+        'MediaStreams': [
+          {
+            'Type': 'Subtitle',
+            'Index': 4,
+            'IsExternal': true,
+            'Codec': 'ass',
+            'Path': path,
+            'DeliveryUrl': delivery,
+          },
+        ],
+      },
+    ).single.uri;
+    for (final delivery in [
+      share,
+      '/media/Media/电影/Example.chi.ass',
+      'file://fixture/media/Media/电影/Example.chi.ass',
+      'smb://fixture/media/Media/电影/Example.chi.ass',
+      r'D:\Movies\Example.chi.ass',
+    ]) {
+      expect(
+        track(delivery).toString().split('?').first,
+        'https://fixture.invalid/proxy/Videos/movie/version/Subtitles/4/0/Stream.ass',
+      );
+    }
+    expect(track('/captions/Example.ass?sig=abc').query, 'sig=abc');
+    expect(track('https://cdn.invalid/Example.ass').host, 'cdn.invalid');
+    expect(track('//cdn.invalid/Example.ass').host, 'cdn.invalid');
+  });
+
   test(
     'Jellyfin STRM sidecars use the original version path when available',
     () {
