@@ -128,7 +128,9 @@ try {
   const ua = page.getByLabel('自定义 UA', { exact: true });
   const identity = page.locator('details').filter({ has: ua });
   assert.equal(await identity.locator('select').count(), 0);
-  assert.equal(await identity.locator('input').count(), 4);
+  assert.equal(await identity.getByRole('textbox').count(), 4);
+  const networkWarning = identity.getByRole('checkbox', { name: '网络', exact: true });
+  assert.equal(await networkWarning.isChecked(), false);
   assert.match(await ua.getAttribute('placeholder'), /^Jellume\//);
   await ua.fill('无效');
   await tap('更多');
