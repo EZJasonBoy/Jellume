@@ -217,6 +217,51 @@ void main() {
     app.dispose();
   });
 
+  for (final (language, expected) in [('auto', 9), ('eng', 8)]) {
+    test('remote STRM selects $language without saving a manual choice', () async {
+      app.settings['rememberSubtitle'] = true;
+      api.source['IsRemote'] = true;
+      app.settings['preferredSubtitleLanguage'] = language;
+      api.source['DefaultSubtitleStreamIndex'] = 9;
+      (api.source['MediaStreams'] as List).add({
+        'Type': 'Subtitle',
+        'Index': 9,
+        'Language': 'chi',
+        'IsExternal': true,
+        'Codec': 'srt',
+        'Path': r'\\fixture\movies\Example.2009.chi.srt',
+      });
+      final loaded = Completer<void>();
+      session.addListener(() {
+        if (!loaded.isCompleted && session.selectedServerSubtitle != null) {
+          loaded.complete();
+        }
+      });
+      await session.open();
+      expect(api.subtitleRequests, 1);
+      await loaded.future.timeout(const Duration(seconds: 3));
+      expect(session.selectedServerSubtitle, expected);
+      expect(app.preferences.getString('subtitle/fixture/disc'), isNull);
+    });
+  }
+
+  for (final mode in ['off', 'none', 'remembered off']) {
+    test('remote STRM respects $mode', () async {
+      api.source['IsRemote'] = true;
+      if (mode == 'remembered off') {
+        app.settings['rememberSubtitle'] = true;
+        await app.preferences.setString('subtitle/fixture/disc', 'no');
+      } else if (mode == 'off') {
+        app.settings['preferredSubtitleLanguage'] = 'off';
+      } else {
+        app.settings['externalSubtitleRule'] = 'none';
+      }
+      await session.open();
+      expect(session.error, isNull);
+      expect(api.subtitleRequests, 0);
+    });
+  }
+
   Future<void> episode(String id) async {
     await session.stop();
     session.dispose();

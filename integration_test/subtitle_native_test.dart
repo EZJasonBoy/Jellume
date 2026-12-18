@@ -82,7 +82,8 @@ void main() {
             'IsExternal': true,
             'Codec': 'ass',
             'DisplayTitle': 'Server ASS',
-            'DeliveryUrl': '/captions/ass',
+            'Path': r'\\fixture\share\Movies\Example.chi.ass',
+            'DeliveryUrl': r'\\fixture\share\Movies\Example.chi.ass',
           },
           {
             'Type': 'Subtitle',
@@ -168,7 +169,7 @@ void main() {
             request.response.write(
               route.endsWith('/invalid')
                   ? 'not a subtitle'
-                  : route.endsWith('/ass')
+                  : route.endsWith('/Stream.ass')
                   ? ass
                   : srt,
             );
@@ -470,6 +471,10 @@ void main() {
       await wait(
         () => session().player.state.subtitle.join().contains('SYNTHETIC ASS'),
       );
+      expect(
+        requests.last.uri.path,
+        '/proxy/Videos/subtitle-item/subtitle-source/Subtitles/3/0/Stream.ass',
+      );
       await select('Invalid subtitle');
       await wait(() => page().subtitleLoading == false);
       expect(page().menuOpen, true);
@@ -514,6 +519,20 @@ void main() {
       expect(
         app.preferences.getString('subtitle/${server.id}/subtitle-source'),
         'no',
+      );
+      await page().exit();
+      await tester.pumpAndSettle();
+      // First playback of a STRM with no embedded subtitle or saved choice.
+      final plain = 'http://127.0.0.1:$fixturePort/proxy/Videos/plain/stream';
+      source['DirectStreamUrl'] = source['Path'] = plain;
+      source['MediaStreams'] = [source['MediaStreams'][1]];
+      await app.preferences.remove('subtitle/${server.id}/subtitle-source');
+      await open();
+      await wait(() => session().selectedServerSubtitle == 7);
+      await wait(() => captionText.evaluate().isNotEmpty);
+      expect(
+        app.preferences.getString('subtitle/${server.id}/subtitle-source'),
+        isNull,
       );
       await page().exit();
       await tester.pumpAndSettle();

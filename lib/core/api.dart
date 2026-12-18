@@ -645,24 +645,59 @@ class MediaApi {
     );
   }
 
+  static final _remoteUrl = RegExp(r'^https?://', caseSensitive: false);
+
+  bool isRemoteOrStrmJellyfinSource(Json source) =>
+      server.protocol == 'jellyfin' &&
+      (source['IsRemote'] == true ||
+          _remoteUrl.hasMatch(string(source['Path'])) ||
+          string(source['Path']).toLowerCase().endsWith('.strm'));
+
   // Jellyfin can replace a STRM path with its remote playback URL. A URL
   // cannot identify the directory containing the original sidecar files.
   String subtitleMatchingPath(String itemId, Json source, String itemPath) {
     final path = string(source['Path']);
-    if (server.protocol != 'jellyfin') return path;
-    final remoteUrl = RegExp(r'^https?://', caseSensitive: false);
-    if (!remoteUrl.hasMatch(path) && source['IsRemote'] != true) return path;
-    if (!remoteUrl.hasMatch(path) && path.toLowerCase().endsWith('.strm')) {
+    if (!isRemoteOrStrmJellyfinSource(source)) return path;
+    if (!_remoteUrl.hasMatch(path) && path.toLowerCase().endsWith('.strm')) {
       return path;
     }
     // Alternate versions may have different filenames and directories.
     if (source['Id'] == itemId &&
-        !remoteUrl.hasMatch(itemPath) &&
+        !_remoteUrl.hasMatch(itemPath) &&
         itemPath.toLowerCase().endsWith('.strm')) {
       return itemPath;
     }
     // Missing paths defer to the server's association, unless disabled.
     return '';
+  }
+
+  // A sidecar's filesystem path is not a relative HTTP route. In particular,
+  // Uri.parse treats the host of a Windows UNC path as a URI authority.
+  String _subtitleDelivery(Json stream) {
+    final value = string(stream['DeliveryUrl']);
+    if (value.isEmpty ||
+        server.protocol != 'jellyfin' ||
+        stream['IsExternal'] != true ||
+        _remoteUrl.hasMatch(value)) {
+      return value;
+    }
+    if (value.startsWith('\\') ||
+        RegExp(r'^(?:[a-z]:[/\\]|(?:smb|file):)', caseSensitive: false)
+            .hasMatch(value)) {
+      return '';
+    }
+    final path = string(stream['Path']);
+    if (path.isEmpty || _remoteUrl.hasMatch(path)) return value;
+    final local = Uri.tryParse(path);
+    final delivery = Uri.tryParse(value);
+    if (local != null &&
+        delivery != null &&
+        !delivery.hasQuery &&
+        delivery.path == local.path &&
+        (!delivery.hasAuthority || delivery.authority == local.authority)) {
+      return '';
+    }
+    return value;
   }
 
   List<ServerSubtitle> serverSubtitles(
@@ -686,7 +721,7 @@ class MediaApi {
     final videoPath = subtitleMatchingPath(itemId, source, itemPath);
     final result = <ServerSubtitle>[];
     for (final stream in objects(source['MediaStreams'])) {
-      final delivery = string(stream['DeliveryUrl']);
+      final delivery = _subtitleDelivery(stream);
       final isExternal = stream['IsExternal'];
       if (stream['Type'] != 'Subtitle' ||
           (isExternal == false && !includeEmbedded) ||

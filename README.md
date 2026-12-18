@@ -106,6 +106,10 @@ The mobile player relays transcoded HLS through loopback and rejects playlists w
 
 ### Subtitle search and timing
 
+For Jellyfin STRM playback, Jellume matches sidecar subtitles against the original `.strm` path when available. If Jellyfin returns only a remote video URL, Jellume uses the tracks associated with that version. When Jellyfin supplies a shared file path, Jellume requests the subtitle through the server’s subtitle API. The device needs no SMB access.
+
+On first playback with automatic selection and no active embedded subtitles, Jellume loads the default external subtitle or the first eligible track. Saved choices, language preferences and disabled subtitles still apply. The external subtitle rule controls which tracks appear in the list.
+
 Open **Subtitles → Search subtitles**, check the title and add an episode number such as `Demo.S01E03`. Submitting sends the query to Xunlei. Only the selected file downloads, without media server credentials. Use subtitles you have permission to download. Apple TV converts downloads to plain SRT.
 
 Under **Subtitles → Subtitle timing**, use these options together or separately without changing the source file.
