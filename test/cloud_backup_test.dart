@@ -576,6 +576,7 @@ void main() {
       await app.setSetting('playerCacheSizeMB', 512);
       await app.setSetting('danmakuEnabled', true);
       await app.setSetting('danmakuApiUrl', 'https://danmaku.example.invalid');
+      await app.setSetting(networkSetting, true);
 
       await tester.pumpWidget(
         AppScope(
@@ -630,26 +631,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(stored, isNotNull);
 
-      // Reset local servers & settings, then restore from WebDAV.
+      // Reset local servers & settings (network resets to false), then restore without HTTP popups.
       await app.saveServers([]);
       await app.resetSettings();
       expect(app.servers, isEmpty);
       expect(app.text('themeMode'), 'system');
       expect(app.flag('danmakuEnabled'), isFalse);
+      expect(app.flag(networkSetting), isFalse);
 
       await tester.ensureVisible(find.text('预览并恢复'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('预览并恢复'));
-      await acceptHttp();
       await waitFor(find.text('确认恢复？'));
+      expect(find.text('继续使用 HTTP'), findsNothing);
       await tester.pumpAndSettle();
       expect(
-        find.text('将恢复全部 ${defaultAppSettings.length} 项应用设置（其中 5 项与本机不同）。'),
+        find.text('将恢复全部 ${defaultAppSettings.length} 项应用设置（其中 6 项与本机不同）。'),
         findsOneWidget,
       );
       await tester.tap(find.text('确认'));
-      await acceptHttp();
       await waitFor(find.text('服务器连接和设置已恢复'));
+      expect(find.text('继续使用 HTTP'), findsNothing);
       await tester.pumpAndSettle();
       expect(app.servers.single.id, 'srv-1');
       expect(app.text('themeMode'), 'dark');
@@ -657,6 +659,7 @@ void main() {
       expect(app.value('playerCacheSizeMB'), 512);
       expect(app.flag('danmakuEnabled'), isTrue);
       expect(app.text('danmakuApiUrl'), 'https://danmaku.example.invalid');
+      expect(app.flag(networkSetting), isTrue);
 
       // Legacy server-only backup restores servers and preserves local settings.
       stored = await tester.runAsync(

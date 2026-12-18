@@ -1028,10 +1028,10 @@ const messageCatalog = <String, List<String>>{
     '弾弾play 互換 API アドレス',
   ],
   '网络': ['Network', '網路', 'ネットワーク'],
-  '开启后，连接 HTTP 自定义弹幕 API 前会弹窗提醒': [
-    'Ask for confirmation before connecting to an unencrypted HTTP custom danmaku API.',
-    '開啟後，連線至 HTTP 自訂彈幕 API 前會彈窗提醒',
-    'オンにすると、HTTP のカスタム弾幕 API に接続する前に確認ダイアログを表示します',
+  '开启后，使用未加密 HTTP 连接前会弹窗提醒': [
+    'Ask for confirmation before using an unencrypted HTTP connection.',
+    '開啟後，使用未加密 HTTP 連線前會彈窗提醒',
+    'オンにすると、暗号化されていない HTTP 接続を使用する前に確認ダイアログを表示します',
   ],
   '显示与同步': ['Display and timing', '顯示與同步', '表示とタイミング'],
   '不透明度': ['Opacity', '不透明度', '不透明度'],

@@ -443,7 +443,13 @@ class _SettingsDetailState extends State<SettingsDetail> {
       Theme.of(context).textTheme.bodyMedium
           ?.copyWith(color: secondaryText(context), height: 1.5);
 
-  Widget toggle(AppState app, String key, String title, [String? subtitle]) {
+  Widget toggle(
+    AppState app,
+    String key,
+    String title, [
+    String? subtitle,
+    Widget? leading,
+  ]) {
     final value = app.flag(key);
     void change(bool next) => app.setSetting(key, next);
     final label = Text(title, style: rowStyle);
@@ -455,6 +461,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
         MediaQuery.disableAnimationsOf(context)) {
       return SwitchListTile.adaptive(
         activeTrackColor: Theme.of(context).colorScheme.primary,
+        secondary: leading,
         title: label,
         subtitle: description,
         value: value,
@@ -463,6 +470,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
     }
     return MergeSemantics(
       child: ListTile(
+        leading: leading,
         title: label,
         subtitle: description,
         onTap: () => change(!value),
@@ -687,6 +695,13 @@ class _SettingsDetailState extends State<SettingsDetail> {
                 builder: (_) => const SettingsDetail(group: 'identity'),
               ),
             ),
+          ),
+          toggle(
+            app,
+            networkSetting,
+            context.tr('网络'),
+            context.tr('开启后，使用未加密 HTTP 连接前会弹窗提醒'),
+            const Icon(CupertinoIcons.globe),
           ),
         ]),
         _SettingSection(context.tr('设备之间'), [
@@ -1052,12 +1067,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
               ),
               onCommit: (v) => app.setSetting('danmakuApiUrl', v),
             ),
-          ),
-          toggle(
-            app,
-            networkSetting,
-            context.tr('网络'),
-            context.tr('开启后，连接 HTTP 自定义弹幕 API 前会弹窗提醒'),
           ),
         ]),
         _SettingSection(context.tr('显示与同步'), [

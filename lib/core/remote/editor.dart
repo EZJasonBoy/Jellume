@@ -155,7 +155,9 @@ class RemoteEditor {
     if (login && (password is! String || password.length > 8192)) {
       throw const FormatException('请重新登录');
     }
-    if ((login || data['test'] == true) && endpoint.scheme == 'http') {
+    if ((login || data['test'] == true) &&
+        endpoint.scheme == 'http' &&
+        app.flag(networkSetting)) {
       if (!await confirm(httpWarning, [endpoint.origin])) {
         throw const Cancelled();
       }
@@ -267,11 +269,13 @@ class RemoteEditor {
         selected.needsHttpConsent &&
         !(selected.blockedHttp && selected.id == _active)) {
       final origin = normalizeAddress(selected.address).origin;
-      if (!await confirm(httpWarning, [origin])) {
-        throw const Cancelled();
+      if (app.flag(networkSetting)) {
+        if (!await confirm(httpWarning, [origin])) {
+          throw const Cancelled();
+        }
+        scope.check();
+        check(data);
       }
-      scope.check();
-      check(data);
       next[next.indexOf(selected)] = selected.approveHttp();
     }
     final settings = preferences.apply(app.settings, edits);

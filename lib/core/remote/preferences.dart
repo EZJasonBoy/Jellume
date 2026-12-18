@@ -34,6 +34,7 @@ class TvPreferences {
     ],
     '高级设置': [
       for (final field in IdentityField.values) _Field(field.key, field.label),
+      const _Field(networkSetting, '网络'),
     ],
     '列表': const [
       _Field(
@@ -129,7 +130,6 @@ class TvPreferences {
         labels: ['服务器插件', '自定义 API'],
       ),
       _Field('danmakuApiUrl', '弹弹play 兼容 API 地址'),
-      _Field(networkSetting, '网络'),
       _Field(
         'danmakuOpacity',
         '不透明度',

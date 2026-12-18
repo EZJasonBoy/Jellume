@@ -22,12 +22,14 @@ Future<Server?> selectSavedServer(
     return null;
   }
   if (server.needsHttpConsent) {
-    final origin = normalizeAddress(server.address).origin;
     final revision = app.revision;
-    if (!await confirmHttp(context, origin) ||
-        revision != app.revision ||
-        !app.servers.contains(server)) {
-      return null;
+    if (app.flag(networkSetting)) {
+      final origin = normalizeAddress(server.address).origin;
+      if (!await confirmHttp(context, origin) ||
+          revision != app.revision ||
+          !app.servers.contains(server)) {
+        return null;
+      }
     }
     final approved = server.approveHttp();
     try {
@@ -390,7 +392,7 @@ class _ServerFormState extends State<ServerForm> {
     final target = address.text;
     final endpoint = normalizeAddress(target);
     final app = AppScope.read(context);
-    if (endpoint.scheme == 'http') {
+    if (endpoint.scheme == 'http' && app.flag(networkSetting)) {
       final revision = app.revision;
       if (!await confirmHttp(context, endpoint.origin) ||
           !mounted ||
