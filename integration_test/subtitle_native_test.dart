@@ -41,9 +41,20 @@ void main() {
         'JELLUME_FIXTURE_PORT',
         defaultValue: 5277,
       );
+      final cdn = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => cdn.close(force: true));
+      final downloads = <HttpRequest>[];
+      cdn.listen((request) async {
+        downloads.add(request);
+        request.response.write(srt);
+        await request.response.close();
+      });
       final source = <String, dynamic>{
         'Id': 'subtitle-source',
         'SupportsDirectPlay': true,
+        'IsRemote': true,
+        'Path':
+            'http://127.0.0.1:$fixturePort/proxy/Videos/subtitle-test/stream',
         'DirectStreamUrl':
             'http://127.0.0.1:$fixturePort/proxy/Videos/subtitle-test/stream',
         'RequiredHttpHeaders': {'X-Media-Only': 'synthetic-media-header'},
@@ -62,6 +73,7 @@ void main() {
             'Index': 7,
             'IsExternal': true,
             'Codec': 'subrip',
+            'Path': r'\\fixture\share\Movies\Example.chi.srt',
             'DisplayTitle': 'Server SRT',
           },
           {
@@ -136,6 +148,13 @@ void main() {
           if (request.headers.value('x-emby-token') !=
               'synthetic-subtitle-token') {
             request.response.statusCode = 401;
+          } else if (route.endsWith('/Stream.srt')) {
+            request.response.statusCode = 302;
+            request.response.headers.set(
+              'location',
+              'http://127.0.0.1:${cdn.port}/example.srt'
+                  '?api_key=synthetic-subtitle-token&sig=fixture',
+            );
           } else if (route.endsWith('/embedded')) {
             request.response.statusCode = 404;
           } else if (route.endsWith('/retry') && fail) {
@@ -355,6 +374,9 @@ void main() {
         '/proxy/Videos/subtitle-item/subtitle-source/Subtitles/7/0/Stream.srt',
       );
       expect(requests.last.headers.value('x-media-only'), isNull);
+      expect(downloads.single.uri.query, 'sig=fixture');
+      expect(downloads.single.headers.value('authorization'), isNull);
+      expect(downloads.single.headers.value('x-emby-token'), isNull);
       expect(
         app.preferences.getString('subtitle/${server.id}/subtitle-source'),
         'server:7',
@@ -403,9 +425,15 @@ void main() {
       await tester.ensureVisible(apply);
       await tester.tap(apply);
       final allow = find.widgetWithText(TextButton, '允许');
-      await wait(() => allow.evaluate().isNotEmpty);
+      await wait(
+        () =>
+            allow.evaluate().isNotEmpty &&
+            ModalRoute.of(tester.element(allow))?.animation?.isCompleted ==
+                true,
+      );
       expect(aiRequests, isEmpty);
       await tester.tap(allow);
+      await wait(() => session().captions != null);
       await wait(() => find.byType(SheetHeader).evaluate().length == 1);
       Navigator.of(tester.element(find.byType(PlayerPage))).pop();
       await wait(() => find.byType(SheetHeader).evaluate().isEmpty);

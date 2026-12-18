@@ -74,6 +74,12 @@ class ApiException implements Exception {
       : '服务器请求失败（HTTP $status），请重试';
 }
 
+// Cross-origin media GETs must pair URL sanitization with per-hop authentication.
+typedef MediaResourcePolicy = ({
+  Uri Function(Uri) target,
+  Map<String, String> Function(Uri) headers,
+});
+
 Future<Uint8List> readHttpBytes(
   http.Client client,
   Uri uri, {
@@ -86,11 +92,16 @@ Future<Uint8List> readHttpBytes(
   String? body,
   RequestScope? scope,
   bool redirects = true,
+  MediaResourcePolicy? mediaResource,
   bool requireOk = false,
   bool apiRedirectErrors = false,
   void Function(int status, Map<String, String> headers)? onResponse,
 }) async {
   scope?.check();
+  if (mediaResource != null &&
+      (method != 'GET' || body != null || headers.isNotEmpty)) {
+    throw ArgumentError('Media requests require GET and per-hop headers');
+  }
   final abort = Completer<void>();
   scope?._requests.add(abort);
   try {
@@ -102,10 +113,11 @@ Future<Uint8List> readHttpBytes(
         throw FormatException(addressError);
       }
       checkHttpPolicy(target);
+      if (mediaResource != null) target = mediaResource.target(target);
       final request =
           http.AbortableRequest(method, target, abortTrigger: abort.future)
             ..followRedirects = false
-            ..headers.addAll(headers);
+            ..headers.addAll(mediaResource?.headers(target) ?? headers);
       if (body != null) request.body = body;
       final response = await client.send(request).timeout(timeout);
       if (scope?.cancelled == true) {
@@ -115,14 +127,18 @@ Future<Uint8List> readHttpBytes(
       onResponse?.call(response.statusCode, response.headers);
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
-        final next = location == null ? null : target.resolve(location);
+        final parsed = location == null || location.trim().isEmpty
+            ? null
+            : Uri.tryParse(location);
+        final next = parsed == null ? null : target.resolveUri(parsed);
         if (!redirects ||
             method != 'GET' ||
-            hop >= 3 ||
+            hop >= (mediaResource == null ? 3 : 5) ||
             next == null ||
-            next.scheme != target.scheme ||
-            next.host != target.host ||
-            next.port != target.port ||
+            (mediaResource == null &&
+                (next.scheme != target.scheme ||
+                    next.host != target.host ||
+                    next.port != target.port)) ||
             next.userInfo.isNotEmpty) {
           await response.stream.listen(null).cancel();
           if (apiRedirectErrors) throw ApiException(response.statusCode);

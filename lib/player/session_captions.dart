@@ -6,6 +6,7 @@ extension SessionCaptions on PlaybackSession {
       .serverSubtitles(
         item.id,
         source ?? {},
+        itemPath: string(item.data['Path']),
         rule: app.text('externalSubtitleRule'),
         includeEmbedded: true,
         extractEmbedded: true,

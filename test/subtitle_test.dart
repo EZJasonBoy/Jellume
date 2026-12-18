@@ -10,6 +10,64 @@ import 'support/fixture_api.dart';
 
 void main() {
   test(
+    'Jellyfin STRM sidecars use the original version path when available',
+    () {
+      final api = MediaApi(fixtureServer);
+      addTearDown(api.close);
+      const original = r'\\fixture\share\Movies\Example.2009.strm';
+      final source = <String, dynamic>{
+        'Id': 'movie',
+        'Path': 'https://stream.invalid/play/123',
+        'IsRemote': true,
+        'MediaStreams': [
+          for (final (index, path) in [
+            (1, r'\\fixture\share\Movies\Example.2009.chi.srt'),
+            (2, r'\\fixture\share\Movies\Other.srt'),
+            (3, r'\\fixture\share\Other\Example.2009.srt'),
+          ])
+            {
+              'Type': 'Subtitle',
+              'Index': index,
+              'IsExternal': true,
+              'Codec': 'subrip',
+              'Path': path,
+            },
+        ],
+      };
+      final tracks = api.serverSubtitles('movie', source);
+      expect(tracks.map((t) => t.index), [1, 2, 3]);
+      expect(
+        tracks.first.uri.path,
+        '/proxy/Videos/movie/movie/Subtitles/1/0/Stream.srt',
+      );
+      expect(api.serverSubtitles('movie', source, rule: 'none'), isEmpty);
+      expect(
+        api.serverSubtitles('movie', source, itemPath: original).single.index,
+        1,
+      );
+      expect(
+        api
+            .serverSubtitles(
+              'movie',
+              source,
+              itemPath: original,
+              rule: 'sameFolder',
+            )
+            .map((t) => t.index),
+        [1, 2],
+      );
+      expect(
+        api.serverSubtitles('other', source, itemPath: original),
+        hasLength(3),
+      );
+      source.remove('IsRemote');
+      expect(api.serverSubtitles('movie', source), hasLength(3));
+      source['Path'] = r'\\fixture\share\Movies\Example.2009.mkv';
+      expect(api.serverSubtitles('movie', source).single.index, 1);
+    },
+  );
+
+  test(
     'server subtitles retain delivery URLs and construct missing stream URLs',
     () {
       for (final protocol in ['jellyfin', 'emby']) {
@@ -135,14 +193,17 @@ void main() {
         'http://127.0.0.1:${external.port}/sub.srt',
       );
       var mode = 'ok';
+      var location = externalUri.toString();
       var arrived = Completer<void>();
       origin.listen((request) async {
         observed.add(request);
-        if (!arrived.isCompleted) arrived.complete();
-        if (mode == 'stall') return;
+        if (mode == 'stall') {
+          arrived.complete();
+          return;
+        }
         if (mode == 'redirect') {
           request.response.statusCode = 302;
-          request.response.headers.set('location', externalUri.toString());
+          request.response.headers.set('location', location);
         } else if (mode == 'large') {
           request.response.add(List.filled(16 * 1024 * 1024 + 1, 0));
         } else if (mode == 'fail') {
@@ -156,6 +217,17 @@ void main() {
       });
       external.listen((request) async {
         externalRequests.add(request);
+        if (request.uri.path == '/first') {
+          await request.response.redirect(
+            Uri.parse('sub.srt?echo=${fixtureServer.token}&sig=next'),
+            status: 307,
+          );
+          return;
+        }
+        if (request.uri.path == '/slow') {
+          arrived.complete();
+          return;
+        }
         request.response.add(content);
         await request.response.close();
       });
@@ -182,11 +254,43 @@ void main() {
         expect(externalRequests.single.headers.value('x-emby-token'), isNull);
         expect(externalRequests.single.uri.hasQuery, false);
         mode = 'redirect';
+        const signature = 'sig=a%2Fb+c&part=1&part=2';
+        location = '$externalUri?api_key=${fixtureServer.token}&$signature';
+        await expectLater(
+          api.get('/Subtitles/2'),
+          throwsA(isA<ApiException>()),
+        );
+        expect(externalRequests.length, 1);
+        expect(await api.subtitleBytes(uri, RequestScope()), content);
+        expect(externalRequests.length, 2);
+        expect(externalRequests.last.uri.query, signature);
+        expect(externalRequests.last.headers.value('authorization'), isNull);
+        expect(externalRequests.last.headers.value('x-emby-token'), isNull);
+        expect(externalRequests.last.headers.value('x-emby-authorization'), isNull);
+        location = externalUri.resolve('/first').toString();
+        expect(await api.subtitleBytes(uri, RequestScope()), content);
+        expect(externalRequests.last.uri.query, 'sig=next');
+        expect(externalRequests.last.headers.value('x-emby-token'), isNull);
+        for (location in [
+          'file:///sub.srt',
+          'http://user@127.0.0.1:${external.port}/sub.srt',
+          'http://203.0.113.1/caption',
+          '',
+        ]) {
+          await expectLater(
+            api.subtitleBytes(uri, RequestScope()),
+            throwsFormatException,
+          );
+        }
+        expect(externalRequests.length, 4);
+        location = '/loop';
+        final beforeLoop = observed.length;
         await expectLater(
           api.subtitleBytes(uri, RequestScope()),
           throwsFormatException,
         );
-        expect(externalRequests.length, 1);
+        expect(observed.length - beforeLoop, 6);
+        expect(observed.last.headers.value('x-emby-token'), fixtureServer.token);
         mode = 'fail';
         await expectLater(
           api.subtitleBytes(uri, RequestScope()),
@@ -199,16 +303,18 @@ void main() {
         );
         mode = 'ok';
         expect(await api.subtitleBytes(uri, RequestScope()), content);
-        mode = 'stall';
-        arrived = Completer<void>();
-        final scope = RequestScope();
-        final failure = expectLater(
-          api.subtitleBytes(uri, scope),
-          throwsA(isA<Cancelled>()),
-        );
-        await arrived.future;
-        scope.cancel();
-        await failure.timeout(const Duration(seconds: 2));
+        location = externalUri.resolve('/slow').toString();
+        for (mode in ['stall', 'redirect']) {
+          arrived = Completer<void>();
+          final scope = RequestScope();
+          final failure = expectLater(
+            api.subtitleBytes(uri, scope),
+            throwsA(isA<Cancelled>()),
+          );
+          await arrived.future.timeout(const Duration(seconds: 2));
+          scope.cancel();
+          await failure.timeout(const Duration(seconds: 2));
+        }
       } finally {
         await origin.close(force: true);
         await external.close(force: true);

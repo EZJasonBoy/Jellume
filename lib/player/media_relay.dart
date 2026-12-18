@@ -253,7 +253,7 @@ class MediaRelay {
             response,
             _effective[response]!,
             _path,
-            _redirectTarget,
+            api.mediaResourceTarget,
           );
           out.contentLength = data.length;
           out.add(data);
@@ -429,25 +429,6 @@ class MediaRelay {
     return type.contains('mpegurl') || type == 'application/dash+xml';
   }
 
-  Uri _redirectTarget(Uri next) {
-    final token = api.server.token;
-    if (next.origin == api.base.origin || token.isEmpty || !next.hasQuery) {
-      return next;
-    }
-    // Proxies may echo the original query. Preserve raw CDN signatures,
-    // including repeated keys, plus signs and the order of escaped values.
-    final parts = next.query.split('&');
-    final kept = parts.where((part) {
-      final split = part.indexOf('=');
-      if (split < 0) return true;
-      final value = part.substring(split + 1);
-      return Uri.decodeQueryComponent(value) != token &&
-          Uri.decodeComponent(value) != token;
-    }).toList();
-    if (kept.length == parts.length) return next;
-    return next.replace(query: kept.join('&'));
-  }
-
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
   final _effective = Expando<Uri>();
@@ -462,7 +443,7 @@ class MediaRelay {
     final range = playlist
         ? null
         : requestedRange ?? incoming.headers.value('range');
-    var target = child?.uri ?? _redirectTarget(source);
+    var target = child?.uri ?? api.mediaResourceTarget(source);
     for (var hop = 0; ; hop++) {
       checkHttpPolicy(target);
       final request = await client.openUrl(incoming.method, target);
@@ -497,7 +478,7 @@ class MediaRelay {
         return response;
       }
       await response.drain<void>().timeout(const Duration(seconds: 5));
-      target = _redirectTarget(next);
+      target = api.mediaResourceTarget(next);
     }
   }
 

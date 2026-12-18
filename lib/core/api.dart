@@ -120,6 +120,25 @@ class MediaApi {
     _client = null;
   }
 
+  Uri mediaResourceTarget(Uri next) {
+    final token = server.token;
+    if (next.origin == base.origin || token.isEmpty || !next.hasQuery) {
+      return next;
+    }
+    // Proxies may echo the original query. Preserve raw CDN signatures,
+    // including repeated keys, plus signs and the order of escaped values.
+    final parts = next.query.split('&');
+    final kept = parts.where((part) {
+      final split = part.indexOf('=');
+      if (split < 0) return true;
+      final value = part.substring(split + 1);
+      return Uri.decodeQueryComponent(value) != token &&
+          Uri.decodeComponent(value) != token;
+    }).toList();
+    if (kept.length == parts.length) return next;
+    return next.replace(query: kept.join('&'));
+  }
+
   Map<String, String> resourceHeaders(Uri target) =>
       target.hasAuthority &&
           target.scheme == base.scheme &&
@@ -626,10 +645,31 @@ class MediaApi {
     );
   }
 
+  // Jellyfin can replace a STRM path with its remote playback URL. A URL
+  // cannot identify the directory containing the original sidecar files.
+  String subtitleMatchingPath(String itemId, Json source, String itemPath) {
+    final path = string(source['Path']);
+    if (server.protocol != 'jellyfin') return path;
+    final remoteUrl = RegExp(r'^https?://', caseSensitive: false);
+    if (!remoteUrl.hasMatch(path) && source['IsRemote'] != true) return path;
+    if (!remoteUrl.hasMatch(path) && path.toLowerCase().endsWith('.strm')) {
+      return path;
+    }
+    // Alternate versions may have different filenames and directories.
+    if (source['Id'] == itemId &&
+        !remoteUrl.hasMatch(itemPath) &&
+        itemPath.toLowerCase().endsWith('.strm')) {
+      return itemPath;
+    }
+    // Missing paths defer to the server's association, unless disabled.
+    return '';
+  }
+
   List<ServerSubtitle> serverSubtitles(
     String itemId,
     Json source, {
     String rule = 'sameFolderSameName',
+    String itemPath = '',
     bool includeEmbedded = false,
     bool extractEmbedded = false,
     Set<String>? supportedFormats,
@@ -643,6 +683,7 @@ class MediaApi {
       'ssa': 'ssa',
       'mov_text': 'srt',
     };
+    final videoPath = subtitleMatchingPath(itemId, source, itemPath);
     final result = <ServerSubtitle>[];
     for (final stream in objects(source['MediaStreams'])) {
       final delivery = string(stream['DeliveryUrl']);
@@ -654,7 +695,7 @@ class MediaApi {
               !(extractEmbedded && isExternal == false)) ||
           (isExternal == true &&
               !matchesExternalSubtitleRule(
-                string(source['Path']),
+                videoPath,
                 string(stream['Path']),
                 rule,
               ))) {
@@ -704,7 +745,7 @@ class MediaApi {
       client,
       address,
       scope: scope,
-      headers: resourceHeaders(address),
+      mediaResource: (target: mediaResourceTarget, headers: resourceHeaders),
       limit: 16 * 1024 * 1024,
       sizeError: '字幕文件过大',
       addressError: '字幕加载失败，请重试',

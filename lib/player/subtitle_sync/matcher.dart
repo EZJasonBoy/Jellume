@@ -26,6 +26,8 @@ List<ServerSubtitle> _references(
 ) {
   final api = session.app.api(session.server);
   final rule = session.app.text('externalSubtitleRule');
+  final itemPath = string(session.item.data['Path']);
+  final video = api.subtitleMatchingPath(session.item.id, source, itemPath);
   final streams = objects(source['MediaStreams']);
   final selfUrls = {
     for (final s in streams)
@@ -57,7 +59,7 @@ List<ServerSubtitle> _references(
     final isDefault = stream['IsDefault'] == true;
     if (outside == true) {
       // Only trust a default or a sidecar belonging to this video.
-      final video = string(source['Path']), path = string(stream['Path']);
+      final path = string(stream['Path']);
       if (!isDefault &&
           (video.isEmpty ||
               path.isEmpty ||
@@ -82,6 +84,7 @@ List<ServerSubtitle> _references(
               ...source,
               'MediaStreams': [stream],
             },
+            itemPath: itemPath,
             rule: rule,
             includeEmbedded: true,
             extractEmbedded: true,

@@ -770,6 +770,7 @@ class PlaybackSession extends ChangeNotifier {
       .serverSubtitles(
         item.id,
         source ?? {},
+        itemPath: string(item.data['Path']),
         rule: app.text('externalSubtitleRule'),
         includeEmbedded: !_usesSourceTracks,
         supportedFormats: appleTvPlayer != null && !_usesSourceTracks
