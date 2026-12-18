@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,9 +7,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_policy.dart';
+import 'package:jellume/core/state.dart';
+import 'package:jellume/player/danmaku.dart';
+import 'package:jellume/player/player_page.dart';
 import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
+import 'package:jellume/ui/servers.dart';
 import 'package:jellume/ui/settings.dart';
+import 'package:jellume/ui/tv_mode.dart';
 
 import 'support/fixture_api.dart';
 
@@ -350,6 +357,323 @@ void main() {
       expect(saved[backCacheSetting], 93);
       expect(tester.takeException(), isNull);
       app.dispose();
+    },
+  );
+  testWidgets(
+    'network HTTP warning lives in General Advanced, defaults to off, persists, and controls HTTP prompts',
+    (tester) async {
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previousOverrides);
+
+      var matchHits = 0;
+      var commentHits = 0;
+      var authHits = 0;
+      final httpServer = await tester.runAsync(
+        () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+      );
+      addTearDown(() => httpServer!.close(force: true));
+      httpServer!.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/api/v2/match') {
+          matchHits++;
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'isMatched': true,
+                'matches': [
+                  {
+                    'episodeId': 1001,
+                    'animeTitle': 'Synthetic',
+                    'episodeTitle': 'Ep 1',
+                  },
+                ],
+              }),
+            );
+        } else if (path == '/api/v2/comment/1001') {
+          commentHits++;
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType('application', 'xml')
+            ..write('<i><d p="1,1,24,16777215">Network Flag Test</d></i>');
+        } else if (path == '/Users/AuthenticateByName') {
+          authHits++;
+          await req.drain<void>();
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'User': {'Id': 'u1', 'Name': 'tester'},
+                'AccessToken': 'synthetic-token',
+              }),
+            );
+        } else if (path == '/System/Info/Public') {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'Id': 'srv-remote', 'Version': '10.10.0'}));
+        } else if (path.endsWith('/PlaybackInfo')) {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'PlaySessionId': 'session-1',
+                'MediaSources': [
+                  {
+                    'Id': 'source-1',
+                    'Name': 'Synthetic',
+                    'Container': 'mp4',
+                    'RunTimeTicks': 600000000,
+                    'SupportsDirectPlay': true,
+                    'SupportsDirectStream': true,
+                    'MediaStreams': [],
+                  },
+                ],
+              }),
+            );
+        } else if (path.contains('/MediaSegments')) {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'Items': []}));
+        } else if (path.startsWith('/Sessions/')) {
+          req.response.statusCode = HttpStatus.noContent;
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final origin = 'http://127.0.0.1:${httpServer.port}';
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final app = AppState(prefs);
+      addTearDown(app.dispose);
+      await app.load();
+      expect(app.flag(networkSetting), isFalse);
+
+      // Verify the switch is absent from Danmaku settings.
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: SettingsDetail(group: 'danmaku')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('网络'), findsNothing);
+
+      // Toggle in Settings → General → Advanced and verify persistence & reload.
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: SettingsDetail(group: 'general')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('高级设置'), findsOneWidget);
+      final row = find.text('网络');
+      await tester.scrollUntilVisible(
+        row,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(app.flag(networkSetting), isTrue);
+      expect(jsonDecode(prefs.getString('settings')!)[networkSetting], isTrue);
+
+      final reloaded = AppState(prefs);
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      expect(reloaded.flag(networkSetting), isTrue);
+
+      await app.resetSettings();
+      await tester.pumpAndSettle();
+      expect(app.flag(networkSetting), isFalse);
+
+      Future<void> tick() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      // Verify ServerForm HTTP login: blocked host still rejected; allowed HTTP skips dialog when off and prompts when on.
+      Future<void> openForm() async {
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => ServerForm.show(context),
+                    child: const Text('open-form'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('open-form'));
+        await tester.pumpAndSettle();
+      }
+
+      await openForm();
+      await tester.enterText(find.byType(TextFormField).at(0), 'Fixture');
+      await tester.enterText(
+        find.byType(TextFormField).at(1),
+        'http://localhost:${httpServer.port}',
+      );
+      await tester.enterText(find.byType(TextFormField).at(2), 'tester');
+      await tester.enterText(find.byType(TextFormField).at(3), 'synthetic');
+      await tester.ensureVisible(find.text('连接服务器'));
+      await tester.tap(find.text('连接服务器'));
+      await tester.pumpAndSettle();
+      expect(find.text(httpPolicyMessage), findsOneWidget);
+      expect(authHits, 0);
+
+      await tester.enterText(find.byType(TextFormField).at(1), origin);
+      await tester.ensureVisible(find.text('连接服务器'));
+      await tester.tap(find.text('连接服务器'));
+      for (var i = 0; i < 80 && app.servers.isEmpty; i++) {
+        await tick();
+        expect(find.text('HTTP 连接未加密'), findsNothing);
+      }
+      expect(authHits, 1);
+      expect(app.servers, hasLength(1));
+
+      await app.setSetting(networkSetting, true);
+      authHits = 0;
+      await openForm();
+      await tester.enterText(find.byType(TextFormField).at(0), 'Fixture 2');
+      await tester.enterText(find.byType(TextFormField).at(1), origin);
+      await tester.enterText(find.byType(TextFormField).at(2), 'tester');
+      await tester.enterText(find.byType(TextFormField).at(3), 'synthetic');
+      await tester.ensureVisible(find.text('连接服务器'));
+      await tester.tap(find.text('连接服务器'));
+      await tester.pumpAndSettle();
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      expect(authHits, 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(authHits, 0);
+      await tester.ensureVisible(find.text('连接服务器'));
+      await tester.tap(find.text('连接服务器'));
+      await tester.pumpAndSettle();
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      await tester.tap(find.text('继续使用 HTTP'));
+      for (var i = 0; i < 80 && app.servers.length < 2; i++) {
+        await tick();
+      }
+      expect(authHits, 1);
+      expect(app.servers, hasLength(2));
+
+      // Verify PlayerPage danmaku HTTP behavior: off -> no popup; on -> popup (cancel & continue).
+      await app.setSetting(networkSetting, false);
+      final server = Server(
+        id: 'srv-http',
+        name: 'Fixture',
+        address: origin,
+        protocol: 'jellyfin',
+        userId: 'u1',
+        userName: 'tester',
+        token: 'synthetic',
+        deviceId: 'dev-1',
+      );
+      app.servers = [server];
+      app.activeId = server.id;
+      await app.setSetting('danmakuEnabled', true);
+      await app.setSetting('danmakuSource', 'api');
+      await app.setSetting('danmakuApiUrl', origin);
+
+      final item = MediaItem({
+        'Id': 'movie-1',
+        'Name': 'Synthetic Movie',
+        'Type': 'Movie',
+        'ProductionYear': 2026,
+        'RunTimeTicks': 600000000,
+      });
+
+      Future<void> mountPlayer() async {
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: TvMode(
+              enabled: true,
+              appleTv: true,
+              child: MaterialApp(home: PlayerPage(server: server, item: item)),
+            ),
+          ),
+        );
+      }
+
+      // 1. Default off: loads HTTP danmaku directly without confirmation dialog.
+      await mountPlayer();
+      for (var i = 0; i < 80 && commentHits == 0; i++) {
+        await tick();
+        expect(find.text('HTTP 连接未加密'), findsNothing);
+      }
+      expect(matchHits, 1);
+      expect(commentHits, 1);
+      for (var i = 0;
+          i < 40 && find.byType(DanmakuLayer).evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.byType(DanmakuLayer), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 2. Enabled: pops up HTTP warning; cancel blocks request; continue loads.
+      matchHits = 0;
+      commentHits = 0;
+      await app.setSetting(networkSetting, true);
+      await mountPlayer();
+      for (var i = 0;
+          i < 80 && find.text('继续使用 HTTP').evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      expect(matchHits, 0);
+      await tester.tap(find.text('取消'));
+      for (var i = 0; i < 15; i++) {
+        await tick();
+      }
+      expect(matchHits, 0);
+      expect(commentHits, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await mountPlayer();
+      for (var i = 0;
+          i < 80 && find.text('继续使用 HTTP').evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      await tester.tap(find.text('继续使用 HTTP'));
+      for (var i = 0; i < 80 && commentHits == 0; i++) {
+        await tick();
+      }
+      expect(matchHits, 1);
+      expect(commentHits, 1);
+      expect(find.text('HTTP 连接未加密'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
     },
   );
 }

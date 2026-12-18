@@ -48,7 +48,7 @@ void main() {
     expect(app.servers.single.token, fixtureServer.token);
   });
 
-  testWidgets('legacy HTTP stays offline until approved with the remote', (
+  testWidgets('legacy HTTP respects network warning setting with the remote', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -79,6 +79,24 @@ void main() {
       await tester.sendKeyEvent(key, platform: 'android');
       await tester.pumpAndSettle();
     }
+
+    // Default off: activates allowed private HTTP server directly without confirmation.
+    await press(LogicalKeyboardKey.select);
+    expect(find.text('HTTP 连接未加密'), findsNothing);
+    expect(opened.single, app.active);
+    expect(app.active!.needsHttpConsent, isFalse);
+
+    // Enabled: stays offline until approved with the remote.
+    opened.clear();
+    await app.setSetting(networkSetting, true);
+    app.servers = [
+      Server.fromStorage({
+        ...fixtureServer.toJson(),
+        'address': 'http://192.168.1.2:8096/private',
+      }),
+    ];
+    app.activeId = null;
+    await tester.pumpAndSettle();
 
     await press(LogicalKeyboardKey.select);
     expect(find.textContaining('http://192.168.1.2:8096'), findsOneWidget);

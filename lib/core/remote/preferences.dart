@@ -34,6 +34,7 @@ class TvPreferences {
     ],
     '高级设置': [
       for (final field in IdentityField.values) _Field(field.key, field.label),
+      const _Field(networkSetting, '网络'),
     ],
     '列表': const [
       _Field(

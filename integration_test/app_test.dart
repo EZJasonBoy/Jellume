@@ -96,7 +96,7 @@ void main() {
       await tester.ensureVisible(find.text('连接服务器'));
       await tester.tap(find.text('连接服务器'));
       await frames();
-      await tester.tap(find.text('继续使用 HTTP'));
+      expect(find.text('继续使用 HTTP'), findsNothing);
       for (
         var i = 0;
         i < 100 && find.byType(ServerForm).evaluate().isNotEmpty;

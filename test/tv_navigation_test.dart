@@ -796,7 +796,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(_hasFocus(entry), isTrue);
         await _key(tester, LogicalKeyboardKey.arrowDown);
+        final network = find.widgetWithText(SwitchListTile, '网络');
+        expect(_hasFocus(network), isTrue);
+        expect(app.flag(networkSetting), isFalse);
+        await _key(tester, LogicalKeyboardKey.select);
+        expect(app.flag(networkSetting), isTrue);
+        await _key(tester, LogicalKeyboardKey.select);
+        expect(app.flag(networkSetting), isFalse);
+        await _key(tester, LogicalKeyboardKey.arrowDown);
         expect(_hasFocus(find.widgetWithText(ListTile, 'Trakt')), isTrue);
+        await _key(tester, LogicalKeyboardKey.arrowUp);
+        expect(_hasFocus(network), isTrue);
         await _key(tester, LogicalKeyboardKey.arrowUp);
         expect(_hasFocus(entry), isTrue);
         await _key(tester, LogicalKeyboardKey.arrowUp);

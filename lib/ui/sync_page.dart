@@ -151,6 +151,7 @@ class _SyncPageState extends State<SyncPage> {
       final coordinator = BackupCoordinator(app, work);
       if (work is WebDavBackup) {
         if (work.address.scheme == 'http' &&
+            app.flag(networkSetting) &&
             !await confirmHttp(
               context,
               work.address.origin,
@@ -287,6 +288,7 @@ class _SyncPageState extends State<SyncPage> {
         final restore = preview as RestorePreview;
         final destinations = restore.httpDestinations;
         if (destinations.isNotEmpty &&
+            app.flag(networkSetting) &&
             !await confirmHttp(context, destinations)) {
           throw const Cancelled();
         }

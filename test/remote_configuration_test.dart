@@ -242,7 +242,17 @@ void main() {
       () async {
         final fields = TvPreferences(appleTv: apple, directMediaCodec: true);
         final settings = fields.read(AppState.defaults);
-        expect(settings, hasLength(apple ? 45 : 50));
+        final described = fields.describe();
+        expect(settings, hasLength(apple ? 46 : 51));
+        expect(settings[networkSetting], isFalse);
+        expect(
+          objects(described['高级设置']).any((f) => f['key'] == networkSetting),
+          isTrue,
+        );
+        expect(
+          objects(described['弹幕']).any((f) => f['key'] == networkSetting),
+          isFalse,
+        );
         expect(settings[customUserAgentSetting], isEmpty);
         expect(
           fields.apply(AppState.defaults, {
@@ -261,6 +271,7 @@ void main() {
             'danmakuOffset': -600,
             'danmakuFontSize': 48,
             'danmakuApiUrl': 'https://example.invalid/api/v2',
+            networkSetting: true,
             'accentColor': accentPresets.last,
             'showSkipButtons': true,
           })['showSkipButtons'],
@@ -279,6 +290,7 @@ void main() {
           {customVersionSetting: 'a' * 129},
           {'deviceId': 'other-device'},
           {'danmakuApiUrl': 'https://user:pw@host/'},
+          {networkSetting: 'yes'},
           {'danmakuArea': .2},
           {'preferredSubtitleLanguage': 'custom'},
           {'defaultModule': -1},
@@ -387,11 +399,27 @@ void main() {
     expect(prompts, isEmpty);
   });
 
-  test('HTTP sign-in and saved token probes require TV approval', () async {
-    final legacy = Server.fromStorage({
+  test('HTTP sign-in and saved token probes respect the network warning setting', () async {
+    Server makeLegacy() => Server.fromStorage({
       ...fixtureServer.toJson(),
       'address': 'http://127.0.0.1:8096/proxy',
     });
+
+    // Default off: approving a valid private HTTP server needs no HTTP warning prompt.
+    app.servers = [makeLegacy()];
+    expect(app.active, isNull);
+    final initialState = await read();
+    await remote.handle('save', unchanged(initialState));
+    expect(prompts, isEmpty);
+    expect(app.active?.address, 'http://127.0.0.1:8096/proxy');
+    expect(
+      Server.fromStorage(app.active!.toStorageJson()).needsHttpConsent,
+      isFalse,
+    );
+
+    // Enabled: HTTP sign-in, token probe, and legacy activation require TV approval.
+    await app.setSetting(networkSetting, true);
+    final legacy = makeLegacy();
     app.servers = [legacy];
     expect(app.active, isNull);
     final state = await read();
@@ -424,7 +452,8 @@ void main() {
     );
   });
 
-  test('remote HTTP WebDAV warning blocks preview before reading', () async {
+  test('remote HTTP WebDAV warning blocks preview before reading when enabled', () async {
+    await app.setSetting(networkSetting, true);
     final state = await read();
     await expectLater(
       remote.handle('backupPreview', {

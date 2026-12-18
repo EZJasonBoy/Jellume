@@ -49,8 +49,6 @@ export 'player_page_menu_sheet.dart' show showPlaybackMenuSheet;
 part 'player_page_view.dart';
 part 'player_page_options.dart';
 
-const _warnDanmakuHttp = bool.fromEnvironment('DANMAKU_HTTP_WARNING');
-
 class PlayerPage extends StatefulWidget {
   final Server server;
   final MediaItem item;
@@ -709,8 +707,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         final base = s.app.text('danmakuApiUrl');
         if (base.isEmpty) throw const FormatException('请先在设置 → 弹幕中填写 API 地址');
         final endpoint = normalizeAddress(base);
-        // 默认关闭 HTTP 弹幕 API 弹窗提醒；需要时可通过 --dart-define=DANMAKU_HTTP_WARNING=true 开启。
-        if (_warnDanmakuHttp &&
+        // 默认关闭 HTTP 未加密连接弹窗提醒；用户在「设置 → 通用 → 高级设置 → 网络」开启后才弹窗确认。
+        if (s.app.flag(networkSetting) &&
             endpoint.scheme == 'http' &&
             _approvedDanmakuAddress != base) {
           // Automatic matching can start in didChangeDependencies.

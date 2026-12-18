@@ -7,6 +7,7 @@ typedef Json = Map<String, dynamic>;
 
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
+const networkSetting = 'network';
 const customUserAgentSetting = 'customUserAgent';
 const customClientSetting = 'customClient';
 const customDeviceSetting = 'customDevice';
@@ -103,6 +104,7 @@ const defaultAppSettings = <String, dynamic>{
   'danmakuEnabled': false,
   'danmakuSource': 'server',
   'danmakuApiUrl': '',
+  networkSetting: false,
   'danmakuOpacity': 0.85,
   'danmakuFontSize': 24,
   'danmakuArea': 0.5,

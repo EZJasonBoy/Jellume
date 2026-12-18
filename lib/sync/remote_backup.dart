@@ -93,7 +93,9 @@ class RemoteBackup {
     work.coordinator = BackupCoordinator(app, store);
     if (upload) work.secret = secret;
     try {
-      if (address != null && address.scheme == 'http') {
+      if (address != null &&
+          address.scheme == 'http' &&
+          app.flag(networkSetting)) {
         if (!await confirm(davHttpWarning, [address.origin])) {
           throw const Cancelled();
         }
@@ -182,6 +184,7 @@ class RemoteBackup {
       work.store.check();
       final destinations = restore.httpDestinations;
       if (destinations.isNotEmpty &&
+          app.flag(networkSetting) &&
           !await confirm(httpWarning, [destinations])) {
         throw const Cancelled();
       }

@@ -456,12 +456,19 @@ class _SettingsDetailState extends State<SettingsDetail> {
       Theme.of(context).textTheme.bodyMedium
           ?.copyWith(color: secondaryText(context), height: 1.5);
 
-  Widget toggle(AppState app, String key, String title, [String? subtitle]) {
+  Widget toggle(
+    AppState app,
+    String key,
+    String title, [
+    String? subtitle,
+    Widget? leading,
+  ]) {
     return _switchRow(
       title,
       app.flag(key),
       (next) => app.setSetting(key, next),
       subtitle,
+      leading,
     );
   }
 
@@ -470,6 +477,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
     bool value,
     ValueChanged<bool>? change, [
     String? subtitle,
+    Widget? leading,
   ]) {
     final label = Text(title, style: rowStyle);
     final description = subtitle == null
@@ -480,6 +488,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
         MediaQuery.disableAnimationsOf(context)) {
       return SwitchListTile.adaptive(
         activeTrackColor: Theme.of(context).colorScheme.primary,
+        secondary: leading,
         title: label,
         subtitle: description,
         value: value,
@@ -488,6 +497,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
     }
     return MergeSemantics(
       child: ListTile(
+        leading: leading,
         title: label,
         subtitle: description,
         enabled: change != null,
@@ -785,6 +795,13 @@ class _SettingsDetailState extends State<SettingsDetail> {
                 builder: (_) => const SettingsDetail(group: 'identity'),
               ),
             ),
+          ),
+          toggle(
+            app,
+            networkSetting,
+            context.tr('网络'),
+            context.tr('开启后，使用未加密 HTTP 连接前会弹窗提醒'),
+            const Icon(CupertinoIcons.globe),
           ),
         ]),
         _SettingSection(context.tr('设备之间'), [
