@@ -203,7 +203,8 @@ void main() {
       () async {
         final fields = TvPreferences(appleTv: apple, directMediaCodec: true);
         final settings = fields.read(AppState.defaults);
-        expect(settings, hasLength(apple ? 45 : 50));
+        expect(settings, hasLength(apple ? 46 : 51));
+        expect(settings[networkSetting], isFalse);
         expect(settings[customUserAgentSetting], isEmpty);
         expect(
           fields.apply(AppState.defaults, {
@@ -222,6 +223,7 @@ void main() {
             'danmakuOffset': -600,
             'danmakuFontSize': 48,
             'danmakuApiUrl': 'https://example.invalid/api/v2',
+            networkSetting: true,
             'accentColor': accentPresets.last,
             'showSkipButtons': true,
           })['showSkipButtons'],
@@ -240,6 +242,7 @@ void main() {
           {customVersionSetting: 'a' * 129},
           {'deviceId': 'other-device'},
           {'danmakuApiUrl': 'https://user:pw@host/'},
+          {networkSetting: 'yes'},
           {'danmakuArea': .2},
           {'preferredSubtitleLanguage': 'custom'},
           {'defaultModule': -1},

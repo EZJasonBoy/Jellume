@@ -816,6 +816,12 @@ void main() {
     await _editWithRemote(tester, '弹弹play 兼容 API 地址', address);
     expect(app.text('danmakuApiUrl'), address);
     await _key(tester, LogicalKeyboardKey.arrowDown);
+    final warning = find.widgetWithText(SwitchListTile, '网络');
+    expect(_hasFocus(warning), isTrue);
+    expect(app.flag(networkSetting), isFalse);
+    await _key(tester, LogicalKeyboardKey.select);
+    expect(app.flag(networkSetting), isTrue);
+    await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(_hasFocus(find.byType(Slider).first), isTrue);
   });
 

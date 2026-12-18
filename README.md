@@ -144,7 +144,7 @@ Jellume uses Trakt but is not endorsed or certified by Trakt.
 
 ## Connections, backup and privacy
 
-Media server and WebDAV addresses default to HTTPS. Public IPs and all hostnames, including `localhost`, require HTTPS. Explicit HTTP is available only for literal private IPv4, IPv6 ULA or loopback addresses. HTTP exposes credentials and content to interception. Check the destination before accepting the risk. Restored HTTP connections need fresh confirmation.
+Media server and WebDAV addresses default to HTTPS. Public IPs and all hostnames, including `localhost`, require HTTPS. Explicit HTTP is available only for literal private IPv4, IPv6 ULA or loopback addresses. HTTP exposes credentials and content to interception. Check the destination before accepting the risk. Restored HTTP connections need fresh confirmation. Custom danmaku APIs follow the same HTTP host rules; toggle **Settings → Danmaku → Network** (off by default) to prompt before connecting to an HTTP danmaku API.
 
 Connections, tokens and device identities use platform secure storage. General preferences use SharedPreferences. Jellume does not save media login passwords, WebDAV passwords or backup passphrases. It uses system TLS validation and keeps media server credentials off external resource requests. Avoid sharing playback URLs because some contain tokens.
 

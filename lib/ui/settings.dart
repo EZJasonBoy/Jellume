@@ -1053,6 +1053,12 @@ class _SettingsDetailState extends State<SettingsDetail> {
               onCommit: (v) => app.setSetting('danmakuApiUrl', v),
             ),
           ),
+          toggle(
+            app,
+            networkSetting,
+            context.tr('网络'),
+            context.tr('开启后，连接 HTTP 自定义弹幕 API 前会弹窗提醒'),
+          ),
         ]),
         _SettingSection(context.tr('显示与同步'), [
           slider(

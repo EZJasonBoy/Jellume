@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,9 +7,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/state.dart';
+import 'package:jellume/player/danmaku.dart';
+import 'package:jellume/player/player_page.dart';
 import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
+import 'package:jellume/ui/tv_mode.dart';
 
 import 'support/fixture_api.dart';
 
@@ -318,6 +323,221 @@ void main() {
       expect(saved[backCacheSetting], 93);
       expect(tester.takeException(), isNull);
       app.dispose();
+    },
+  );
+  testWidgets(
+    'network danmaku HTTP warning defaults to off, persists, and controls player prompt',
+    (tester) async {
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previousOverrides);
+
+      var matchHits = 0;
+      var commentHits = 0;
+      final httpServer = await tester.runAsync(
+        () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+      );
+      addTearDown(() => httpServer!.close(force: true));
+      httpServer!.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/api/v2/match') {
+          matchHits++;
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'isMatched': true,
+                'matches': [
+                  {
+                    'episodeId': 1001,
+                    'animeTitle': 'Synthetic',
+                    'episodeTitle': 'Ep 1',
+                  },
+                ],
+              }),
+            );
+        } else if (path == '/api/v2/comment/1001') {
+          commentHits++;
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType('application', 'xml')
+            ..write('<i><d p="1,1,24,16777215">Network Flag Test</d></i>');
+        } else if (path.endsWith('/PlaybackInfo')) {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'PlaySessionId': 'session-1',
+                'MediaSources': [
+                  {
+                    'Id': 'source-1',
+                    'Name': 'Synthetic',
+                    'Container': 'mp4',
+                    'RunTimeTicks': 600000000,
+                    'SupportsDirectPlay': true,
+                    'SupportsDirectStream': true,
+                    'MediaStreams': [],
+                  },
+                ],
+              }),
+            );
+        } else if (path.contains('/MediaSegments')) {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'Items': []}));
+        } else if (path.startsWith('/Sessions/')) {
+          req.response.statusCode = HttpStatus.noContent;
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final origin = 'http://127.0.0.1:${httpServer.port}';
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final app = AppState(prefs);
+      addTearDown(app.dispose);
+      await app.load();
+      expect(app.flag(networkSetting), isFalse);
+
+      // Toggle in Settings → Danmaku and verify persistence & reload.
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: SettingsDetail(group: 'danmaku')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.text('网络');
+      await tester.scrollUntilVisible(
+        row,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(app.flag(networkSetting), isTrue);
+      expect(jsonDecode(prefs.getString('settings')!)[networkSetting], isTrue);
+
+      final reloaded = AppState(prefs);
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      expect(reloaded.flag(networkSetting), isTrue);
+
+      await app.resetSettings();
+      await tester.pumpAndSettle();
+      expect(app.flag(networkSetting), isFalse);
+
+      // Verify PlayerPage behavior: off -> no popup; on -> popup (cancel & continue).
+      final server = Server(
+        id: 'srv-http',
+        name: 'Fixture',
+        address: origin,
+        protocol: 'jellyfin',
+        userId: 'u1',
+        userName: 'tester',
+        token: 'synthetic',
+        deviceId: 'dev-1',
+      );
+      app.servers = [server];
+      app.activeId = server.id;
+      await app.setSetting('danmakuEnabled', true);
+      await app.setSetting('danmakuSource', 'api');
+      await app.setSetting('danmakuApiUrl', origin);
+
+      final item = MediaItem({
+        'Id': 'movie-1',
+        'Name': 'Synthetic Movie',
+        'Type': 'Movie',
+        'ProductionYear': 2026,
+        'RunTimeTicks': 600000000,
+      });
+
+      Future<void> tick() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      Future<void> mountPlayer() async {
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: TvMode(
+              enabled: true,
+              appleTv: true,
+              child: MaterialApp(home: PlayerPage(server: server, item: item)),
+            ),
+          ),
+        );
+      }
+
+      // 1. Default off: loads HTTP danmaku directly without confirmation dialog.
+      await mountPlayer();
+      for (var i = 0; i < 80 && commentHits == 0; i++) {
+        await tick();
+        expect(find.text('HTTP 连接未加密'), findsNothing);
+      }
+      expect(matchHits, 1);
+      expect(commentHits, 1);
+      for (var i = 0;
+          i < 40 && find.byType(DanmakuLayer).evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.byType(DanmakuLayer), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 2. Enabled: pops up HTTP warning; cancel blocks request; continue loads.
+      matchHits = 0;
+      commentHits = 0;
+      await app.setSetting(networkSetting, true);
+      await mountPlayer();
+      for (var i = 0;
+          i < 80 && find.text('继续使用 HTTP').evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      expect(matchHits, 0);
+      await tester.tap(find.text('取消'));
+      for (var i = 0; i < 15; i++) {
+        await tick();
+      }
+      expect(matchHits, 0);
+      expect(commentHits, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await mountPlayer();
+      for (var i = 0;
+          i < 80 && find.text('继续使用 HTTP').evaluate().isEmpty;
+          i++) {
+        await tick();
+      }
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      await tester.tap(find.text('继续使用 HTTP'));
+      for (var i = 0; i < 80 && commentHits == 0; i++) {
+        await tick();
+      }
+      expect(matchHits, 1);
+      expect(commentHits, 1);
+      expect(find.text('HTTP 连接未加密'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
     },
   );
 }
