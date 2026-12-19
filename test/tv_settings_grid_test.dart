@@ -69,7 +69,16 @@ void main() {
         await app.setSetting('language', locale);
         await tester.pumpAndSettle();
         final strings = AppStrings(appLocale(locale)!);
-        for (final label in ['网络设置', '代理类型', '代理地址', '开启代理', '请先填写有效的代理地址']) {
+        for (final label in [
+          '网络设置',
+          '连接安全',
+          'HTTP 连接提醒',
+          '网络代理',
+          '代理类型',
+          '代理地址',
+          '开启代理',
+          '请先填写有效的代理地址',
+        ]) {
           expect(
             find.text(strings.text(label)),
             findsWidgets,

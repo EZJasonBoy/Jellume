@@ -212,7 +212,9 @@ Jellume uses Trakt but is not endorsed or certified by Trakt.
 
 填写媒体服务器或 WebDAV 地址时，省略协议默认使用 HTTPS。公网 IP 和所有域名（包括 `localhost` 和解析到内网的域名）都需要 HTTPS。只有直接填写 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、IPv6 ULA（`fc00::/7`）或回环 IP（`127.0.0.0/8`、`::1`）时，才可显式使用 `http://`。AI 服务仅允许不带密钥的回环 IP 使用 HTTP。
 
-HTTP 不加密，凭据和传输内容可能被截获。请核对目标地址并确认风险。可在「设置 → 通用 → 高级设置 → 网络」（默认关闭；电视远程配置位于「高级设置」）中开启未加密 HTTP 连接弹窗提醒，统一控制媒体服务器、WebDAV、自定义弹幕 API 与电视远程配置中的 HTTP 确认弹窗；开启后，恢复或切换未在本机确认过的 HTTP 连接时也会要求重新确认。旧连接如果使用了不再允许的 HTTP 地址，在服务器列表选中它即可编辑。请改用服务器支持的 HTTPS 地址或符合上述条件的内网 IP，再重新登录并保存。
+HTTP 不加密，凭据和传输内容可能被截获。请核对目标地址并确认风险。旧连接如果使用了不再允许的 HTTP 地址，在服务器列表选中它即可编辑。请改用服务器支持的 HTTPS 地址或符合上述条件的内网 IP，再重新登录并保存。
+
+在手机、平板、电视和电视远程配置网页上，打开「设置 → 网络设置 → HTTP 连接提醒」。此开关默认关闭。开启后，媒体服务器、WebDAV、自定义弹幕 API 和电视远程配置在使用未加密的 HTTP 连接前会弹窗确认。恢复或切换到未在本机确认过的 HTTP 连接时，也会要求确认。电视和远程配置网页的同一页面还可以单独设置网络代理。
 
 Android 的 Direct 和 Play 版本都移除了生物识别和指纹权限。只有 Direct 版声明请求安装应用包的权限，用于由用户确认安装更新。
 
@@ -236,7 +238,7 @@ Jellume 连接 Jellyfin 和 Emby 时，默认使用 `Jellume/当前应用版本`
 
 #### 云端备份
 
-在「设置 → 通用 → 云端备份」中，可以手动备份或恢复服务器连接和可同步的应用设置，包括通用、列表、播放、播放界面、手势、视频、音频、字幕和弹幕设置。电视端还会备份网络设置。iPhone 和 iPad 默认使用 iCloud，也可以改用 Google Drive 或 WebDAV。Apple TV 支持 iCloud 和 WebDAV，会保留之前选中的备份位置。Android 默认使用 Google Drive，也可以改用 WebDAV。iPhone、iPad 和 Apple TV 使用同一 Apple 账号和加密口令时，可以从同一份 iCloud 备份恢复。跨 Apple 和 Android 设备可以使用 WebDAV。恢复不含应用设置的旧备份时，只会合并服务器连接，并保留本机设置。
+在「设置 → 通用 → 云端备份」中，可以手动备份或恢复服务器连接和可同步的应用设置，包括通用、列表、HTTP 连接提醒、播放、播放界面、手势、视频、音频、字幕和弹幕设置。电视端还会备份网络代理设置。iPhone 和 iPad 默认使用 iCloud，也可以改用 Google Drive 或 WebDAV。Apple TV 支持 iCloud 和 WebDAV，会保留之前选中的备份位置。Android 默认使用 Google Drive，也可以改用 WebDAV。iPhone、iPad 和 Apple TV 使用同一 Apple 账号和加密口令时，可以从同一份 iCloud 备份恢复。跨 Apple 和 Android 设备可以使用 WebDAV。恢复不含应用设置的旧备份时，只会合并服务器连接，并保留本机设置。
 
 iCloud 会把加密快照保存在用户的 CloudKit 私有数据库中，用记录版本检查并发更新。Google Drive 使用应用专属的隐藏目录 `appDataFolder`，每次手动备份都会新增一份快照。恢复时可以按时间选择，多台设备同时上传的快照也能分别找回。WebDAV 使用与桌面客户端兼容的 `myjellyfinclient-servers-v1.json` 文件，并通过强 ETag 条件写入防止并发覆盖。各存储位置共用 PBKDF2-SHA256（600,000 次迭代）和 AES-256-GCM 密文格式。
 

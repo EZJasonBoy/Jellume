@@ -246,12 +246,12 @@ void main() {
         expect(settings, hasLength(apple ? 46 : 51));
         expect(settings[networkSetting], isFalse);
         expect(
-          objects(described['高级设置']).any((f) => f['key'] == networkSetting),
-          isTrue,
-        );
-        expect(
-          objects(described['弹幕']).any((f) => f['key'] == networkSetting),
-          isFalse,
+          [
+            for (final group in described.entries)
+              for (final field in objects(group.value))
+                if (field['key'] == networkSetting) (group.key, field['title']),
+          ],
+          [('网络设置', 'HTTP 连接提醒')],
         );
         expect(settings[customUserAgentSetting], isEmpty);
         expect(

@@ -149,7 +149,9 @@ Jellume uses Trakt but is not endorsed or certified by Trakt.
 
 ## Connections, backup and privacy
 
-Media server, WebDAV and custom danmaku API addresses default to HTTPS. Public IPs and all hostnames, including `localhost`, require HTTPS. Explicit HTTP is available only for literal private IPv4, IPv6 ULA or loopback addresses. HTTP exposes credentials and content to interception. Check the destination before accepting the risk. Toggle **Settings → General → Advanced → Network** (off by default; also under **Advanced** in TV remote configuration) to require a confirmation prompt before using unencrypted HTTP connections across media servers, WebDAV, custom danmaku APIs and TV remote setup; when enabled, restored HTTP connections also require fresh confirmation.
+Media server, WebDAV and custom danmaku API addresses default to HTTPS. Public IPs and all hostnames, including `localhost`, require HTTPS. Explicit HTTP is available only for literal private IPv4, IPv6 ULA or loopback addresses. HTTP exposes credentials and content to interception. Check the destination before accepting the risk.
+
+On phones, tablets, TVs and the paired browser, open **Settings → Network settings → HTTP connection warning**. This switch is off by default. Turn it on to require confirmation before using unencrypted HTTP for media servers, WebDAV, custom danmaku APIs and TV remote setup. Restoring or switching to an HTTP connection you haven’t approved on this device also prompts for confirmation. On TVs and in the paired browser, the same page includes independent proxy controls.
 
 Connections, tokens and device identities use platform secure storage. General preferences use SharedPreferences. Jellume does not save media login passwords, WebDAV passwords or backup passphrases. It uses system TLS validation and keeps media server credentials off external resource requests. Avoid sharing playback URLs because some contain tokens.
 
@@ -173,7 +175,7 @@ To configure a TV from a paired phone, use **Settings → Network settings** in 
 
 ### Encrypted backups
 
-Open **Settings → General → Cloud backup** to preview, back up or restore connections and supported settings.
+Open **Settings → General → Cloud backup** to preview, back up or restore connections and supported settings. All platforms back up the HTTP connection warning preference. TVs also back up proxy settings.
 
 | Platform | Backup destinations |
 | --- | --- |

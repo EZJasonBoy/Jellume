@@ -38,6 +38,7 @@ const _sections = [
   <String, (String, IconData)>{
     'general': ('通用', CupertinoIcons.slider_horizontal_3),
     'list': ('列表', CupertinoIcons.square_grid_2x2),
+    'network': ('网络设置', CupertinoIcons.globe),
   },
   {
     'playback': ('播放', CupertinoIcons.play_circle),
@@ -56,7 +57,6 @@ const _sections = [
 final settingGroups = Map<String, (String, IconData)>.unmodifiable({
   for (final section in _sections) ...section,
 });
-const _networkSettings = MapEntry('network', ('网络设置', CupertinoIcons.globe));
 
 class _SettingField extends StatefulWidget {
   final String value;
@@ -169,8 +169,6 @@ bool _supportsTouchControls(BuildContext context) =>
 
 bool _available(BuildContext context, String group) => switch (group) {
   'gesture' => _supportsTouchControls(context),
-  'network' =>
-    TvMode.isTelevision(context) && AppScope.read(context).supportsNetworkProxy,
   'video' => !TvMode.isAppleTv(context),
   _ => true,
 };
@@ -196,9 +194,6 @@ class SettingsPage extends StatelessWidget {
   Widget _tvGrid(BuildContext context) {
     final groups = [
       for (final entry in settingGroups.entries) ...[
-        if (entry.key == 'playback' &&
-            _available(context, _networkSettings.key))
-          _networkSettings,
         if (entry.key == 'about' && TvMode.isTelevision(context))
           const MapEntry('remote', ('远程配置', CupertinoIcons.qrcode)),
         if (_available(context, entry.key)) entry,
@@ -456,19 +451,12 @@ class _SettingsDetailState extends State<SettingsDetail> {
       Theme.of(context).textTheme.bodyMedium
           ?.copyWith(color: secondaryText(context), height: 1.5);
 
-  Widget toggle(
-    AppState app,
-    String key,
-    String title, [
-    String? subtitle,
-    Widget? leading,
-  ]) {
+  Widget toggle(AppState app, String key, String title, [String? subtitle]) {
     return _switchRow(
       title,
       app.flag(key),
       (next) => app.setSetting(key, next),
       subtitle,
-      leading,
     );
   }
 
@@ -477,7 +465,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
     bool value,
     ValueChanged<bool>? change, [
     String? subtitle,
-    Widget? leading,
   ]) {
     final label = Text(title, style: rowStyle);
     final description = subtitle == null
@@ -488,7 +475,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
         MediaQuery.disableAnimationsOf(context)) {
       return SwitchListTile.adaptive(
         activeTrackColor: Theme.of(context).colorScheme.primary,
-        secondary: leading,
         title: label,
         subtitle: description,
         value: value,
@@ -497,7 +483,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
     }
     return MergeSemantics(
       child: ListTile(
-        leading: leading,
         title: label,
         subtitle: description,
         enabled: change != null,
@@ -617,7 +602,8 @@ class _SettingsDetailState extends State<SettingsDetail> {
 
   int _proxyFieldRevision = 0;
 
-  _SettingSection _networkSection(AppState app) {
+  _SettingSection _proxySection() {
+    final app = AppScope.select(context, (s) => s.networkProxy)!;
     final saved = app.networkProxy;
     Future<void> save(String url, {ProxyType? type, bool? enabled}) async {
       try {
@@ -705,15 +691,23 @@ class _SettingsDetailState extends State<SettingsDetail> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.select(context, (s) => s.settings)!;
-    if (widget.group == 'network') {
-      AppScope.select(context, (s) => s.networkProxy);
-    }
     if (!_available(context, widget.group)) return const SizedBox.shrink();
     if (widget.group == 'ai') return AiSettingsPage(app: app);
     final appleTv = TvMode.isAppleTv(context);
     final touch = _supportsTouchControls(context);
     final List<_SettingSection> sections = switch (widget.group) {
-      'network' => [_networkSection(app)],
+      'network' => [
+        _SettingSection(context.tr('连接安全'), [
+          toggle(
+            app,
+            networkSetting,
+            context.tr('HTTP 连接提醒'),
+            context.tr('开启后，使用未加密 HTTP 连接前会弹窗提醒'),
+          ),
+        ]),
+        if (TvMode.isTelevision(context) && app.supportsNetworkProxy)
+          _proxySection(),
+      ],
       'about' => [
         _SettingSection('Jellume', [
           _infoRow('应用版本', 'version'),
@@ -795,13 +789,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
                 builder: (_) => const SettingsDetail(group: 'identity'),
               ),
             ),
-          ),
-          toggle(
-            app,
-            networkSetting,
-            context.tr('网络'),
-            context.tr('开启后，使用未加密 HTTP 连接前会弹窗提醒'),
-            const Icon(CupertinoIcons.globe),
           ),
         ]),
         _SettingSection(context.tr('设备之间'), [
@@ -1218,7 +1205,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
     };
     final title = context.tr(switch (widget.group) {
       'identity' => '客户端标识',
-      'network' => _networkSettings.value.$1,
       _ => settingGroups[widget.group]!.$1,
     });
     if (TvMode.isTelevision(context)) {

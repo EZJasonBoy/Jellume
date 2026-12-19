@@ -20,7 +20,7 @@ import 'package:jellume/ui/tv_mode.dart';
 import 'support/fixture_api.dart';
 
 void main() {
-  testWidgets('phones and tablets have no network proxy settings', (
+  testWidgets('mobile Network settings offer HTTP warnings only', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -39,16 +39,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('通用'), findsOneWidget);
       expect(find.text('列表'), findsOneWidget);
-      expect(find.text('网络设置'), findsNothing);
-      await tester.pumpWidget(
-        AppScope(
-          state: app,
-          child: const MaterialApp(home: SettingsDetail(group: 'network')),
-        ),
-      );
+      final network = find.text('网络设置');
+      expect(network, findsOneWidget);
+      await tester.tap(network);
       await tester.pumpAndSettle();
+      expect(find.text('HTTP 连接提醒'), findsOneWidget);
+      expect(find.text('代理类型'), findsNothing);
       expect(find.text('开启代理'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
+      await tester.tap(find.byType(GlassBackButton));
+      await tester.pumpAndSettle();
+      expect(network, findsOneWidget);
+      expect(find.byType(SettingsDetail), findsNothing);
     }
   });
 
@@ -249,6 +251,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('高级设置'), findsOneWidget);
+        expect(find.text('HTTP 连接提醒'), findsNothing);
         await tester.tap(entry);
         await tester.pumpAndSettle();
         final fields = find.byType(TextFormField);
@@ -360,7 +363,7 @@ void main() {
     },
   );
   testWidgets(
-    'network HTTP warning lives in General Advanced, defaults to off, persists, and controls HTTP prompts',
+    'HTTP warning in Network settings defaults to off, persists, and controls HTTP prompts',
     (tester) async {
       final previousOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
@@ -465,29 +468,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('网络'), findsNothing);
+      expect(find.text('HTTP 连接提醒'), findsNothing);
 
-      // Toggle in Settings → General → Advanced and verify persistence & reload.
       await tester.pumpWidget(
         AppScope(
           state: app,
-          child: const MaterialApp(home: SettingsDetail(group: 'general')),
+          child: const MaterialApp(home: SettingsDetail(group: 'network')),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('高级设置'), findsOneWidget);
-      final row = find.text('网络');
-      await tester.scrollUntilVisible(
-        row,
-        200,
-        scrollable: find
-            .descendant(
-              of: find.byType(CustomScrollView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.tap(row);
+      expect(find.text('网络设置'), findsOneWidget);
+      await tester.tap(find.text('HTTP 连接提醒'));
       await tester.pumpAndSettle();
       expect(app.flag(networkSetting), isTrue);
       expect(jsonDecode(prefs.getString('settings')!)[networkSetting], isTrue);
