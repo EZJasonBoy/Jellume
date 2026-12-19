@@ -108,6 +108,10 @@ try {
   const proxyType = page.getByRole('combobox', { name: '代理类型' });
   const proxyUrl = page.getByLabel('代理地址', { exact: true });
   const useProxy = page.getByLabel('开启代理', { exact: true });
+  const network = page.locator('details').filter({ has: proxyUrl });
+  const networkWarning = network.getByRole('checkbox', { name: 'HTTP 连接提醒', exact: true });
+  assert.equal(await networkWarning.isChecked(), false);
+  await networkWarning.check();
   assert.equal(await useProxy.isDisabled(), true);
   await proxyType.selectOption('socks5');
   await proxyUrl.fill('127.0.0.1:7890');
@@ -129,8 +133,7 @@ try {
   const identity = page.locator('details').filter({ has: ua });
   assert.equal(await identity.locator('select').count(), 0);
   assert.equal(await identity.getByRole('textbox').count(), 4);
-  const networkWarning = identity.getByRole('checkbox', { name: '网络', exact: true });
-  assert.equal(await networkWarning.isChecked(), false);
+  assert.equal(await identity.getByRole('checkbox').count(), 0);
   assert.match(await ua.getAttribute('placeholder'), /^Jellume\//);
   await ua.fill('无效');
   await tap('更多');
@@ -206,6 +209,8 @@ try {
   await tap('设置');
   if (!(await proxyUrl.isVisible())) await clickText('网络设置');
   assert.equal(await useProxy.isChecked(), true);
+  assert.equal(await networkWarning.isChecked(), true);
+  await networkWarning.uncheck();
   await proxyUrl.fill('');
   assert.equal(await useProxy.isDisabled(), true);
   if (!(await ua.isVisible())) await clickText('高级设置');
@@ -227,6 +232,7 @@ try {
   await tap('设置');
   if (!(await proxyUrl.isVisible())) await clickText('网络设置');
   assert.equal(await useProxy.isChecked(), true);
+  assert.equal(await networkWarning.isChecked(), true);
   assert.equal(await proxyUrl.inputValue(), media);
   if (!(await ua.isVisible())) await clickText('高级设置');
   assert.equal(await ua.inputValue(), 'TV/1.0 (Browser)');

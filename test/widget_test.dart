@@ -67,7 +67,7 @@ void main() {
       tester
           .widgetList<SettingsGroup>(find.byType(SettingsGroup))
           .map((group) => group.children.length),
-      [2, 3, 5, 1],
+      [3, 3, 5, 1],
     );
     final list = find.ancestor(
       of: find.text('关于'),

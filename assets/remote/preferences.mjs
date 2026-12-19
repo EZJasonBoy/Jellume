@@ -165,8 +165,7 @@ export function preferences(ui) {
     ui.changed();
   }
   search.oninput = filter;
-  for (const [name, specs] of Object.entries({ ...draft.fields, 网络设置: [], 'AI 配置': [] })) {
-    if (name === '网络设置' && !draft.proxy) continue;
+  for (const [name, specs] of Object.entries({ ...draft.fields, 'AI 配置': [] })) {
     const heading = t(name);
     const group = el('details', '', el('summary', '', icon(symbols[name]), heading, icon('next', 17)));
     group.open = ui.expanded?.has(name) ?? false;
@@ -179,7 +178,7 @@ export function preferences(ui) {
     };
     if (name === '弹幕') group.append(demo.screen);
     const boxes = specs.map((spec) => field(spec, values, change));
-    if (name === '网络设置') boxes.push(proxySettings(ui));
+    if (name === '网络设置' && draft.proxy) boxes.push(proxySettings(ui));
     if (name === 'AI 配置') boxes.push(aiSettings(ui));
     group.append(...boxes);
     if (name === '高级设置')
