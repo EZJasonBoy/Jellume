@@ -1,6 +1,19 @@
 MIT License
 
-Copyright (c) 2026 quietvoid
+dolby_vision 3.4.0  Copyright (c) 2026 quietvoid
+anyhow 1.0.105
+bitstream-io 4.10.0  Copyright (c) 2017 Brian Langenberger
+bitvec 1.1.1  Copyright (c) 2018 myrrlyn (Alexander Payne)
+bitvec_helpers 4.0.2  Copyright (c) 2026 quietvoid
+crc 3.4.0  Copyright (c) 2017 crc-rs Developers
+crc-catalog 2.5.0  Copyright (c) 2019 Akhil Velagapudi
+funty 2.0.0  Copyright (c) 2020 myrrlyn (Alexander Payne)
+memchr 2.8.4  Copyright (c) 2015 Andrew Gallant
+no_std_io2 0.9.4  Copyright (c) 2020-2021  Brendan Molloy <brendan@bbqsrc.net>
+radium 0.7.0  Copyright (c) 2019 kneecaw (Nika Layzell)
+tap 1.0.1  Copyright (c) 2017 Elliot Linder <darfink@gmail.com>
+tinyvec 1.13.3
+wyz 0.5.1  Copyright (c) 2018 myrrlyn (Alexander Payne)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

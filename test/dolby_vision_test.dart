@@ -142,7 +142,7 @@ Future<Uint8List> _read(
 }
 
 void main() {
-  test('MEL and FEL conversion rewrites the RPU and its checksum', () {
+  test('libdovi converts MEL and FEL to the reference 8.1 RPU', () {
     for (final input in [_mel, _fel]) {
       final copy = Uint8List.fromList(input);
       expect(profile81Rpu(copy), _p81);
@@ -157,6 +157,37 @@ void main() {
     }
     expect(() => profile81Rpu(_p81), throwsFormatException);
     expect(() => profile81Rpu(_mel.sublist(0, 30)), throwsFormatException);
+  });
+
+  test(
+    'native conversion accepts a bounded NAL view and owns no Dart memory',
+    () {
+      final source = Uint8List.fromList([0xff, ..._fel, ..._mel, 0xff]);
+      final original = Uint8List.fromList(source);
+      final split = 1 + _fel.length;
+      final first = profile81Rpu(Uint8List.sublistView(source, 1, split));
+      final second = profile81Rpu(
+        Uint8List.sublistView(source, split, source.length - 1),
+      );
+      expect(source, original);
+      expect(first, _p81);
+      second[0] ^= 1;
+      expect(first, _p81);
+      expect(source, original);
+    },
+  );
+
+  test('rejects raw, Annex B and oversized inputs before resuming', () {
+    for (final invalid in [
+      Uint8List(0),
+      Uint8List.sublistView(_mel, 2),
+      Uint8List.fromList([0, 0, 0, 1, ..._mel]),
+      Uint8List.fromList([0x7e, ..._mel.skip(1)]),
+      Uint8List.fromList([..._mel, ...List.filled(8193 - _mel.length, 0)]),
+    ]) {
+      expect(() => profile81Rpu(invalid), throwsFormatException);
+    }
+    expect(profile81Rpu(_mel), _p81);
   });
 
   test(
