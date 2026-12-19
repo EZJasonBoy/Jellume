@@ -34,7 +34,6 @@ class TvPreferences {
     ],
     '高级设置': [
       for (final field in IdentityField.values) _Field(field.key, field.label),
-      const _Field(networkSetting, '网络'),
     ],
     '列表': const [
       _Field(
@@ -56,6 +55,7 @@ class TvPreferences {
       _Field('previewTimePercent', '章节预览位置', min: 0, max: 100, unit: '%'),
       _Field('sortFoldersSeparately', '文件夹优先排序'),
     ],
+    '网络设置': const [_Field(networkSetting, 'HTTP 连接提醒')],
     '播放': [
       const _Field('resumeFromLastPosition', '从上次位置继续播放'),
       const _Field('smartContinuation', '智能续播与自动连播'),

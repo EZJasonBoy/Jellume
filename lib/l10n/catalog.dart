@@ -43,6 +43,8 @@ const messageCatalog = <String, List<String>>{
   ],
   '报告发送失败': ['Couldn’t send the report', '報告傳送失敗', 'レポートを送信できませんでした'],
   '网络设置': ['Network settings', '網路設定', 'ネットワーク設定'],
+  '连接安全': ['Connection security', '連線安全', '接続のセキュリティ'],
+  'HTTP 连接提醒': ['HTTP connection warning', 'HTTP 連線提醒', 'HTTP 接続の警告'],
   '网络代理': ['Network proxy', '網路代理', 'ネットワークプロキシ'],
   '代理类型': ['Proxy type', '代理類型', 'プロキシの種類'],
   '代理地址': ['Proxy URL', '代理位址', 'プロキシ URL'],
@@ -1145,7 +1147,6 @@ const messageCatalog = <String, List<String>>{
     '彈彈play 相容 API 位址',
     '弾弾play 互換 API アドレス',
   ],
-  '网络': ['Network', '網路', 'ネットワーク'],
   '开启后，使用未加密 HTTP 连接前会弹窗提醒': [
     'Ask for confirmation before using an unencrypted HTTP connection.',
     '開啟後，使用未加密 HTTP 連線前會彈窗提醒',

@@ -1,11 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/models.dart';
 import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
-import 'package:jellume/ui/theme.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,7 +42,7 @@ void main() {
   for (final appleTv in [false, true]) {
     final platform = appleTv ? 'Apple TV' : 'Android TV';
     testWidgets(
-      '$platform remote selects the proxy type, edits and toggles it',
+      '$platform remote controls HTTP warnings and the proxy independently',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = appleTv
@@ -73,6 +73,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final warning = find.widgetWithText(ListTile, 'HTTP 连接提醒');
         final picker = find.byKey(const ValueKey('setting/proxyType'));
         final input = find.byType(TvKeyboardTarget);
         final toggle = find.ancestor(
@@ -81,6 +82,12 @@ void main() {
         );
         const select = LogicalKeyboardKey.select;
         const down = LogicalKeyboardKey.arrowDown;
+        expect(hasFocus(warning), isTrue);
+        expect(app.flag(networkSetting), isFalse);
+        await press(tester, select);
+        expect(app.flag(networkSetting), isTrue);
+        expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+        await press(tester, down);
         expect(hasFocus(picker), isTrue);
         expect(tester.widget<ListTile>(toggle).enabled, isFalse);
         await press(tester, select);
@@ -125,6 +132,7 @@ void main() {
         await press(tester, down);
         await press(tester, select);
         expect(app.networkProxy.enabled, isTrue);
+        expect(app.flag(networkSetting), isTrue);
         await press(tester, select);
         expect(app.networkProxy.enabled, isFalse);
         await press(tester, LogicalKeyboardKey.arrowUp);
@@ -172,6 +180,14 @@ void main() {
         expect(app.networkProxy.enabled, isFalse);
         expect(app.networkProxy.url, isEmpty);
         expect(tester.widget<ListTile>(toggle).enabled, isFalse);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        expect(hasFocus(picker), isTrue);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        expect(hasFocus(warning), isTrue);
+        expect(warning.hitTestable(), findsOneWidget);
+        await press(tester, select);
+        expect(app.flag(networkSetting), isFalse);
+        expect(app.networkProxy.type, ProxyType.https);
       },
     );
 

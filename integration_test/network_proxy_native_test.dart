@@ -148,8 +148,16 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('网络设置'), findsNothing);
-        expect(find.text('Network settings'), findsNothing);
+        await tester.tap(find.text('网络设置'));
+        await tester.pumpAndSettle();
+        final warning = find.text('HTTP 连接提醒');
+        expect(warning, findsOneWidget);
+        expect(find.text('代理类型'), findsNothing);
+        expect(find.text('开启代理'), findsNothing);
+        await tester.tap(warning);
+        await tester.pumpAndSettle();
+        expect(saved.flag(networkSetting), isTrue);
+        expect(saved.networkProxy.matches(NetworkProxy.off), isTrue);
         return;
       }
       await saved.saveNetworkProxy(url, enabled: true);
