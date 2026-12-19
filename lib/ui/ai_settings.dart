@@ -370,7 +370,8 @@ class _ServiceEditorState extends State<_ServiceEditor> {
       controller: controller,
       enabled: !busy,
       obscureText: obscure,
-      enableSuggestions: false,
+      enableSuggestions: !password,
+      enableIMEPersonalizedLearning: false,
       autocorrect: false,
       decoration: InputDecoration(labelText: title),
     );
@@ -385,6 +386,7 @@ class _ServiceEditorState extends State<_ServiceEditor> {
                     controller: controller,
                     enabled: !busy,
                     obscureText: obscure,
+                    sensitive: password,
                     child: input,
                   )
                 : input,

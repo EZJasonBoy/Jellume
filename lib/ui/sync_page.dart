@@ -412,6 +412,7 @@ class _SyncPageState extends State<SyncPage> {
       controller: controller,
       keyboardType: keyboardType,
       obscureText: hidden,
+      sensitive: toggle != null,
       enabled: !busy,
       child: field,
     );

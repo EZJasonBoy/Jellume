@@ -25,6 +25,7 @@ import '../player/playback_window.dart';
 import 'components.dart';
 import 'ai_settings.dart';
 import 'artwork_cache_settings.dart';
+import 'badge_pack_settings.dart';
 import 'theme.dart';
 import 'settings_material.dart';
 import 'sync_page.dart';
@@ -140,7 +141,7 @@ class _SettingFieldState extends State<_SettingField> {
       focusNode: focus,
       keyboardType: widget.keyboardType,
       autocorrect: false,
-      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
       smartDashesType: SmartDashesType.disabled,
       smartQuotesType: SmartQuotesType.disabled,
       decoration: widget.decoration,
@@ -888,6 +889,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
           ),
         ]),
         _SettingSection(context.tr('图片缓存'), [const ArtworkCacheSettings()]),
+        _SettingSection(context.tr('资源徽章'), [BadgePackSettings(app.badges)]),
         _SettingSection(context.tr('媒体展示'), [
           toggle(app, 'thumbnailFill', context.tr('缩略图铺满')),
           toggle(

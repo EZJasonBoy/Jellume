@@ -65,6 +65,7 @@ Future<void> main() async {
     ),
   );
   await app.load();
+  await app.badges.restore();
   runApp(JellumeApp(app: app, television: androidTv, appleTv: isAppleTv));
 }
 

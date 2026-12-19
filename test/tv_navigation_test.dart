@@ -407,6 +407,7 @@ void main() {
         matching: find.byType(TextField),
       );
       expect(tester.widget<TextField>(editor).obscureText, isTrue);
+      expect(tester.widget<TextField>(editor).enableSuggestions, isFalse);
       await tester.enterText(editor, 'test');
       if (provider == 'webDav') {
         await _key(tester, LogicalKeyboardKey.arrowDown);

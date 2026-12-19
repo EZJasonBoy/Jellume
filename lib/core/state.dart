@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'api.dart';
+import 'badge_pack.dart';
 import 'client_identity.dart';
 import 'error_reports.dart';
 import 'models.dart';
@@ -24,6 +25,7 @@ class AppState extends ChangeNotifier {
   final bool supportsNetworkProxy;
   final FlutterSecureStorage secure;
   late final TraktCoordinator trakt;
+  late final badges = BadgePack(secure);
   List<Server> servers = [];
   String? activeId;
   int revision = 0;
@@ -137,6 +139,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _aiScope.cancel();
+    badges.dispose();
     trakt.dispose();
     for (final api in _apis.values) {
       api.close();

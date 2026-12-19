@@ -8,6 +8,8 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as liquid;
 
 import '../l10n/strings.dart';
 import '../core/api.dart';
+import '../core/badge_pack.dart';
+import 'source_badge.dart';
 import '../core/continuation.dart';
 import '../core/models.dart';
 import '../core/pagination.dart';

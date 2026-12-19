@@ -1,28 +1,5 @@
 part of 'detail.dart';
 
-const _badgeFiles = {
-  '8K': '8k',
-  '4K': '4k',
-  '1440p': '1440p',
-  '1080p': '1080p',
-  '720p': '720p',
-  '576p': '576p',
-  '480p': '480p',
-  'Dolby Vision': 'dolby-vision',
-  'HDR10+': 'hdr10plus',
-  'HDR10': 'hdr10',
-  'HDR': 'hdr',
-  'HLG': 'hlg',
-  'SDR': 'sdr',
-  'Dolby Atmos': 'atmos',
-  'Dolby TrueHD': 'truehd',
-  'Dolby Digital': 'dd',
-  'Dolby Digital Plus': 'ddp',
-  'AAC': 'aac',
-  'FLAC': 'flac',
-  'DTS': 'dts',
-};
-
 class _SourceList extends StatefulWidget {
   final MediaItem item;
   final String? selected;
@@ -316,13 +293,8 @@ class _SourceSpecs extends StatelessWidget {
             runSpacing: 6,
             children: [
               for (final label in labels)
-                if (_badgeFiles[label] case final file?)
-                  Image.asset(
-                    'assets/badges/$file.webp',
-                    height: MediaQuery.textScalerOf(context).scale(21),
-                    semanticLabel: label,
-                    errorBuilder: (_, _, _) => Text(label),
-                  )
+                if (badgeFiles.containsKey(label))
+                  SourceBadge(label, AppScope.read(context).badges)
                 else
                   Text(label, style: style),
             ],

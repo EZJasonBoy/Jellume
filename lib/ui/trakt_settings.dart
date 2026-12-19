@@ -206,7 +206,7 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
     final field = TextField(
       controller: _client,
       autocorrect: false,
-      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
       decoration: const InputDecoration(labelText: 'Trakt Client ID'),
       onSubmitted: (_) => _connect(),
     );

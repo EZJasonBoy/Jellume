@@ -263,6 +263,7 @@ void main() {
           final input = tester.widget<TextField>(
             find.byType(TextField).at(index),
           );
+          expect(input.enableSuggestions, isTrue);
           expect(input.decoration!.labelText, setting.label);
           expect(input.decoration!.hintText, setting.fallback);
           expect(input.controller!.text, isEmpty);

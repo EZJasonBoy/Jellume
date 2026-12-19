@@ -562,6 +562,7 @@ class TvKeyboardTarget extends StatelessWidget {
     this.keyboardType,
     this.inputFormatters,
     this.obscureText = false,
+    this.sensitive = false,
     this.enabled = true,
     this.onSubmitted,
     this.validator,
@@ -572,7 +573,8 @@ class TvKeyboardTarget extends StatelessWidget {
   final Widget child;
   final TextInputType? keyboardType;
   final List<TextInputFormatter>? inputFormatters;
-  final bool obscureText, enabled;
+  // A revealed password or API key is still sensitive.
+  final bool obscureText, sensitive, enabled;
   final ValueChanged<String>? onSubmitted;
   final String? Function(String)? validator;
 
@@ -586,6 +588,7 @@ class TvKeyboardTarget extends StatelessWidget {
         keyboardType: keyboardType,
         inputFormatters: inputFormatters,
         obscureText: obscureText,
+        sensitive: sensitive || obscureText,
         validator: validator,
       ),
     );
@@ -609,13 +612,14 @@ class _TvKeyboardDialog extends StatefulWidget {
     required this.keyboardType,
     required this.inputFormatters,
     required this.obscureText,
+    required this.sensitive,
     required this.validator,
   });
 
   final String label, initialValue;
   final TextInputType? keyboardType;
   final List<TextInputFormatter>? inputFormatters;
-  final bool obscureText;
+  final bool obscureText, sensitive;
   final String? Function(String)? validator;
 
   @override
@@ -667,7 +671,9 @@ class _TvKeyboardDialogState extends State<_TvKeyboardDialog> {
           inputFormatters: widget.inputFormatters,
           obscureText: widget.obscureText,
           autocorrect: false,
-          enableSuggestions: false,
+          // Android maps disabled suggestions to a visible-password input.
+          enableSuggestions: !widget.sensitive,
+          enableIMEPersonalizedLearning: false,
           textInputAction: TextInputAction.done,
           decoration: InputDecoration(errorText: error, errorMaxLines: 4),
           onChanged: (_) {

@@ -444,7 +444,10 @@ class _ServerFormState extends State<ServerForm> {
       enabled: !busy,
       keyboardType: keyboardType,
       obscureText: obscureText,
-      autocorrect: keyboardType != TextInputType.url && controller != username,
+      enableSuggestions: controller != password,
+      autocorrect: controller != password &&
+          keyboardType != TextInputType.url &&
+          controller != username,
       decoration: decoration,
       autovalidateMode: controller == address && widget.existing?.blockedHttp == true
           ? AutovalidateMode.always
@@ -459,6 +462,7 @@ class _ServerFormState extends State<ServerForm> {
       enabled: !busy,
       keyboardType: keyboardType,
       obscureText: obscureText,
+      sensitive: controller == password,
       child: field,
     );
   }

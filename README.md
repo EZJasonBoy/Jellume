@@ -76,6 +76,12 @@ The **Direct** Android build can check for updates under **About**. It compares 
 
 ## Watching your library
 
+### Source badges
+
+Open **Settings → Lists → Source badges**. Obsidian works offline out of the box. Choose Obsidian, Prism, Neon, Cinema or Liquid, or enter a custom Nuvio pack URL. Select **Save and preload** to download or refresh the icons. Jellume matches enabled entries in `filters` by `id` or `name` and reads `imageURL`. It also accepts a simple map such as `{"4K":"4k.webp","HDR10":"hdr10.png"}`. Relative paths resolve against the JSON URL.
+
+Use HTTPS or a local IP address over HTTP. Only the 20 supported badge types are eligible. The JSON file and each static image are limited to 1 MiB each, with images up to 2048 × 1024. A failed refresh leaves the previous pack active. Detail pages use local files and fall back to bundled artwork for missing icons. The URL and images stay on this device. If tvOS clears its cache, preload again. **Restore built-in badges** removes the downloaded pack.
+
 ### Browse and organize
 
 Swipe through up to ten featured titles or use Left and Right on a TV remote. Long-press a favorite on Home to remove it or change its watched status. History groups episodes by series and shows the last episode you watched. Open a series to see individual episodes.

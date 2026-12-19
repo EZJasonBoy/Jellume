@@ -191,6 +191,13 @@ void main() {
       await tester.enterText(fields.at(1), 'https://example.invalid/v1');
       expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
       await tester.enterText(fields.at(2), 'synthetic');
+      for (final i in [0, 1, 2, 3]) {
+        expect(tester.widget<TextField>(fields.at(i)).enableSuggestions, i != 2);
+      }
+      await tester.tap(find.byTooltip('显示或隐藏密钥'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(fields.at(2)).obscureText, isFalse);
+      expect(tester.widget<TextField>(fields.at(2)).enableSuggestions, isFalse);
       await tester.enterText(fields.at(3), 'test-model');
       await tester.ensureVisible(find.text('保存'));
       await tester.pumpAndSettle();
