@@ -18,7 +18,13 @@ enum DecoderMode {
   software,
 }
 
-enum PlaybackRecovery { avPlayerToMpv, software, alternateAudio }
+enum PlaybackRecovery {
+  avPlayerToMpv,
+  software,
+  alternateAudio,
+  profile81,
+  hdr10,
+}
 
 /// One per user-initiated open. Internal retries enrich the same attempt.
 /// Raw player logs, error strings, item identities and URIs are never inputs.

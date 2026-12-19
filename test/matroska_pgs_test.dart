@@ -211,6 +211,21 @@ void main() {
     expect(track.at(1100)?.data, clear);
   });
 
+  test('reopening at a known cluster preserves a PGS cue until its clear', () {
+    final track = MatroskaPgs()..selected = 3;
+    final clear = _display(count: 0);
+    final cluster = _cluster(5005, _block(3, 745, clear));
+    track.range(0)!([
+      ..._track(3),
+      ..._cluster(4000, _block(3, 0, _display())),
+      ...cluster,
+    ]);
+    track.range(500)!(cluster);
+    expect(track.at(5005)?.startMs, 4000);
+    expect(track.at(5749)?.startMs, 4000);
+    expect(track.at(5750)?.data, clear);
+  });
+
   test('seek requests do not leak a cue across an unseen clear or poison an independent range', () {
     final track = MatroskaPgs()..selected = 3;
     final open = track.range(0)!;

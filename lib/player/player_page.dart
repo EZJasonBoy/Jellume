@@ -27,6 +27,7 @@ import 'danmaku.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
 import 'episode_list.dart';
+import 'matroska_dolby_vision.dart';
 import 'session.dart';
 import 'segment_button.dart';
 import 'queue.dart';

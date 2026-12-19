@@ -211,6 +211,10 @@ On some 4K TVs, Android gives apps a 1080p UI. With hardware decoding and direct
 
 Text subtitles and common Blu-ray PGS subtitles can overlay the video without reducing its resolution. The PGS overlay reads embedded MKV tracks and external SUP files up to 16 MiB. A TV needs a system file picker for local imports. Server-hosted SUP files require an accessible download URL. Complex PGS compositions, other bitmap formats and failed direct output can switch playback to the texture renderer for the rest of the session. The switch may briefly interrupt playback. This renderer also handles live streams and transcoded video. It fits the picture to the UI, up to 1080p on the test TV.
 
+On physical Android TVs with hardware decoding enabled, Jellume plays the original Dolby Vision Profile 7 file first. If the video decoder fails and the video track stops, Jellume can retry in Profile 8.1 and then HDR10. To switch manually, open **Playback settings → Try Dolby Vision 8.1 compatibility mode**. Choose **Restore the original Dolby Vision 7 stream** to switch back. Each switch briefly interrupts playback and applies only to the current source.
+
+This option requires a directly playable MKV with one unencrypted HEVC video track carrying both layers and Profile 7 metadata with HDR10 compatibility ID 6. The TV removes the enhancement layer, converts the dynamic metadata (RPU) for 8.1 and keeps the original 4K base layer, audio and subtitles. HDR10 also drops the RPU. The server only supplies the original file. Neither retry requests transcoding, changes the file or reduces the network bitrate. The extra image detail of a full enhancement layer (FEL) is lost. Existing Profile 8 files, live streams and fixed-bitrate playback use their usual paths.
+
 An isolated ARMv7 release build played synthetic clips from a local server on a Xiaomi MiTV-MFZP0. SurfaceFlinger reported a 3840×2160 video layer alongside the 1920×1080 UI. The following figures include startup and use mpv’s video output drop counter.
 
 | Video | Video bitrate | Frame rate | Subtitles | Duration | Dropped / total frames |
@@ -228,7 +232,15 @@ An isolated ARMv7 release build played synthetic clips from a local server on a 
 
 The 288 s clip dropped one frame at startup. AV1 took about 0.6 s between the first two frames. Switching repeatedly between PGS and SRT while paused preserved the playback position, though SRT sometimes appeared late.
 
-The HEVC Main 10 clips used BT.2020/PQ and mono DTS. The dual-layer Dolby Vision clips used a minimal enhancement layer (MEL) and a default mono DTS-HD MA track at 48 kHz and 24 bits. The TV used `OMX.MTK.VIDEO.DECODER.HEVC`. These tests do not establish whether the panel activated HDR or Dolby Vision, or whether the TV output lossless audio. Full enhancement layers (FEL), original discs and other TVs remain untested.
+The HEVC Main 10 clips used BT.2020/PQ and mono DTS. The dual-layer Dolby Vision clips in the table used a minimal enhancement layer (MEL) and a default mono DTS-HD MA track at 48 kHz and 24 bits.
+
+In a separate run on the same TV, the client converted Profile 7.6 MKVs to 8.1 during playback. The 60.0 Mbps MEL clip ran for 288 s (6,912 frames), and the 94.3 Mbps MEL and 67.5 Mbps simulated FEL clips ran for 24 s each. All three kept 3840×2160 video and PGS. Both mpv drop counters stayed at zero when replaying from the beginning after the switch. Switching took about one second. On the long clip, SurfaceFlinger recorded a maximum frame interval of 71.9 ms after the first second.
+
+When the initial Profile 7 decoder was forced to fail, automatic 8.1 recovery kept 4K and PGS. The 288 s clip dropped 2 of 6,912 frames at startup and the 94.3 Mbps clip dropped 1 of 576. Neither dropped another frame or reported a decoder drop. Switching between the original and 8.1 with the remote while paused preserved the position and the current PGS cue.
+
+Forcing two decoder initialization failures triggered both local retries in order. The server received one playback negotiation and only static video requests for that session. The app used `OMX.MTK.VIDEO.DECODER.HEVC` for both the original and converted streams.
+
+In a separate MediaCodec test, Android reported no matching Dolby Vision Profile 7 decoder. The TV’s `OMX.dolby.vision.dvhe.st.decoder` decoded all 36 frames of a 4K sample converted to 8.1 by the TV client. The HEVC decoder also decoded both versions. Successful playback alone cannot show whether the TV processed the original enhancement layer or switched the panel to Dolby Vision or HDR. Lossless audio output, commercial FEL content and other TVs remain unverified.
 
 ### Apple TV
 

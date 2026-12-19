@@ -20,6 +20,7 @@ void main() {
           PlayerLog(prefix: prefix, level: level, text: text),
         );
     expect(matches('vd', 'Could not open codec.'), isTrue);
+    expect(matches('cplayer', 'Could not initialize video chain.'), isTrue);
     expect(matches('ffmpeg/video', 'MediaCodec failure'), isTrue);
     expect(matches('ffmpeg/video', 'VideoToolbox failure'), isTrue);
     expect(matches('vd', 'fallback complete', 'info'), isFalse);
@@ -27,6 +28,34 @@ void main() {
     expect(matches('stream', 'HTTP 403'), isFalse);
     expect(matches('ffmpeg/video', 'corrupt packet'), isFalse);
     expect(matches('cplayer', 'Failed to open file'), isFalse);
+  });
+
+  test('only original MKV HEVC sources are eligible for a Profile 7 probe', () {
+    final video = <String, dynamic>{'Type': 'Video', 'Codec': 'HEVC'};
+    final media = <String, dynamic>{
+      'Container': 'mkv',
+      'MediaStreams': [video],
+    };
+    bool canProbe() => canProbeProfile7(media, transcode: false);
+    expect(canProbe(), isTrue);
+    video['DvProfile'] = 7;
+    expect(canProbe(), isTrue);
+    video['DvProfile'] = '7.6';
+    expect(canProbe(), isTrue);
+    expect(canProbeProfile7(media, transcode: true), isFalse);
+    media['LiveStreamId'] = 'live';
+    expect(canProbe(), isFalse);
+    media.remove('LiveStreamId');
+    for (final profile in [5, 8, '8.1']) {
+      video['DvProfile'] = profile;
+      expect(canProbe(), isFalse);
+    }
+    video.remove('DvProfile');
+    media['Container'] = 'mp4';
+    expect(canProbe(), isFalse);
+    media['Container'] = 'matroska';
+    video['Codec'] = 'h264';
+    expect(canProbe(), isFalse);
   });
 
   test('only final output rejection is a failure candidate', () {

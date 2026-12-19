@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/network_policy.dart';
 import '../core/network_proxy.dart';
 import 'hls_routes.dart';
+import 'matroska_dolby_vision.dart';
 import 'tv_disk_cache.dart';
 
 typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
@@ -49,6 +50,7 @@ class MediaRelay {
   final _clients = <HttpClient>{};
   final void Function(String)? onDiagnostic;
   final MediaRangeObserver? _inspectRange;
+  final MatroskaDolbyVision? _dolby;
   int _gets = 0, _heads = 0, _denied = 0;
   int? _httpStatus;
   String? _transportError;
@@ -77,6 +79,7 @@ class MediaRelay {
     TvDiskCache? cache,
     bool hls = false,
     MediaRangeObserver? inspectRange,
+    MatroskaDolbyVision? dolbyVision,
     Duration rangeIdleTimeout = const Duration(seconds: 8),
   }) : this._(
          api,
@@ -91,6 +94,7 @@ class MediaRelay {
          null,
          hls: hls,
          inspectRange: inspectRange,
+         dolbyVision: hls || cache != null ? null : dolbyVision,
        );
 
   MediaRelay.forPeer(
@@ -126,7 +130,9 @@ class MediaRelay {
     this._remainingBytes, {
     bool hls = false,
     this._inspectRange,
-  }) : _hls = hls ? HlsRoutes() : null,
+    MatroskaDolbyVision? dolbyVision,
+  }) : _dolby = dolbyVision,
+       _hls = hls ? HlsRoutes() : null,
        extension = string(media['Container']).split(',').first.toLowerCase(),
        mime = switch (string(media['Container'])
            .split(',')
@@ -176,6 +182,7 @@ class MediaRelay {
 
   Future<void> _serve(HttpRequest incoming) async {
     final out = incoming.response;
+    final revision = _dolby?.revision;
     HttpClient? upstream;
     var downstreamClosed = false;
     try {
@@ -244,10 +251,22 @@ class MediaRelay {
         out.statusCode = HttpStatus.badRequest;
         return;
       }
+      final dolby = _dolby;
+      // A bounded probe may end in the middle of an RPU. Read through the
+      // enclosing block, then stop the upstream subscription at the boundary.
+      final requestedEnd =
+          dolby != null &&
+              dolby.mode != DolbyVisionMode.original &&
+              incoming.method == 'GET' &&
+              requested != null
+          ? int.tryParse(requested[2]!)
+          : null;
       final response = await _openMedia(
         client,
         incoming,
-        sampling ? range : null,
+        requestedEnd != null
+            ? 'bytes=${requested![1]}-'
+            : (sampling ? range : null),
       );
       if (_hls != null &&
           (child?.playlist ?? true) &&
@@ -313,6 +332,24 @@ class MediaRelay {
         final value = response.headers.value(key);
         if (value != null) out.headers.set(key, value);
       }
+      int? limit;
+      if (requestedEnd != null && response.statusCode == 206) {
+        final actual = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
+            .firstMatch(response.headers.value('content-range') ?? '');
+        if (actual == null || actual[1] != requested![1]) {
+          throw const HttpException('Invalid original media range');
+        }
+        final start = int.parse(actual[1]!);
+        if (requestedEnd < start) throw const FormatException();
+        if (requestedEnd < int.parse(actual[2]!)) {
+          limit = requestedEnd - start + 1;
+          out.contentLength = limit;
+          out.headers.set(
+            'content-range',
+            'bytes $start-$requestedEnd/${actual[3]}',
+          );
+        }
+      }
       if (_hls == null &&
           (out.headers.contentType == null ||
               out.headers.contentType?.mimeType ==
@@ -326,9 +363,30 @@ class MediaRelay {
         final bytes = sampling
             ? response.timeout(_rangeIdleTimeout)
             : _mediaBytes(client, incoming, response, () => downstreamClosed);
-        final inspect = _rangeInspector(response);
+        final offset = dolby == null && _inspectRange == null
+            ? null
+            : _responseOffset(response);
+        final inspect = offset == null ? null : _inspectRange?.call(offset);
+        var stream = rejectNestedPlaylist(bytes);
+        if (dolby != null) {
+          if (dolby.revision != revision ||
+              (offset == null && dolby.mode != DolbyVisionMode.original)) {
+            throw const HttpException('Stale or invalid media range');
+          }
+          if (offset != null) {
+            stream = dolby.transform(
+              stream,
+              offset,
+              cancelled: () =>
+                  downstreamClosed ||
+                  _closed ||
+                  incoming.connectionInfo == null,
+            );
+          }
+          if (limit != null) stream = _takeBytes(stream, limit);
+        }
         await out.addStream(
-          rejectNestedPlaylist(bytes).map((chunk) {
+          stream.map((chunk) {
             if (sampling) {
               _remainingBytes = _remainingBytes! - chunk.length;
               if (_remainingBytes! < 0) throw const FormatException();
@@ -343,7 +401,10 @@ class MediaRelay {
       }
     } catch (error) {
       // A seek or decoder teardown also cancels the upstream socket.
-      if (!_closed && !downstreamClosed) {
+      if (!_closed &&
+          !downstreamClosed &&
+          revision == _dolby?.revision &&
+          error is! DolbyVisionFormatException) {
         _transportError = switch (error) {
           TimeoutException() => 'timeout',
           HandshakeException() => 'TLS',
@@ -368,16 +429,27 @@ class MediaRelay {
     }
   }
 
+  static Stream<List<int>> _takeBytes(
+    Stream<List<int>> stream,
+    int length,
+  ) async* {
+    await for (final chunk in stream) {
+      if (chunk.length >= length) {
+        yield chunk.length == length ? chunk : chunk.sublist(0, length);
+        return;
+      }
+      length -= chunk.length;
+      yield chunk;
+    }
+  }
+
   // Observe exactly what reaches mpv, including a validated continuation of
   // an interrupted GET. Never concatenate independent seek or index requests.
-  void Function(List<int>)? _rangeInspector(HttpClientResponse response) {
-    final inspect = _inspectRange;
-    if (inspect == null) return null;
-    if (response.statusCode == HttpStatus.ok) return inspect(0);
+  int? _responseOffset(HttpClientResponse response) {
+    if (response.statusCode == HttpStatus.ok) return 0;
     final range = response.headers.value('content-range') ?? '';
     final start = RegExp(r'^bytes (\d+)-').firstMatch(range);
-    final offset = int.tryParse(start?[1] ?? '');
-    return offset == null ? null : inspect(offset);
+    return int.tryParse(start?[1] ?? '');
   }
 
   // Only resume known byte ranges. A server ignoring Range must never make
@@ -503,6 +575,7 @@ class MediaRelay {
 
   void close() {
     _closed = true;
+    _dolby?.onInvalid = null;
     unawaited(_cache?.close());
     for (final client in _clients) {
       AppNetwork.closeMedia(client);

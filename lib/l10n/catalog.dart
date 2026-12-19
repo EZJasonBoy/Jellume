@@ -1317,6 +1317,22 @@ const messageCatalog = <String, List<String>>{
   '章节': ['Chapters', '章節', 'チャプター'],
   '章节 {0}': ['Chapter {0}', '章節 {0}', 'チャプター {0}'],
   '媒体版本与码率': ['Media version and bitrate', '媒體版本與位元率', 'メディアバージョンとビットレート'],
+  '尝试 Dolby Vision 8.1 兼容播放': [
+    'Try Dolby Vision 8.1 compatibility mode',
+    '嘗試 Dolby Vision 8.1 相容播放',
+    'Dolby Vision 8.1 互換再生を試す',
+  ],
+  '恢复 Dolby Vision 7 原片': [
+    'Restore the original Dolby Vision 7 stream',
+    '恢復 Dolby Vision 7 原片',
+    '元の Dolby Vision 7 に戻す',
+  ],
+  '仅本次播放，在电视上移除增强层': [
+    'Remove the enhancement layer on this TV for this playback only',
+    '僅本次播放，在電視上移除增強層',
+    '今回の再生に限り、テレビ側で拡張レイヤーを除去します',
+  ],
+  '当前码流 · {0}': ['Current stream · {0}', '目前串流 · {0}', '現在のストリーム · {0}'],
   '原始版本': ['Original version', '原始版本', 'オリジナル版'],
   '原画 · 直接播放': ['Original · Direct play', '原畫 · 直接播放', 'オリジナル · ダイレクト再生'],
   '{0} Mbps · 服务器转码': [

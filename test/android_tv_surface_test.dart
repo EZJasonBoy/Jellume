@@ -29,6 +29,8 @@ void main() {
       'av01',
       'avc1',
       'hvc1',
+      'dvhe',
+      'dvh1',
       'vp09',
     ]) {
       expect(tvSurfacePlan(_source({'Codec': codec}), _ui), (
@@ -87,6 +89,37 @@ void main() {
     scope.cancel();
     await surface.close();
   });
+
+  test(
+    'a PGS event from a rejected file keeps the 4K surface for a retry',
+    () async {
+      final ready = surface.prepare(_plan, scope);
+      final lease = surface.attach(21);
+      await ready;
+      const codec = 'hdmv_pgs_subtitle';
+      // The file closed just after mpv reported the subtitle codec.
+      await surface.selectSubtitle(codec);
+      expect(surface.active, isTrue);
+      read = (key) async => switch (key) {
+        'current-tracks/sub/codec' => codec,
+        'idle-active' => 'yes',
+        _ => '',
+      };
+      await surface.selectSubtitle(codec);
+      expect(surface.attached, isTrue);
+      expect(calls, isNot(contains('wid=0')));
+      // An active file with an unsupported track still needs the texture.
+      read = (key) async => switch (key) {
+        'current-tracks/sub/codec' => codec,
+        'current-tracks/sub/src-id' => '7',
+        'demuxer-start-time' => '0',
+        _ => '',
+      };
+      await surface.selectSubtitle(codec);
+      await lease;
+      expect(surface.active, isFalse);
+    },
+  );
 
   test(
     'a late bitmap track lookup cannot replace text or switch outputs',

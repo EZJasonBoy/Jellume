@@ -171,6 +171,7 @@ extension _PlayerPageOptions on _PlayerPageState {
 
   List<Widget> _moreOptions(BuildContext sheet) {
     final s = session!;
+    final generation = s.mediaGeneration;
     final state = s.player.state;
     final subtitleButton = playbackSubmenu(
       CupertinoIcons.captions_bubble,
@@ -238,6 +239,33 @@ extension _PlayerPageOptions on _PlayerPageState {
         context.tr('媒体版本与码率'),
         (trigger) => menus.versions(trigger),
       ),
+      if (s.dolbyVisionMode case final mode? when !state.completed)
+        ListTile(
+          key: const ValueKey('dolby-vision-compatibility'),
+          leading: const Icon(Icons.hdr_on),
+          title: Text(
+            mode == DolbyVisionMode.original
+                ? context.tr('尝试 Dolby Vision 8.1 兼容播放')
+                : context.tr('恢复 Dolby Vision 7 原片'),
+          ),
+          subtitle: Text(
+            mode == DolbyVisionMode.original
+                ? context.tr('仅本次播放，在电视上移除增强层')
+                : context.tr('当前码流 · {0}', [
+                    mode == DolbyVisionMode.profile81
+                        ? 'Dolby Vision 8.1'
+                        : 'HDR10',
+                  ]),
+          ),
+          onTap: _canControlPlayback
+              ? () => _afterMenu(sheet, () async {
+                  if (s.mediaGeneration == generation &&
+                      s.dolbyVisionMode == mode) {
+                    await s.toggleDolbyVision();
+                  }
+                })
+              : null,
+        ),
       if (s.app.flag('skipSegmentButton') &&
           s.app.active == s.server &&
           s.seasonKey != null)

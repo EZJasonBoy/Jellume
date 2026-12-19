@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'matroska_ebml.dart';
 import 'pgs_packets.dart';
 
 /// Retains compressed PGS display sets only. Each HTTP range has its own EBML
@@ -72,25 +73,11 @@ class MatroskaPgs {
   }
 }
 
-int _length(int first) {
-  if (first == 0) throw const FormatException();
-  return 9 - first.bitLength;
-}
-
-int _uint(List<int> data, int start, int length, {bool vint = false}) {
-  if (length < 1 || length > 8) throw const FormatException();
-  var n = data[start];
-  if (vint) n &= 0xff >> length;
-  for (var i = 1; i < length; i++) {
-    n = (n << 8) | data[start + i];
-  }
-  return n;
-}
-
 class _MkvRange {
   _MkvRange(this._owner, int offset) : _fromStart = offset == 0;
   final MatroskaPgs _owner;
   final bool _fromStart;
+  final _lastCue = <int, int>{};
   bool _first = true;
   bool _firstCluster = true;
   final _header = Uint8List(12);
@@ -108,13 +95,13 @@ class _MkvRange {
       while (i < chunk.length && !_done) {
         if (_remaining == 0) {
           _header[_used++] = chunk[i++];
-          final idSize = _length(_header[0]);
+          final idSize = vintWidth(_header[0]);
           if (idSize > 4) throw const FormatException();
           if (_used <= idSize) continue;
-          final n = _length(_header[idSize]);
+          final n = vintWidth(_header[idSize]);
           if (_used < idSize + n) continue;
-          _tag = _uint(_header, 0, idSize);
-          _remaining = _uint(_header, idSize, n, vint: true);
+          _tag = readUint(_header, 0, idSize);
+          _remaining = readUint(_header, idSize, n, vint: true);
           _used = 0;
           // Only resume a demux at a verified cluster. Index requests and
           // arbitrary probes must not change the active file's track state.
@@ -171,9 +158,9 @@ class _MkvRange {
         _data = null;
         _used = 0;
         if (_tag == 0xa1 || _tag == 0xa3) {
-          final n = _length(data.first);
+          final n = vintWidth(data.first);
           if (n > data.length) throw const FormatException();
-          final id = _uint(data, 0, n, vint: true);
+          final id = readUint(data, 0, n, vint: true);
           if (!_owner._tracks.containsKey(id)) continue;
           final total = _remaining + data.length;
           if (total > PgsPacket.maxBytes || total <= n + 3) {
@@ -185,10 +172,18 @@ class _MkvRange {
             continue;
           }
           if ((data[n + 2] & 6) != 0) throw const FormatException(); // Lacing
-          final time = _clusterTime! + _uint(data, n, 2).toSigned(16);
+          final time = _ms(_clusterTime! + readUint(data, n, 2).toSigned(16));
+          // Two consecutive displays in the same read bound the first cue,
+          // even without BlockDuration. Reopening inside that interval must
+          // not hide it. Never infer continuity across separate HTTP reads.
+          final previous = _owner._tracks[id]![_lastCue[id]];
+          if (previous != null && previous.startMs < time) {
+            previous.endMs ??= time;
+          }
+          _lastCue[id] = time;
           final packet = _owner._store(
             id,
-            _ms(time),
+            time,
             Uint8List.sublistView(data, n + 3),
           );
           if (_tag == 0xa1) {
@@ -198,7 +193,7 @@ class _MkvRange {
         } else if (_tag == 0xae) {
           _track(data);
         } else {
-          final value = _uint(data, 0, data.length);
+          final value = readUint(data, 0, data.length);
           if (_tag == 0x2ad7b1) {
             if (value <= 0) throw const FormatException();
             _owner._scale = value;
@@ -233,7 +228,7 @@ class _MkvRange {
     Uint8List? encodings;
     var pgs = false;
     for (final (id, bytes) in _fields(data)) {
-      if (id == 0xd7) number = _uint(bytes, 0, bytes.length);
+      if (id == 0xd7) number = readUint(bytes, 0, bytes.length);
       if (id == 0x86 && bytes.length == 10) {
         pgs = String.fromCharCodes(bytes) == 'S_HDMV/PGS';
       }
@@ -251,18 +246,8 @@ class _MkvRange {
 }
 
 Iterable<(int, Uint8List)> _fields(Uint8List data) sync* {
-  for (var i = 0; i < data.length;) {
-    final idSize = _length(data[i]);
-    final id = _uint(data, i, idSize);
-    i += idSize;
-    final n = _length(data[i]);
-    final size = _uint(data, i, n, vint: true);
-    i += n;
-    if (i + size > data.length) throw const FormatException();
-    if (id != 0xec && id != 0xbf) {
-      yield (id, Uint8List.sublistView(data, i, i + size));
-    }
-    i += size;
+  for (final field in ebmlFields(data)) {
+    if (field.id != 0xec && field.id != 0xbf) yield (field.id, field.bytes);
   }
 }
 
@@ -276,13 +261,15 @@ bool _zlibFrames(Uint8List encodings) {
     switch (id) {
       case 0x5031: // Order
       case 0x5033: // Type
-        if (_uint(bytes, 0, bytes.length) != 0) return false;
+        if (readUint(bytes, 0, bytes.length) != 0) return false;
       case 0x5032: // Scope
-        if (_uint(bytes, 0, bytes.length) != 1) return false;
+        if (readUint(bytes, 0, bytes.length) != 1) return false;
       case 0x5034: // Compression, default algorithm 0
         if (compressed) return false;
         for (final (tag, value) in _fields(bytes)) {
-          if (tag != 0x4254 || _uint(value, 0, value.length) != 0) return false;
+          if (tag != 0x4254 || readUint(value, 0, value.length) != 0) {
+            return false;
+          }
         }
         compressed = true;
       default:

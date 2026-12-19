@@ -57,6 +57,7 @@ extension _MobilePlayback on PlaybackSession {
     final started = ready, encoded = transcode;
     _originalRelay?.close();
     _originalRelay = null;
+    _dolby = null;
     _mobileAudioChoice = audioChoice;
     transcode = false;
     playSessionId = null;
@@ -175,8 +176,30 @@ extension _MobilePlayback on PlaybackSession {
         );
         if (closed || generation != _generation || !_sameAccount) return;
       }
-      final url = await _serveMedia(mediaUri, selected);
+      final dolby =
+          androidTvDisplay != null &&
+              app.supportsDirectMediaCodec &&
+              app.flag('preferHwDecode') &&
+              canProbeProfile7(selected, transcode: transcode)
+          ? MatroskaDolbyVision()
+          : null;
+      final url = await _serveMedia(mediaUri, selected, dolbyVision: dolby);
       if (closed || generation != _generation) return;
+      if (dolby != null) {
+        _dolby = (stream: dolby, url: url);
+        dolby.onInvalid = (mode) {
+          if (dolby.mode == mode && generation == _generation && !closed) {
+            unawaited(
+              _changeDolbyVision(
+                generation,
+                dolby,
+                dolby.next ?? DolbyVisionMode.original,
+                manual: false,
+              ),
+            );
+          }
+        };
+      }
       final backend = player.platform;
       if (backend is NativePlayer) {
         // Read the effective platform policy after media_kit has applied its
@@ -318,12 +341,43 @@ extension _MobilePlayback on PlaybackSession {
     });
   }
 
-  Future<void> _recoverVideo(int generation, Uri url) async {
-    bool current() => !closed && ready && generation == _generation;
+  Future<void> _changeDolbyVision(
+    int generation,
+    MatroskaDolbyVision stream,
+    DolbyVisionMode mode, {
+    required bool manual,
+  }) {
+    final revision = stream.revision;
+    return _opening = _opening.then((_) async {
+      final source = _dolby;
+      if (!_sameAccount ||
+          generation != _generation ||
+          source == null ||
+          source.stream != stream ||
+          stream.revision != revision ||
+          !stream.supported) {
+        return;
+      }
+      await _recoverVideo(
+        generation,
+        source.url,
+        requested: mode,
+        manual: manual,
+      );
+    });
+  }
+
+  Future<void> _recoverVideo(
+    int generation,
+    Uri url, {
+    DolbyVisionMode? requested,
+    bool manual = false,
+  }) async {
+    bool current() => _sameAccount && ready && generation == _generation;
     final native = player.platform;
     if (!current() ||
         native is! NativePlayer ||
-        player.state.completed ||
+        (player.state.completed && (requested == null || manual)) ||
         _originalRelay?.upstreamFailure != null) {
       return;
     }
@@ -335,7 +389,7 @@ extension _MobilePlayback on PlaybackSession {
       // A selected video is still running, including when mpv recovered
       // internally. Never reload solely because of an error log.
       if (!current()) return;
-      if (!idle && vid != 'no') {
+      if (requested == null && !idle && vid != 'no') {
         _diagnostic.outputFailure = false;
         if (app.reports != null && _mobileHardwareEnabled && !_softwareRetry) {
           final mode = await native
@@ -348,10 +402,15 @@ extension _MobilePlayback on PlaybackSession {
         }
         return;
       }
-      final retryTexture = surface?.active == true;
+      // Keep the original URL, video surface and hardware decoder policy.
+      // Only the client-side representation of the same GETs changes.
+      final dolby = _dolby?.stream;
+      final change =
+          requested ?? (_diagnostic.outputFailure ? null : dolby?.next);
+      final retryTexture = change == null && surface?.active == true;
       if (_softwareRetry ||
           !_mobileHardwareEnabled ||
-          (_diagnostic.outputFailure && !retryTexture)) {
+          (change == null && _diagnostic.outputFailure && !retryTexture)) {
         // A rejected software track can leave audio playing indefinitely.
         // Position changes from audio must not dismiss this terminal error.
         error = const FormatException('视频解码或媒体连接失败，请重试或更换媒体版本');
@@ -361,9 +420,21 @@ extension _MobilePlayback on PlaybackSession {
       final state = player.state;
       final checkpoint = lastPosition;
       _diagnostic.recovering = true;
+      _videoRecoveryTimer?.cancel();
       _errorTimer?.cancel();
       if (diagnostics.length >= 20) diagnostics.removeAt(0);
-      if (retryTexture) {
+      if (change != null) {
+        diagnostics.add('mpv local video retry ${change.name}');
+        if (!manual && change != DolbyVisionMode.original) {
+          _diagnostic.videoFailure = true;
+          _diagnostic.recordFallback(
+            change == DolbyVisionMode.profile81
+                ? PlaybackRecovery.profile81
+                : PlaybackRecovery.hdr10,
+          );
+        }
+        _diagnostic.outputFailure = false;
+      } else if (retryTexture) {
         // mediacodec_embed cannot present software frames. Let the normal GPU
         // output try both hardware and software on the same media relay.
         diagnostics.add('mpv video retry with texture');
@@ -379,6 +450,10 @@ extension _MobilePlayback on PlaybackSession {
       // mpv marks a rejected track as unusable until the file is reloaded.
       await player.stop();
       if (!current()) return;
+      if (change != null) {
+        dolby!.select(change);
+        error = null;
+      }
       if (retryTexture) {
         await surface!.useTexture();
         if (!current()) return;
@@ -392,6 +467,10 @@ extension _MobilePlayback on PlaybackSession {
       final file = cached?.correction?.$2 ?? cached?.file;
       await player.open(_playbackMedia(url, checkpoint), play: state.playing);
       if (!current()) return;
+      if (state.rate != 1 && player.state.rate != state.rate) {
+        await player.setRate(state.rate);
+        if (!current()) return;
+      }
       if (state.track.audio.id != 'auto') {
         await player.setAudioTrack(state.track.audio);
         if (!current()) return;

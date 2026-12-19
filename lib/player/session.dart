@@ -27,6 +27,7 @@ import 'android_tv_video.dart';
 import 'apple_tv_player.dart';
 import 'cache_speed.dart';
 import 'hardware_decoding.dart';
+import 'matroska_dolby_vision.dart';
 import 'media_relay.dart';
 import 'native_subtitle.dart';
 import 'playback_diagnostics.dart';
@@ -178,6 +179,32 @@ class PlaybackSession extends ChangeNotifier {
   String? _tvFailureDetail;
   String? get playbackFailureDetail => error == null ? null : _tvFailureDetail;
   MediaRelay? _originalRelay;
+  ({MatroskaDolbyVision stream, Uri url})? _dolby;
+
+  DolbyVisionMode? get dolbyVisionMode {
+    final stream = _dolby?.stream;
+    return ready &&
+            _sameAccount &&
+            stream != null &&
+            stream.supported &&
+            _mobileHardwareEnabled &&
+            !_softwareRetry
+        ? stream.mode
+        : null;
+  }
+
+  Future<void> toggleDolbyVision() {
+    final mode = dolbyVisionMode;
+    if (mode == null || _diagnostic.recovering) return Future.value();
+    return _changeDolbyVision(
+      _generation,
+      _dolby!.stream,
+      mode == DolbyVisionMode.original
+          ? DolbyVisionMode.profile81
+          : DolbyVisionMode.original,
+      manual: true,
+    );
+  }
 
   RequestScope? _tvScope;
   Future<Json?>? _tvCapabilities;
@@ -461,7 +488,12 @@ class PlaybackSession extends ChangeNotifier {
 
   void _notifyPlaybackChanged() => notifyListeners();
 
-  Future<Uri> _serveMedia(Uri uri, Json media, {TvDiskCache? cache}) {
+  Future<Uri> _serveMedia(
+    Uri uri,
+    Json media, {
+    TvDiskCache? cache,
+    MatroskaDolbyVision? dolbyVision,
+  }) {
     _originalRelay?.close();
     final relay = _originalRelay = MediaRelay.local(
       app.api(server),
@@ -470,6 +502,7 @@ class PlaybackSession extends ChangeNotifier {
       cache: cache,
       hls: transcode,
       inspectRange: _tvSurface?.pgs?.range,
+      dolbyVision: dolbyVision,
     );
     return relay.open();
   }

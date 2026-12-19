@@ -25,7 +25,13 @@ TvSurfacePlan? tvSurfacePlan(Json source, Size display) {
       .where((s) => s['Type'] == 'Video' && s['IsExternal'] != true)
       .firstOrNull;
   final codec = switch (string(video?['Codec']).trim().toLowerCase()) {
-    'hevc' || 'h265' || 'h.265' || 'hev1' || 'hvc1' => 'hevc',
+    'hevc' ||
+    'h265' ||
+    'h.265' ||
+    'hev1' ||
+    'hvc1' ||
+    'dvhe' ||
+    'dvh1' => 'hevc',
     'h264' || 'h.264' || 'avc' || 'avc1' => 'h264',
     'vp9' || 'vp09' => 'vp9',
     'av1' || 'av01' => 'av1',
@@ -164,6 +170,15 @@ class AndroidTvSurface {
           final id = int.tryParse(await read('current-tracks/sub/src-id'));
           final start = double.tryParse(await read('demuxer-start-time'));
           if (!current()) return;
+          // When initialization fails mpv can tear down the file between
+          // the codec event and this lookup. A stale PGS event must not
+          // permanently release the 4K surface needed for the next attempt.
+          if (id == null &&
+              start == null &&
+              (await read('current-tracks/sub/codec') != codec ||
+                  await read('idle-active') == 'yes')) {
+            return;
+          }
           if (id != null && track.supports(id)) {
             _external = null;
             _selectedFile = null;
