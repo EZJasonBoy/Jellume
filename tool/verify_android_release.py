@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject an APK or AAB containing a stale Dart AOT image."""
+"""Reject an APK or AAB containing a stale Dart AOT image or libdovi bridge."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -40,7 +40,7 @@ def elf_build_id(data):
                 raise ValueError('Truncated ELF note')
             if name == b'GNU' and kind == 3 and value:
                 return value.hex()
-    raise ValueError('Dart AOT image has no GNU build ID')
+    raise ValueError('ELF library has no GNU build ID')
 
 
 def compiled_aot(root, variant, abi='arm64-v8a'):
@@ -52,17 +52,22 @@ def verify(archive, compiled, abi='arm64-v8a'):
     is_bundle = archive.suffix.lower() == '.aab'
     kind = 'AAB' if is_bundle else 'APK'
     lib_prefix = 'base/lib' if is_bundle else 'lib'
-    current_id = elf_build_id(compiled.read_bytes())
+    native = compiled.parents[1] / 'native_assets/jniLibs/lib' / abi / 'libjellume_dovi.so'
     with ZipFile(archive) as package:
-        packaged = package.read(f'{lib_prefix}/{abi}/libapp.so')
-    packaged_id = elf_build_id(packaged)
-    if packaged_id != current_id:
-        raise ValueError(
-            f'STALE {kind}: compiled Dart build ID {current_id}, '
-            f'packaged {packaged_id}. Do not distribute this archive.'
-        )
-    print(f'Dart AOT build ID matches: {current_id}')
-    print(f'Packaged libapp.so SHA-256: {hashlib.sha256(packaged).hexdigest()}')
+        for name, label, source in [
+            ('libapp.so', 'Dart AOT', compiled),
+            (native.name, 'libdovi', native),
+        ]:
+            current_id = elf_build_id(source.read_bytes())
+            packaged = package.read(f'{lib_prefix}/{abi}/{name}')
+            packaged_id = elf_build_id(packaged)
+            if packaged_id != current_id:
+                raise ValueError(
+                    f'STALE {kind}: compiled {label} build ID {current_id}, '
+                    f'packaged {packaged_id}. Do not distribute this archive.'
+                )
+            print(f'{label} build ID matches: {current_id}')
+            print(f'Packaged {name} SHA-256: {hashlib.sha256(packaged).hexdigest()}')
 
 
 def main():

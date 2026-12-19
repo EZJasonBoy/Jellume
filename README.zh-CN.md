@@ -307,7 +307,7 @@ Android TV 的「设置 → 视频 → Skia 兼容模式」默认关闭，由 Fl
 
 开启硬件加速后，Android TV 真机会先播放杜比视界 Profile 7 原片。若解码失败且视频轨已停止，播放器会依次尝试 Profile 8.1 和 HDR10。也可打开「播放设置 → 尝试 Dolby Vision 8.1 兼容播放」手动切换，选择「恢复 Dolby Vision 7 原片」即可切回。切换会短暂中断播放，仅对当前媒体源生效。
 
-此功能适用于可直接播放的 MKV，要求单条未加密的 HEVC 视频轨同时包含基础层和增强层，且 Profile 7 的 HDR10 兼容标识为 6。电视会移除增强层，按 8.1 的要求转换动态元数据（RPU），保留原始 4K 基础层、音轨和字幕。回退到 HDR10 时还会移除 RPU。服务器只提供原片，两次回退均不请求转码、不修改源文件，也不降低网络码率。完整增强层（FEL）提供的额外画面细节会丢失。原生 Profile 8、直播和固定码率播放仍按原有流程处理。
+此功能适用于可直接播放的 MKV，要求单条未加密的 HEVC 视频轨同时包含基础层和增强层，且 Profile 7 的 HDR10 兼容标识为 6。电视会移除增强层，通过 Dart FFI 调用 [libdovi 3.4.0](https://crates.io/crates/dolby_vision/3.4.0) 将动态元数据（RPU）转换为 8.1 格式，保留原始 4K 基础层、音轨和字幕。回退到 HDR10 时还会移除 RPU。服务器只提供原片，两次回退均不请求转码、不修改源文件，也不降低网络码率。完整增强层（FEL）提供的额外画面细节会丢失。原生 Profile 8、直播和固定码率播放仍按原有流程处理。
 
 在小米 MiTV-MFZP0 上，独立的 ARMv7 release 测试包通过本地服务器播放合成样片。SurfaceFlinger 显示视频层为 3840×2160，界面层为 1920×1080。下表使用 mpv 的视频输出丢帧计数，包含起播阶段。
 
@@ -328,9 +328,9 @@ Android TV 的「设置 → 视频 → Skia 兼容模式」默认关闭，由 Fl
 
 HEVC Main 10 样片使用 BT.2020/PQ 和单声道 DTS。表中的双层杜比视界样片使用最小增强层（MEL），默认音轨为 48 kHz、24 位单声道 DTS-HD MA。
 
-另一次测试在同一台电视上将 Profile 7.6 MKV 实时转换为 8.1。60.0 Mbps 的 MEL 样片播放了 288 秒（6912 帧），94.3 Mbps 的 MEL 和 67.5 Mbps 的模拟 FEL 样片各播放了 24 秒。三段均保持 3840×2160 画面和 PGS 字幕。切换后从头播放，mpv 的解码和输出掉帧计数均为 0。切换本身约需 1 秒。长样片起播 1 秒后，SurfaceFlinger 记录的最长画面间隔为 71.9 毫秒。
+在同一台电视上，客户端通过 libdovi 将三段 Profile 7.6 MKV 实时转换为 8.1。60.0 和 94.3 Mbps 的 MEL 样片以及 67.5 Mbps 的模拟 FEL 样片均保持 3840×2160 画面和 PGS 字幕。切换后分别从头播放 24 秒，mpv 的解码和输出丢帧计数均为 0。另一次遥控器测试也确认，暂停时在原片与 8.1 之间切换，播放位置和当前 PGS 字幕保持不变。
 
-另在起播时人为触发 Profile 7 解码器初始化失败，自动切到 8.1 后仍保持 4K 和 PGS。288 秒样片共 6912 帧，起播时输出丢了 2 帧，94.3 Mbps 样片丢了 1 帧（共 576 帧）。两段后续均未再丢帧，解码掉帧计数也始终为 0。暂停时用遥控器在原片与 8.1 之间切换，播放位置和当前 PGS 字幕保持不变。
+起播时模拟 Profile 7 解码器初始化失败，自动切到 8.1 后仍保持 4K 和 PGS，解码丢帧均为 0。60.0 Mbps 长样片播放 288 秒，6912 帧中输出丢了 1 帧。另测 24 秒短样片，每段 576 帧，60.0 Mbps 丢了 2 帧，94.3 Mbps 未丢帧，模拟 FEL 两次分别丢了 8 帧和 0 帧。所有输出丢帧都发生在起播首秒。首秒过后，SurfaceFlinger 在长样片上记录的最长画面间隔为 71.0 毫秒。
 
 人为触发两次解码器初始化失败后，播放器依次完成了两次本地回退。该会话只协商播放一次，所有视频请求都读取静态原片。应用播放原片和转换后的码流时都使用了 `OMX.MTK.VIDEO.DECODER.HEVC` 解码器。
 
@@ -418,6 +418,14 @@ Apple TV 真机第一次查询 CloudKit 时，服务端拒绝了 tvOS 应用标�
 
 项目使用 Flutter 3.50.1 和 Dart 3.14.0。iOS 最低支持 15，开发需要 macOS、Xcode 和 CocoaPods。Android 使用 SDK 36、JDK 21 和仓库内的 Gradle Wrapper。
 
+构建 Android 应用和运行 `flutter test` 需要 [rustup](https://rustup.rs/) 和 Rust 1.88 或更高版本的稳定版。Flutter 构建钩子会按 `native/dovi/Cargo.lock` 锁定的版本编译 libdovi。首次构建需要访问 crates.io。iOS 和 tvOS 构建会跳过此库。
+
+```sh
+rustup toolchain install stable --profile minimal
+# 构建 Android 应用时还需安装以下目标
+rustup target add --toolchain stable armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+```
+
 `packages/liquid_glass_widgets` 是 Git 子模块。克隆仓库时可以用 `git clone --recurse-submodules` 一并拉取；如果已经克隆了仓库，先在项目根目录运行 `git submodule update --init --recursive`。之后运行 `flutter pub get` 安装依赖，再用 `flutter devices` 查看设备 ID。
 
 | 操作 | 命令 |
@@ -474,7 +482,7 @@ keyAlias=REPLACE_WITH_KEY_ALIAS
 keyPassword=REPLACE_WITH_LOCAL_SECRET
 ```
 
-自发行版 APK 会生成在 `build/app/outputs/flutter-apk/app-direct-release.apk`。安装或交付前，先比对包内 Dart AOT 和当前编译结果的 ELF Build ID，校验不通过就不能分发。
+自发行版 APK 会生成在 `build/app/outputs/flutter-apk/app-direct-release.apk`。安装或交付前，检查包内 Dart AOT 和 libdovi 桥接库的 ELF Build ID 是否都与本次编译结果一致。校验不通过就不能分发。
 
 ```sh
 flutter build apk --release --flavor direct --target-platform android-arm64
@@ -490,7 +498,7 @@ python3 tool/verify_android_release.py --abi armeabi-v7a
 
 交付时按架构区分文件名，例如 `Jellume-1.3.0-direct-armv7.apk`。
 
-Google Play 版本使用以下命令构建包含 ARMv7 和 ARM64 的 AAB，并逐个校验两种架构的 Dart AOT。iOS 的归档、签名和商店提交见 [iOS 发布指南](IOS_RELEASE.md)。
+Google Play 版本使用以下命令构建包含 ARMv7 和 ARM64 的 AAB，并逐个校验两种架构的 Dart AOT 和 libdovi 桥接库。iOS 的归档、签名和商店提交见 [iOS 发布指南](IOS_RELEASE.md)。
 
 ```sh
 flutter build appbundle --release --flavor play --target-platform android-arm,android-arm64
