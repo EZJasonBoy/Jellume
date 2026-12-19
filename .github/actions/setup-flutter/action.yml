@@ -13,6 +13,10 @@ runs:
         flutter-version: '3.50.1'
         cache: true
     - if: inputs.android == 'true'
+      name: Install Android Rust targets for libdovi
+      shell: bash
+      run: rustup target add --toolchain stable armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+    - if: inputs.android == 'true'
       uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
       with:
         distribution: temurin

@@ -3,8 +3,8 @@
 ## Android
 
 1. 在 `pubspec.yaml` 里更新语义化版本号和构建号，把发布提交推到 `main`，再给同一个提交打上对应的 `v<版本>` 标签并推送。
-2. 从 `main` 手动运行 Actions 里的 `Android release`。默认情况下，任务不带签名凭据，会构建 ARM64 和 ARMv7 两个 Direct APK，以及同时包含 `armeabi-v7a` 和 `arm64-v8a` 的 Play AAB。构建完成后，它会校验包标识、构建号、ABI 和两种架构的 Dart AOT ELF Build ID。
-3. 发布到 Google Play 时，填入 `release_tag`、勾选 `publish_play`，简体中文版本说明可按需填写。工作流完成签名后，会继续校验上传证书和 AOT，读取 Play 上已有的版本号，再上传到 Alpha。如果 Play 上已有正在进行的审核，提交会报错，并保留原有审核。
+2. 从 `main` 手动运行 Actions 里的 `Android release`。默认情况下，任务不带签名凭据，会构建 ARM64 和 ARMv7 两个 Direct APK，以及同时包含 `armeabi-v7a` 和 `arm64-v8a` 的 Play AAB。构建完成后，工作流会校验包标识、构建号和 ABI，再逐个架构核对 Dart AOT 和 libdovi 桥接库的 ELF Build ID。
+3. 发布到 Google Play 时，填入 `release_tag`、勾选 `publish_play`，简体中文版本说明可按需填写。工作流完成签名后，会继续校验上传证书、Dart AOT 和 libdovi 桥接库，读取 Play 上已有的版本号，再上传到 Alpha。如果 Play 上已有正在进行的审核，提交会报错，并保留原有审核。
 
 `google-play-alpha` 环境只接受来自 `main` 的部署。先在 Play Console 注册一个独立于 Direct 的上传密钥，给 `app.altriayu.jellume.play` 的服务账号授予发布到测试轨道的权限，再配置 Google Workload Identity Federation，只允许这个仓库的 `google-play-alpha` 环境换取服务账号凭据。
 
@@ -17,7 +17,7 @@
 
 - 在勾选 `publish_play` 前完成 [Play Console 应用内容检查](https://support.google.com/googleplay/android-developer/answer/9859455?hl=en)。核对隐私政策、广告、目标受众、内容分级、应用访问权限和数据安全表。按[审核访问步骤](IOS_RELEASE.md#审核访问)在控制台填写英文说明和专用账号，覆盖手机及 Android TV。不要把凭据写进版本说明、仓库或 Actions 日志。
 - 在本次 Play AAB 的合并清单中核对目标 API、网络、音频和唤醒锁等权限。检查 `tool/ci_android_release.sh` 的权限校验结果，确认未引入 `USE_BIOMETRIC`、`USE_FINGERPRINT` 或 Direct 专用的 `REQUEST_INSTALL_PACKAGES`。从 Play 测试轨道安装后验证没有 APK 自更新入口，并用 Play 应用签名证书核对 Google 登录的 OAuth 配置。
-- 依照 [Android 16 KB 页面大小指南](https://developer.android.com/guide/practices/page-sizes)检查 AAB 的打包配置、生成 APK 的 ZIP 对齐和 ARM64 原生库的 ELF 加载段对齐，覆盖 Flutter、mpv 和 JNI 依赖。用 16 KB 环境验证冷启动和播放。Dart AOT Build ID 校验只能确认编译产物是否一致。
+- 依照 [Android 16 KB 页面大小指南](https://developer.android.com/guide/practices/page-sizes)检查 AAB 的打包配置、生成 APK 的 ZIP 对齐和 ARM64 原生库的 ELF 加载段对齐，覆盖 Flutter、mpv、libdovi 桥接库和 JNI 依赖。用 16 KB 环境验证冷启动和播放。ELF Build ID 校验只能确认编译产物是否一致。
 
 ## 两家商店的数据流清单
 
