@@ -22,7 +22,11 @@ private fun MainActivity.verifyUpdate(file: File, build: Long) {
     fun PackageInfo.signers() = if (Build.VERSION.SDK_INT >= 28)
         signingInfo?.apkContentsSigners?.toSet() else signatures?.toSet()
     val current = packageManager.getPackageInfo(packageName, flags)
-    val apk = requireNotNull(packageManager.getPackageArchiveInfo(file.path, flags))
+    // Android 9 only collects archive certificates with GET_SIGNATURES set.
+    // Keep GET_SIGNING_CERTIFICATES to compare the actual current signers.
+    val archiveFlags = if (Build.VERSION.SDK_INT == 28) flags or PackageManager.GET_SIGNATURES
+        else flags
+    val apk = requireNotNull(packageManager.getPackageArchiveInfo(file.path, archiveFlags))
     require(apk.packageName == packageName && packageName == "app.altriayu.jellume")
     require(PackageInfoCompat.getLongVersionCode(apk) == build &&
         build > PackageInfoCompat.getLongVersionCode(current))
@@ -36,7 +40,22 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
         val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         directory.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
-    fun allowed() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+    val standardSettings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+        Uri.parse("package:$packageName"))
+    val miTvSettings = Intent("com.xiaomi.mitv.settings.SECURITY_SETTINGS")
+        .setPackage("com.xiaomi.mitv.settings")
+    // Some Mi TV builds expose only a global switch. The system installer
+    // still enforces device policy and prompts the user to confirm each APK.
+    val usesMiTvSettings by lazy {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
+            standardSettings.resolveActivity(packageManager) == null &&
+            miTvSettings.resolveActivity(packageManager) != null
+    }
+    @Suppress("DEPRECATION")
+    fun allowed() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls() ||
+        (usesMiTvSettings && Settings.Secure.getInt(contentResolver,
+            Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1)
+
     MethodChannel(messenger, "app.altriayu.jellume/direct").setMethodCallHandler { call, result ->
         try {
             when (call.method) {
@@ -52,8 +71,7 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
                 "canInstall" -> result.success(allowed())
                 "requestInstall" -> {
                     if (Build.VERSION.SDK_INT >= 26) {
-                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:$packageName")))
+                        startActivity(if (usesMiTvSettings) miTvSettings else standardSettings)
                     }
                     result.success(null)
                 }
@@ -62,7 +80,9 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
                     require(file.parentFile == directory.canonicalFile && file.extension == "apk")
                     val build = requireNotNull(call.argument<Number>("build")).toLong()
                     thread {
-                        val valid = runCatching { verifyUpdate(file, build) }.isSuccess
+                        val valid = runCatching { verifyUpdate(file, build) }
+                            .onFailure { android.util.Log.w("DirectUpdate", "APK verification failed") }
+                            .isSuccess
                         runOnUiThread {
                             val launched = runCatching {
                                 check(valid && allowed() && !isDestroyed && !isFinishing && hasWindowFocus())
@@ -70,7 +90,8 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
                                 startActivity(Intent(Intent.ACTION_VIEW)
                                     .setDataAndType(uri, "application/vnd.android.package-archive")
                                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                            }.isSuccess
+                            }.onFailure { android.util.Log.w("DirectUpdate", "Installer launch failed") }
+                                .isSuccess
                             result.success(launched)
                         }
                     }
