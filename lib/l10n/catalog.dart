@@ -343,6 +343,7 @@ const messageCatalog = <String, List<String>>{
   '无法下载或验证安装包': ['Could not download or verify the APK.', '無法下載或驗證安裝包', 'APK をダウンロードまたは検証できませんでした'],
   '无法启动安装程序': ['Could not start the installer.', '無法啟動安裝程式', 'インストーラを起動できませんでした'],
   '请允许 Jellume 安装应用，然后返回继续。': ['Allow Jellume to install apps, then return to continue.', '請允許 Jellume 安裝應用程式，然後返回繼續。', 'Jellume にアプリのインストールを許可してから戻ってください。'],
+  '请在系统设置中允许安装未知来源应用，然后重新检查更新。': ['Allow installation from unknown sources in system settings, then check for updates again.', '請在系統設定中允許安裝未知來源應用程式，然後重新檢查更新。', 'システム設定で提供元不明のアプリのインストールを許可してから、もう一度更新を確認してください。'],
   '前往设置授权': ['Open settings', '前往設定授權', '設定を開く'],
   '正在验证安装包': ['Verifying APK…', '正在驗證安裝包', 'APK を検証中'],
   '设备不支持自动安装此版本': ['Automatic installation is unavailable for this device.', '裝置不支援自動安裝此版本', 'この端末には自動でインストールできません'],

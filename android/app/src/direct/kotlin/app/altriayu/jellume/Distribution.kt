@@ -1,5 +1,6 @@
 package app.altriayu.jellume
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -42,19 +43,37 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
     }
     val standardSettings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
         Uri.parse("package:$packageName"))
-    val miTvSettings = Intent("com.xiaomi.mitv.settings.SECURITY_SETTINGS")
-        .setPackage("com.xiaomi.mitv.settings")
-    // Some Mi TV builds expose only a global switch. The system installer
-    // still enforces device policy and prompts the user to confirm each APK.
-    val usesMiTvSettings by lazy {
-        packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
-            standardSettings.resolveActivity(packageManager) == null &&
-            miTvSettings.resolveActivity(packageManager) != null
-    }
+    // TV firmware can replace per-app authorization with a global switch.
+    // The system installer always enforces policy and confirms the update.
     @Suppress("DEPRECATION")
-    fun allowed() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls() ||
-        (usesMiTvSettings && Settings.Secure.getInt(contentResolver,
-            Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1)
+    fun allowed(): Boolean {
+        if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) return true
+        if (!isTelevision() || standardSettings.resolveActivity(packageManager) != null) return false
+        return Settings.Secure.getInt(contentResolver,
+            Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1
+    }
+
+    fun openInstallSettings(): Boolean {
+        val candidates = mutableListOf(standardSettings)
+        if (isTelevision()) {
+            candidates.add(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
+            candidates.add(Intent("com.xiaomi.mitv.settings.SECURITY_SETTINGS")
+                .setPackage("com.xiaomi.mitv.settings"))
+            candidates.add(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            candidates.add(Intent(Settings.ACTION_SETTINGS))
+        }
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next settings page provided by this firmware.
+            } catch (_: SecurityException) {
+                // Some vendor settings pages are restricted to system apps.
+            }
+        }
+        return false
+    }
 
     MethodChannel(messenger, "app.altriayu.jellume/direct").setMethodCallHandler { call, result ->
         try {
@@ -70,10 +89,7 @@ fun MainActivity.registerDistribution(messenger: BinaryMessenger) {
                 }
                 "canInstall" -> result.success(allowed())
                 "requestInstall" -> {
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        startActivity(if (usesMiTvSettings) miTvSettings else standardSettings)
-                    }
-                    result.success(null)
+                    result.success(Build.VERSION.SDK_INT < 26 || openInstallSettings())
                 }
                 "install" -> {
                     val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile

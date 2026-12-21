@@ -59,7 +59,7 @@ class MainActivity : FlutterActivity() {
     private fun supportsPip() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
-    private fun isTelevision(): Boolean {
+    internal fun isTelevision(): Boolean {
         val type = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
         return type == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)

@@ -74,7 +74,7 @@ Visit the [website](https://jellume.altriayu.uk/), [privacy policy](https://jell
 
 The **Direct** Android build can check for updates under **About**. It compares build numbers, downloads the ARM64 or ARMv7 APK and verifies its SHA-256, package name, signature and build number before opening the system installer. You may need to allow Jellume to install apps. You can cancel the download or get the APK from GitHub.
 
-On Mi TVs that only offer a system-wide setting, Jellume checks whether installation from unknown sources is enabled and opens the TV’s security settings if needed. Confirm the update in the system installer.
+On Android TVs without a per-app permission page, Jellume checks the system-wide setting for installation from unknown sources. If needed, it tries to open the list of installation sources, the TV’s security settings or the main settings screen. The available options depend on the TV firmware. Confirm the update in the system installer.
 
 ## Watching your library
 

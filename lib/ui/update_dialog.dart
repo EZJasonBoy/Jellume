@@ -147,7 +147,11 @@ class _UpdateDialogState extends State<_UpdateDialog>
     if (waiting) return;
     waiting = true;
     try {
-      await _direct.invokeMethod<void>('requestInstall');
+      final opened = await _direct.invokeMethod<bool>('requestInstall');
+      if (opened != true) {
+        waiting = false;
+        _fail('请在系统设置中允许安装未知来源应用，然后重新检查更新。');
+      }
     } catch (_) {
       waiting = false;
       _fail('无法启动安装程序');

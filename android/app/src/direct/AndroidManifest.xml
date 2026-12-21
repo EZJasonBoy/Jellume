@@ -5,7 +5,6 @@
             <action android:name="android.settings.MANAGE_UNKNOWN_APP_SOURCES" />
             <data android:scheme="package" />
         </intent>
-        <package android:name="com.xiaomi.mitv.settings" />
     </queries>
     <application>
         <provider
