@@ -4,11 +4,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/http_transport.dart';
-import '../core/network_proxy.dart';
 import 'hls_routes.dart';
+import 'media_connection.dart';
 import 'player_cache.dart';
 
-typedef OpenRange = Future<HttpClientResponse> Function(HttpClient, String);
+typedef OpenRange = Future<MediaResponse> Function(MediaConnection, String);
 
 /// A single original-media relay owns one rolling file. MPV's built-in disk
 /// cache is append-only and its demuxer limits only bound packet metadata.
@@ -49,7 +49,7 @@ class TvDiskCache {
     return TvDiskCache._(lease, forward, available - forward);
   }
 
-  HttpClient? _client;
+  MediaConnection? _client;
   StreamIterator<Uint8List>? _input;
   RandomAccessFile? _writer;
   Future<void>? _pending;
@@ -58,7 +58,7 @@ class TvDiskCache {
   int _generation = 0;
 
   static const _blockSize = 256 * 1024;
-  static Stream<Uint8List> _blocks(HttpClientResponse source) async* {
+  static Stream<Uint8List> _blocks(MediaResponse source) async* {
     var buffer = Uint8List(_blockSize);
     var filled = 0;
     await for (final chunk in rejectNestedPlaylist(source)) {
@@ -79,7 +79,7 @@ class TvDiskCache {
   }
 
   void _disconnect() {
-    AppNetwork.closeMedia(_client);
+    _client?.close();
     _client = null;
     final old = _input;
     _input = null;
@@ -92,8 +92,8 @@ class TvDiskCache {
     _disconnect();
     await _pending;
     if (_closed || generation != _generation) throw const Cancelled();
-    final client = _client = AppNetwork.mediaClient();
-    final HttpClientResponse source;
+    final client = _client = MediaConnection();
+    final MediaResponse source;
     try {
       source = await open(client, 'bytes=$position-');
     } catch (_) {

@@ -566,6 +566,54 @@ void main() {
     expect(_hasFocus(movie), isTrue);
   });
 
+  for (final apple in [false, true]) {
+    final platform = apple ? 'Apple' : 'Android';
+    testWidgets('$platform TV remote changes STRM and restores focus', (
+      tester,
+    ) async {
+      final server = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'id': 'emby',
+        'name': 'Emby test',
+        'protocol': 'emby',
+      });
+      final app = await _openTvPage(
+        tester,
+        Scaffold(body: ServersPage(open: (_) {})),
+        servers: [server, fixtureServer],
+        appleTv: apple,
+      );
+      final menu = find.byTooltip('服务器操作').first;
+      final setting = find.widgetWithText(ListTile, 'STRM 播放方式');
+      expect(_hasFocus(find.widgetWithText(ListTile, server.name)), isTrue);
+      await _key(tester, LogicalKeyboardKey.arrowRight);
+      expect(_hasFocus(menu), isTrue);
+      await _key(tester, LogicalKeyboardKey.select);
+      expect(_hasFocus(find.widgetWithText(ListTile, '编辑服务器')), isTrue);
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      expect(_hasFocus(setting), isTrue);
+      await _key(tester, LogicalKeyboardKey.select);
+      expect(_hasFocus(find.widgetWithText(ListTile, '自动').last), isTrue);
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      expect(_hasFocus(find.widgetWithText(ListTile, '仅服务器中转')), isTrue);
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      final direct = find.widgetWithText(ListTile, '仅直链');
+      expect(_hasFocus(direct), isTrue);
+      expect(direct.hitTestable(), findsOneWidget);
+      await _key(tester, LogicalKeyboardKey.select);
+      expect(app.strmPlaybackMode(server), StrmPlaybackMode.directOnly);
+      expect(app.strmPlaybackMode(fixtureServer), StrmPlaybackMode.auto);
+      expect(_hasFocus(setting), isTrue);
+      await _key(tester, LogicalKeyboardKey.select);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_hasFocus(setting), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_hasFocus(menu), isTrue);
+    });
+  }
+
   testWidgets('TV remote scrolls through the server list and back', (
     tester,
   ) async {

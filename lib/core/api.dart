@@ -121,9 +121,11 @@ class MediaApi {
     _client = null;
   }
 
-  Uri mediaResourceTarget(Uri next) {
+  Uri mediaResourceTarget(Uri next, {bool authenticate = true}) {
     final token = server.token;
-    if (next.origin == base.origin || token.isEmpty || !next.hasQuery) {
+    if ((authenticate && next.origin == base.origin) ||
+        token.isEmpty ||
+        !next.hasQuery) {
       return next;
     }
     // Proxies may echo the original query. Preserve raw CDN signatures,

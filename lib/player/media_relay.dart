@@ -6,9 +6,11 @@ import 'package:uuid/uuid.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
-import '../core/network_proxy.dart';
+import '../core/strm_playback.dart';
 import 'hls_routes.dart';
 import 'matroska_dolby_vision.dart';
+import 'media_connection.dart';
+import 'strm_relay.dart';
 import 'tv_disk_cache.dart';
 
 typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
@@ -47,7 +49,18 @@ class MediaRelay {
   final Duration _rangeIdleTimeout;
   static const playerTimeoutSeconds = 45;
   final _path = const Uuid().v4();
-  final _clients = <HttpClient>{};
+  final _clients = <MediaConnection>{};
+  final StrmRelay? _strm;
+  StrmRoute? get strmRoute => _strm?.route;
+  StrmRoute? get pinnedStrmRoute => _strm?.pinnedRoute;
+  StrmFailure? get strmFailure => _strm?.failure;
+  int? get strmHttpStatus => _strm?.directStatus;
+  FormatException? get strmError {
+    if (strmRoute != StrmRoute.direct || strmFailure == null) return null;
+    if (_strm?.plan.direct == null) return StrmRelay.unavailable;
+    return const FormatException('STRM 直链播放失败，请重试或在服务器菜单中改为自动');
+  }
+
   final void Function(String)? onDiagnostic;
   final MediaRangeObserver? _inspectRange;
   final MatroskaDolbyVision? _dolby;
@@ -66,8 +79,11 @@ class MediaRelay {
     return status != null && status >= 300 ? ApiException(status) : null;
   }
 
-  String get diagnostic =>
-      'GET=$_gets HEAD=$_heads denied=$_denied source=$upstreamStatus';
+  String get diagnostic => [
+    'GET=$_gets HEAD=$_heads denied=$_denied source=$upstreamStatus',
+    if (strmRoute case final route?) 'strm=${route.name}',
+    if (strmFailure case final failure?) 'direct=${failure.name}',
+  ].join(' ');
   final firstRead = Completer<void>();
   HttpServer? _server;
   bool _closed = false;
@@ -78,6 +94,7 @@ class MediaRelay {
     Json media, {
     TvDiskCache? cache,
     bool hls = false,
+    StrmPlayback? strm,
     MediaRangeObserver? inspectRange,
     MatroskaDolbyVision? dolbyVision,
     Duration rangeIdleTimeout = const Duration(seconds: 8),
@@ -93,6 +110,7 @@ class MediaRelay {
          rangeIdleTimeout,
          null,
          hls: hls,
+         strm: hls ? null : strm,
          inspectRange: inspectRange,
          dolbyVision: hls || cache != null ? null : dolbyVision,
        );
@@ -129,9 +147,11 @@ class MediaRelay {
     this._rangeIdleTimeout,
     this._remainingBytes, {
     bool hls = false,
+    StrmPlayback? strm,
     this._inspectRange,
     MatroskaDolbyVision? dolbyVision,
-  }) : _dolby = dolbyVision,
+  }) : _strm = strm == null ? null : StrmRelay(strm),
+       _dolby = dolbyVision,
        _hls = hls ? HlsRoutes() : null,
        extension = string(media['Container']).split(',').first.toLowerCase(),
        mime = switch (string(media['Container'])
@@ -154,6 +174,7 @@ class MediaRelay {
       : '/$_path/video.${RegExp(r'^[a-z0-9]{1,5}$').hasMatch(extension) ? extension : 'bin'}';
 
   Future<Uri> open() async {
+    _strm?.checkAvailable();
     if (!{'http', 'https'}.contains(source.scheme) ||
         source.host.isEmpty ||
         source.userInfo.isNotEmpty) {
@@ -183,7 +204,7 @@ class MediaRelay {
   Future<void> _serve(HttpRequest incoming) async {
     final out = incoming.response;
     final revision = _dolby?.revision;
-    HttpClient? upstream;
+    MediaConnection? upstream;
     var downstreamClosed = false;
     try {
       if (_closed ||
@@ -209,12 +230,12 @@ class MediaRelay {
         out.statusCode = HttpStatus.serviceUnavailable;
         return;
       }
-      final client = upstream = AppNetwork.mediaClient();
+      final client = upstream = MediaConnection();
       _clients.add(client);
       unawaited(
         out.done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
           downstreamClosed = true;
-          AppNetwork.closeMedia(client);
+          client.close();
         }),
       );
       if (_cache != null && _hls == null && incoming.method == 'GET') {
@@ -274,8 +295,8 @@ class MediaRelay {
         out.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
         if (incoming.method == 'GET') {
           final data = await _hls.rewrite(
-            response,
-            _effective[response]!,
+            response.raw,
+            response.uri,
             _path,
             api.mediaResourceTarget,
           );
@@ -404,6 +425,7 @@ class MediaRelay {
       if (!_closed &&
           !downstreamClosed &&
           revision == _dolby?.revision &&
+          error is! Cancelled &&
           error is! DolbyVisionFormatException) {
         _transportError = switch (error) {
           TimeoutException() => 'timeout',
@@ -424,7 +446,7 @@ class MediaRelay {
       } catch (_) {
         /* renderer disconnected */
       }
-      AppNetwork.closeMedia(upstream);
+      upstream?.close();
       _clients.remove(upstream);
     }
   }
@@ -445,7 +467,7 @@ class MediaRelay {
 
   // Observe exactly what reaches mpv, including a validated continuation of
   // an interrupted GET. Never concatenate independent seek or index requests.
-  int? _responseOffset(HttpClientResponse response) {
+  int? _responseOffset(MediaResponse response) {
     if (response.statusCode == HttpStatus.ok) return 0;
     final range = response.headers.value('content-range') ?? '';
     final start = RegExp(r'^bytes (\d+)-').firstMatch(range);
@@ -455,9 +477,9 @@ class MediaRelay {
   // Only resume known byte ranges. A server ignoring Range must never make
   // us append a second copy of the file to a response already in progress.
   Stream<List<int>> _mediaBytes(
-    HttpClient client,
+    MediaConnection client,
     HttpRequest incoming,
-    HttpClientResponse response,
+    MediaResponse response,
     bool Function() downstreamClosed,
   ) async* {
     final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
@@ -472,6 +494,8 @@ class MediaRelay {
     final etag = response.headers.value('etag');
     var end = last;
     var retries = 0;
+    bool detached() =>
+        client.closed || downstreamClosed() || incoming.connectionInfo == null;
     while (true) {
       if (cursor > end ||
           end >= total ||
@@ -502,7 +526,7 @@ class MediaRelay {
       if (_closed || cursor > last) return;
       // A seek can tear down the player socket before response.done fires.
       // Only resume a truncated upstream range for a still-connected player.
-      if (downstreamClosed() || incoming.connectionInfo == null) return;
+      if (detached()) return;
       if (cursor <= end) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to
@@ -511,21 +535,31 @@ class MediaRelay {
       } else {
         end = last;
       }
-      response = await _openMedia(client, incoming, 'bytes=$cursor-$end');
+      try {
+        response = await _openMedia(client, incoming, 'bytes=$cursor-$end');
+      } catch (error) {
+        // A seek or exit can cancel addStream while we wait for headers.
+        // The cancelled subscription can no longer receive the socket error.
+        if (detached() &&
+            (error is IOException ||
+                error is Cancelled ||
+                error is TimeoutException)) {
+          return;
+        }
+        rethrow;
+      }
     }
   }
 
-  static bool _isPlaylist(HttpClientResponse response) {
+  static bool _isPlaylist(MediaResponse response) {
     final type = response.headers.contentType?.mimeType ?? '';
     return type.contains('mpegurl') || type == 'application/dash+xml';
   }
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
-  final _effective = Expando<Uri>();
-
-  Future<HttpClientResponse> _openMedia(
-    HttpClient client,
+  Future<MediaResponse> _openMedia(
+    MediaConnection connection,
     HttpRequest incoming, [
     String? requestedRange,
   ]) async {
@@ -534,15 +568,47 @@ class MediaRelay {
     final range = playlist
         ? null
         : requestedRange ?? incoming.headers.value('range');
-    var target = child?.uri ?? api.mediaResourceTarget(source);
+    Future<MediaResponse> request(Uri? direct) => _request(
+      connection,
+      incoming.method,
+      direct ?? child?.uri ?? api.mediaResourceTarget(source),
+      range,
+      direct: direct != null,
+    );
+    final response =
+        await (_strm?.open(connection, incoming.method, range, request) ??
+            request(null));
+    if (_closed || connection.closed) throw const Cancelled();
+    _transportError = null;
+    _httpStatus = response.statusCode;
+    return response;
+  }
+
+  Future<MediaResponse> _request(
+    MediaConnection connection,
+    String method,
+    Uri target,
+    String? range, {
+    required bool direct,
+  }) async {
+    final client = connection.client(
+      allowAddress: direct
+          ? (uri, address) =>
+                StrmPlayback.allowedAddress(api.base, uri, address)
+          : null,
+    );
     for (var hop = 0; ; hop++) {
       checkHttpPolicy(target);
-      final request = await client.openUrl(incoming.method, target);
+      final request = await client.openUrl(method, target);
       request.followRedirects = false;
-      final headers = api.resourceHeaders(target);
-      headers.forEach(request.headers.set);
-      if (!headers.containsKey('User-Agent')) {
-        request.headers.set(HttpHeaders.userAgentHeader, api.userAgent);
+      if (direct) {
+        request.headers.set(HttpHeaders.userAgentHeader, _strm!.plan.userAgent);
+      } else {
+        final headers = api.resourceHeaders(target);
+        headers.forEach(request.headers.set);
+        if (!headers.containsKey('User-Agent')) {
+          request.headers.set(HttpHeaders.userAgentHeader, api.userAgent);
+        }
       }
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (range != null) request.headers.set('Range', range);
@@ -552,12 +618,14 @@ class MediaRelay {
       if (!_followRedirects ||
           hop >= _maxRedirects ||
           !_redirectCodes.contains(response.statusCode)) {
-        _transportError = null;
-        _httpStatus = response.statusCode;
-        if (playlist) _effective[response] = target;
-        return response;
+        return MediaResponse(response, target);
       }
       final location = response.headers.value(HttpHeaders.locationHeader);
+      if (direct) {
+        target = StrmPlayback.target(api, location ?? '', from: target);
+        await response.drain<void>().timeout(const Duration(seconds: 5));
+        continue;
+      }
       final parsed = location == null || location.isEmpty
           ? null
           : Uri.tryParse(location);
@@ -566,7 +634,7 @@ class MediaRelay {
           !{'http', 'https'}.contains(next.scheme) ||
           next.host.isEmpty ||
           next.userInfo.isNotEmpty) {
-        return response;
+        return MediaResponse(response, target);
       }
       await response.drain<void>().timeout(const Duration(seconds: 5));
       target = api.mediaResourceTarget(next);
@@ -578,7 +646,7 @@ class MediaRelay {
     _dolby?.onInvalid = null;
     unawaited(_cache?.close());
     for (final client in _clients) {
-      AppNetwork.closeMedia(client);
+      client.close();
     }
     unawaited(_server?.close(force: true));
   }

@@ -13,7 +13,15 @@ extension _TvPlayback on PlaybackSession {
     Object? failure,
     TvPlaybackPlan plan,
   ) {
-    _diagnostic.relayStatus = _originalRelay?.upstreamStatus;
+    if (_originalRelay case final relay?) {
+      // Decoder recovery can renegotiate a signed URL, but must keep the
+      // route selected by the first decoder for this playback attempt.
+      _tvStrmRoute ??= relay.pinnedStrmRoute;
+      _diagnostic.observeRelay(relay);
+      if (relay.strmError case final error?) {
+        return (retry: false, cause: error);
+      }
+    }
     if (plan.stage != TvPlaybackStage.local || failure is! TvLocalFailure) {
       return (retry: false, cause: failure);
     }
@@ -49,6 +57,7 @@ extension _TvPlayback on PlaybackSession {
     bool softwareOnly = false,
   }) {
     if (closed) return Future.value();
+    if (minimumStage == TvPlaybackStage.direct) _tvStrmRoute = null;
     if (terminalCause == null) _tvFailureDetail = null;
     resetCaptions();
     importedCaptions.clear();
@@ -153,7 +162,7 @@ extension _TvPlayback on PlaybackSession {
           tv.onTerminalError = (cause) {
             if (!current() || !identical(_tvPlan, plan)) return;
             final decision = _tvFailure(cause, plan);
-            if (cause == null && plan.nextStage != null) {
+            if (decision.cause == null && plan.nextStage != null) {
               _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
             }
             unawaited(
@@ -163,7 +172,7 @@ extension _TvPlayback on PlaybackSession {
                 position: lastPosition,
                 minimumStage: decision.retry
                     ? TvPlaybackStage.local
-                    : (cause == null ? plan.nextStage : null),
+                    : (decision.cause == null ? plan.nextStage : null),
                 softwareOnly: decision.retry,
                 terminalCause: decision.cause,
                 audioIndex: _tvAudioIndex,
@@ -187,7 +196,9 @@ extension _TvPlayback on PlaybackSession {
               return;
             }
             final decision = _tvFailure(failure, plan);
+            final strmError = _originalRelay?.strmError;
             await _retireTvRoute();
+            if (strmError != null) throw strmError;
             if (decision.retry) {
               softwareOnly = true;
               stage = TvPlaybackStage.local;

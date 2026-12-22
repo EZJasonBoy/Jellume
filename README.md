@@ -108,6 +108,10 @@ Jellume remembers the audio track and manually selected speed per series and acc
 
 Original quality requests the selected source file. Choose 80, 40, 20, 10, 5 or 2 Mbps to request server transcoding. On mobile, set separate Wi-Fi and cellular defaults under **Settings → Playback**. Both start at original quality. Automatic transcoding requires a known network type and explicit permission from the server. TV users select a bitrate manually.
 
+For remote STRM files, open **Servers → … → STRM playback** on an Emby connection. Each connection has its own setting on this device. Changes apply the next time you open a video in original quality. **Automatic** is the default. It tries the link Emby returns for the selected version. If the link is unavailable or fails before media data arrives, Jellume switches once to the original file through Emby. It keeps that route for seeks and retries and never starts a transcode on its own. **Server only** always uses Emby. **Direct link only** shows an error if the link is unavailable or fails.
+
+Direct requests expose your network's IP address to the source. Jellume keeps the same User-Agent across redirects and sends no Emby authorization headers. Links that require other headers, point to loopback or another private IP, or fail the HTTP policy are ineligible. Choose **Server only** for sources only Emby can reach. Emby still manages playback progress and subtitles. This setting leaves local files, fixed bitrates, Jellyfin and DLNA unchanged.
+
 Phones, tablets and Android TV use mpv for original files. TrueHD can decode to PCM. If automatic selection fails, the player tries a compatible track in the same language. Hardware video decoding can fall back to software without changing your preference. Under **Playback → Cache**, the default read-ahead and back buffer limits are 128 MiB and 32 MiB. Changes apply on the next mpv playback.
 
 The mobile player relays transcoded HLS through loopback and rejects playlists with `EXT-X-CONTENT-STEERING` or `EXT-X-DEFINE`. For [stream retries and device-specific behavior](README.zh-CN.md#功能一览), see the detailed Chinese notes.
@@ -391,6 +395,8 @@ flutter drive --driver=test_driver/integration_test.dart \
 ```
 
 For the mobile HLS relay, use `integration_test/default_bitrate_native_test.dart` as the target with the same fixtures. It checks the local URL, video width and progress across segments. See [integration_test/](integration_test/) for more tests.
+
+Use `integration_test/strm_playback_native_test.dart` with the same sample video to check Emby STRM redirects, fallback after HTTP 403, both manual modes, seeking and progress reports for the selected version. The test uses a local proxy to simulate Emby and the source. On Android, forward port 5277 as described below. On the Android TV API 34 emulator, starting the emulator with `-gpu swiftshader -feature GuestAngle` resolved `EGL_BAD_ATTRIBUTE` and enabled video output for this test.
 
 Use `integration_test/network_proxy_native_test.dart` to check that phones and tablets ignore a saved proxy and that TVs use it for playback negotiation, HLS, original quality and progress reports. On an Android TV emulator, run `adb -s DEVICE_ID reverse tcp:5277 tcp:5277` first. If the emulator lacks working video output, add `--dart-define=HEADLESS_VIDEO_TEST=true` to check decoding and progress without testing the picture. For Apple TV, also run `python3 tool/generate_tvos_fixture.py` and use `flutter-tvos drive` with the same target. The default fixture port is `5277`. To change it, pass the same `JELLUME_FIXTURE_PORT` to the server and to the app with `--dart-define`.
 

@@ -228,6 +228,30 @@ class ServerIcon extends StatelessWidget {
   );
 }
 
+Widget _serverAction(
+  BuildContext context, {
+  required Widget leading,
+  required Widget title,
+  required VoidCallback onTap,
+  Widget? subtitle,
+  Widget? trailing,
+  bool autofocus = false,
+}) {
+  final tile = ListTile(
+    autofocus: autofocus,
+    leading: leading,
+    title: title,
+    subtitle: subtitle,
+    trailing: trailing,
+    onTap: onTap,
+  );
+  if (!TvMode.usesLightweightRendering(context)) return tile;
+  return Focus(
+    canRequestFocus: false,
+    child: TvFocusHighlight(radius: 18, child: tile),
+  );
+}
+
 Future<void> serverMenu(
   BuildContext context,
   AppState app,
@@ -254,7 +278,8 @@ Future<void> serverMenu(
         children: [
           SheetHeader(server.name),
           Builder(
-            builder: (editTrigger) => ListTile(
+            builder: (editTrigger) => _serverAction(
+              editTrigger,
               autofocus: tv,
               leading: const Icon(CupertinoIcons.pencil),
               title: Text(context.tr('编辑服务器')),
@@ -268,7 +293,10 @@ Future<void> serverMenu(
               },
             ),
           ),
-          ListTile(
+          if (server.protocol == 'emby')
+            _StrmPlaybackSetting(app: app, server: server),
+          _serverAction(
+            context,
             leading: const Icon(CupertinoIcons.trash, color: Colors.red),
             title: Text(
               context.tr('删除连接'),
@@ -317,13 +345,15 @@ Future<void> serverMenu(
             },
           ),
           if (tv && index > 0)
-            ListTile(
+            _serverAction(
+              context,
               leading: const Icon(CupertinoIcons.arrow_up),
               title: Text(WidgetsLocalizations.of(context).reorderItemUp),
               onTap: () => move(-1),
             ),
           if (tv && index >= 0 && index < app.servers.length - 1)
-            ListTile(
+            _serverAction(
+              context,
               leading: const Icon(CupertinoIcons.arrow_down),
               title: Text(WidgetsLocalizations.of(context).reorderItemDown),
               onTap: () => move(1),
@@ -333,6 +363,55 @@ Future<void> serverMenu(
       ),
     ),
     trigger: trigger,
+  );
+}
+
+class _StrmPlaybackSetting extends StatelessWidget {
+  final AppState app;
+  final Server server;
+  const _StrmPlaybackSetting({required this.app, required this.server});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: app,
+    builder: (context, _) {
+      final value = app.strmPlaybackMode(server);
+      final picker = GlassPicker<StrmPlaybackMode>(
+        title: context.tr('STRM 播放方式'),
+        value: value,
+        options: {
+          StrmPlaybackMode.auto: context.tr('自动'),
+          StrmPlaybackMode.serverOnly: context.tr('仅服务器中转'),
+          StrmPlaybackMode.directOnly: context.tr('仅直链'),
+        },
+        descriptions: {
+          StrmPlaybackMode.auto: context.tr(
+            '原画优先直连片源，起播失败时改由 Emby 中转。直连时片源服务可见你的 IP 地址。',
+          ),
+          StrmPlaybackMode.serverOnly: context.tr(
+            '始终通过 Emby 播放原画，适合仅服务器能访问的片源。',
+          ),
+          StrmPlaybackMode.directOnly: context.tr(
+            '原画只用直链，失败时提示错误。片源服务可见你的 IP 地址。',
+          ),
+        },
+        onChanged: (mode) async {
+          try {
+            await app.setStrmPlaybackMode(server, mode);
+          } on PersistenceError {
+            // The shared storage error is displayed by the app.
+          }
+        },
+      );
+      return _serverAction(
+        context,
+        leading: const Icon(CupertinoIcons.link),
+        title: Text(picker.title),
+        subtitle: Text(picker.options[value]!),
+        trailing: const Icon(CupertinoIcons.chevron_right, size: 18),
+        onTap: () => picker.open(context),
+      );
+    },
   );
 }
 

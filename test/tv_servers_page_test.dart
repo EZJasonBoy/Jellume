@@ -184,7 +184,9 @@ void main() {
     await back();
     await press(LogicalKeyboardKey.select);
     expect(find.text('删除连接'), findsOneWidget);
+    expect(find.text('STRM 播放方式'), findsOneWidget);
 
+    await press(LogicalKeyboardKey.arrowDown); // STRM playback
     await press(LogicalKeyboardKey.arrowDown);
     await press(LogicalKeyboardKey.arrowDown);
     await press(LogicalKeyboardKey.select);
@@ -194,6 +196,7 @@ void main() {
     ]);
     await press(LogicalKeyboardKey.select);
     expect(find.text('Move down'), findsOneWidget);
+    await press(LogicalKeyboardKey.arrowDown); // STRM playback
     await press(LogicalKeyboardKey.arrowDown);
     await press(LogicalKeyboardKey.select);
     expect(find.text('删除服务器连接？'), findsOneWidget);

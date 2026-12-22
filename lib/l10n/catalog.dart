@@ -800,6 +800,35 @@ const messageCatalog = <String, List<String>>{
   ],
   '服务器操作': ['Server actions', '伺服器操作', 'サーバーの操作'],
   '编辑服务器': ['Edit server', '編輯伺服器', 'サーバーを編集'],
+  'STRM 播放方式': ['STRM playback', 'STRM 播放方式', 'STRM の再生方法'],
+  '自动': ['Automatic', '自動', '自動'],
+  '仅服务器中转': ['Server only', '僅伺服器轉送', 'サーバー経由のみ'],
+  '仅直链': ['Direct link only', '僅直連', '直接接続のみ'],
+  '原画优先直连片源，起播失败时改由 Emby 中转。直连时片源服务可见你的 IP 地址。': [
+    'Try the direct link for original quality. If playback fails to start, use Emby. Direct connections reveal your IP address to the source.',
+    '原畫優先直連片源，啟播失敗時改由 Emby 轉送。直連時片源服務可見你的 IP 位址。',
+    'オリジナル画質では配信元に直接接続し、再生を開始できない場合は Emby を経由します。直接接続すると配信元に IP アドレスが伝わります。',
+  ],
+  '始终通过 Emby 播放原画，适合仅服务器能访问的片源。': [
+    'Always play original quality through Emby. Use this when only the server can reach the source.',
+    '一律透過 Emby 播放原畫，適合僅伺服器能存取的片源。',
+    'オリジナル画質は常に Emby 経由で再生します。サーバーからのみアクセスできる配信元に適しています。',
+  ],
+  '原画只用直链，失败时提示错误。片源服务可见你的 IP 地址。': [
+    'Use only the direct link for original quality and show an error if it fails. The source can see your IP address.',
+    '原畫僅使用直連，失敗時顯示錯誤。片源服務可見你的 IP 位址。',
+    'オリジナル画質では直接接続のみを使用し、失敗時にエラーを表示します。配信元に IP アドレスが伝わります。',
+  ],
+  '此 STRM 片源没有可安全使用的直链，请在服务器菜单中更改 STRM 播放方式': [
+    'No safe direct link is available for this STRM source. Change STRM playback in the server menu.',
+    '此 STRM 片源沒有可安全使用的直連，請在伺服器選單中更改 STRM 播放方式',
+    'この STRM に安全に使える直接リンクがありません。サーバーメニューで STRM の再生方法を変更してください。',
+  ],
+  'STRM 直链播放失败，请重试或在服务器菜单中改为自动': [
+    'The STRM link failed. Try again or select Automatic in the server menu.',
+    'STRM 直連播放失敗，請重試或在伺服器選單中改為自動',
+    'STRM の直接再生に失敗しました。再試行するか、サーバーメニューで自動に変更してください。',
+  ],
   '删除连接': ['Remove connection', '刪除連線', '接続を削除'],
   '删除服务器连接？': ['Remove server connection?', '刪除伺服器連線？', 'サーバー接続を削除しますか？'],
   '将从此设备移除「{0}」及其登录信息。服务器中的媒体会保留。': [

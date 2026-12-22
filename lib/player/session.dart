@@ -16,6 +16,7 @@ import '../l10n/strings.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
+import '../core/strm_playback.dart';
 import '../core/series_preferences.dart';
 import '../core/subtitles.dart';
 import '../core/tvos_playback.dart';
@@ -156,7 +157,7 @@ class PlaybackSession extends ChangeNotifier {
   DiagnosticReport? takeReport({bool leaving = false}) {
     if (!hasReport(leaving: leaving)) return null;
     if (_originalRelay case final relay?) {
-      _diagnostic.relayStatus = relay.upstreamStatus;
+      _diagnostic.observeRelay(relay);
     }
     return _diagnostic.take(
       device: app.reports!.device,
@@ -176,6 +177,7 @@ class PlaybackSession extends ChangeNotifier {
   int _generation = 0;
   int get mediaGeneration => _generation;
   TvPlaybackPlan? _tvPlan;
+  StrmRoute? _tvStrmRoute;
   String? _tvFailureDetail;
   String? get playbackFailureDetail => error == null ? null : _tvFailureDetail;
   MediaRelay? _originalRelay;
@@ -466,7 +468,7 @@ class PlaybackSession extends ChangeNotifier {
               !player.state.completed &&
               player.state.position <= position &&
               (!ready || player.state.playing)) {
-            error = const _DecoderFailure();
+            error = _originalRelay?.strmError ?? const _DecoderFailure();
             loading = false;
             notifyListeners();
           }
@@ -495,16 +497,41 @@ class PlaybackSession extends ChangeNotifier {
     MatroskaDolbyVision? dolbyVision,
   }) {
     _originalRelay?.close();
+    final api = app.api(server);
+    // Mobile, Android TV and both Apple TV decoders enter here after selecting
+    // the exact version. The original server URL stays bound to that session.
+    final strm = transcode || server.protocol != 'emby'
+        ? null
+        : StrmPlayback.select(
+            api,
+            media,
+            switch (_tvStrmRoute) {
+              StrmRoute.server => StrmPlaybackMode.serverOnly,
+              StrmRoute.direct => StrmPlaybackMode.directOnly,
+              null => app.strmPlaybackMode(server),
+            },
+            knownStrm: _tvStrmRoute != null || _knownStrm(media),
+          );
     final relay = _originalRelay = MediaRelay.local(
-      app.api(server),
+      api,
       uri,
       media,
+      strm: strm,
       cache: cache,
       hls: transcode,
       inspectRange: _tvSurface?.pgs?.range,
       dolbyVision: dolbyVision,
     );
     return relay.open();
+  }
+
+  bool _knownStrm(Json media) {
+    final id = media['Id'];
+    final known = item.sources.where((s) => s['Id'] == id).firstOrNull;
+    bool strm(Object? path) => string(path).toLowerCase().endsWith('.strm');
+    return strm(known?['Path']) ||
+        ((id == item.id || (known != null && item.sources.length == 1)) &&
+            strm(item.data['Path']));
   }
 
   Future<void> open({

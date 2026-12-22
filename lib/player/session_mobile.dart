@@ -277,7 +277,7 @@ extension _MobilePlayback on PlaybackSession {
       if (!closed && !scope.cancelled && generation == _generation) {
         _diagnostic.stack = stack;
         _cacheSpeedMonitor.reset();
-        error = e;
+        error = _originalRelay?.strmError ?? e;
         loading = false;
         _notifyPlaybackChanged();
       }

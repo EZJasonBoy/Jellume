@@ -106,6 +106,7 @@ class GlassOptionButton extends StatelessWidget {
 class GlassPicker<T extends Object> extends StatelessWidget {
   final String title;
   final Map<T, String> options;
+  final Map<T, String>? descriptions;
   final T? value;
   final ValueChanged<T> onChanged;
   final bool showTitle;
@@ -114,6 +115,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
     super.key,
     required this.title,
     required this.options,
+    this.descriptions,
     required this.value,
     required this.onChanged,
     this.showTitle = true,
@@ -135,6 +137,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
               itemCount: entries.length,
               itemBuilder: (dialog, index) {
                 final entry = entries[index];
+                final description = descriptions?[entry.key];
                 final selected = entry.key == value;
                 final option = DecoratedBox(
                   decoration: selected
@@ -145,6 +148,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
                     selected: selected,
                     selectedColor: Theme.of(dialog).colorScheme.primary,
                     title: Text(entry.value),
+                    subtitle: description == null ? null : Text(description),
                     trailing: selected
                         ? const Icon(CupertinoIcons.checkmark, size: 20)
                         : null,

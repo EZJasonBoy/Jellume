@@ -6,7 +6,9 @@ import 'package:http/http.dart' show ClientException;
 import '../core/diagnostic_report.dart';
 import '../core/http_transport.dart';
 import '../core/models.dart';
+import '../core/strm_playback.dart';
 import 'apple_tv_player.dart';
+import 'media_relay.dart';
 
 enum PlaybackBackend { negotiation, mpv, avPlayer }
 
@@ -41,6 +43,17 @@ final class PlaybackDiagnostics {
   TvLocalFailure? localFailure;
   StackTrace? stack;
   String? relayStatus;
+  StrmRoute? _strmRoute;
+  StrmFailure? _strmFailure;
+  int? _strmHttp;
+
+  void observeRelay(MediaRelay relay) {
+    relayStatus = relay.upstreamStatus;
+    _strmRoute = relay.strmRoute;
+    // Retain the initial direct failure across a tvOS decoder restart.
+    _strmFailure ??= relay.strmFailure;
+    _strmHttp ??= relay.strmHttpStatus;
+  }
 
   void recordFallback(PlaybackRecovery step) {
     // Consent can arrive hours later, when the viewer pauses or exits.
@@ -113,6 +126,10 @@ final class PlaybackDiagnostics {
       'backend': backend.name,
       'decoder': decoder.name,
       'delivery': transcode ? 'transcode' : 'original',
+      if (_strmRoute case final route?) 'strm_route': route.name,
+      if (_strmFailure case final failure?) 'strm_direct_failure': failure.name,
+      if (_strmHttp case final code? when code >= 100 && code <= 599)
+        'strm_direct_http': '$code',
       if (hasFallback)
         'fallback': _recoveries.map((step) => step.name).join(','),
       if (local != null) 'stage': local.stage,
