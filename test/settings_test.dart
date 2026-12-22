@@ -20,6 +20,49 @@ import 'package:jellume/ui/tv_mode.dart';
 import 'support/fixture_api.dart';
 
 void main() {
+  testWidgets('STRM playback menu is scoped to the selected Emby connection', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    final server = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'id': 'emby',
+      'protocol': 'emby',
+    });
+    app.servers = [fixtureServer, server];
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: Scaffold(body: ServersPage(open: (_) {})),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final menu = find.byTooltip('服务器操作');
+    await tester.tap(menu.first);
+    await tester.pumpAndSettle();
+    expect(find.text('STRM 播放方式'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(menu.last);
+    await tester.pumpAndSettle();
+    expect(find.text('自动'), findsOneWidget);
+    await tester.tap(find.text('STRM 播放方式'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('IP 地址'), findsNWidgets(2));
+    await tester.tap(find.text('仅服务器中转'));
+    await tester.pumpAndSettle();
+    expect(app.strmPlaybackMode(server), StrmPlaybackMode.serverOnly);
+    expect(app.active, fixtureServer);
+    expect(find.text('仅服务器中转'), findsOneWidget);
+  });
+
   testWidgets('mobile Network settings offer HTTP warnings only', (
     tester,
   ) async {

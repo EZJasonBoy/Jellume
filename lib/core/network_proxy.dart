@@ -179,10 +179,36 @@ abstract final class AppNetwork {
 
   static http.Client client({NetworkProxy? restoring}) => _AppClient(restoring);
 
-  static HttpClient mediaClient() {
+  static HttpClient mediaClient({
+    bool Function(Uri, InternetAddress)? allowAddress,
+  }) {
     final client = _proxy.createHttpClient()
       ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 10);
+    if (allowAddress != null && !_proxy.enabled) {
+      // Connect to the address we actually checked. Keep the hostname on
+      // the lookup result for TLS. An explicit proxy owns its DNS and tunnel.
+      client.connectionFactory = (uri, proxyHost, proxyPort) async {
+        if (proxyHost != null) {
+          return Socket.startConnect(proxyHost, proxyPort!);
+        }
+        final addresses = await InternetAddress.lookup(uri.host);
+        final allowed = addresses
+            .where((ip) => allowAddress(uri, ip))
+            .toList(growable: false);
+        if (allowed.isEmpty) {
+          throw const FormatException('Blocked media address');
+        }
+        final ip = allowed.firstWhere(
+          (ip) => ip.type == InternetAddressType.IPv4,
+          orElse: () => allowed.first,
+        );
+        if (!_streams.contains(client)) throw const SocketException.closed();
+        return uri.scheme == 'https'
+            ? SecureSocket.startConnect(ip, uri.port)
+            : Socket.startConnect(ip, uri.port);
+      };
+    }
     _streams.add(client);
     return client;
   }

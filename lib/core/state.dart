@@ -35,6 +35,7 @@ class AppState extends ChangeNotifier {
   Future<void> _writes = Future.value();
   static const _rollbackKey = 'backupRollback';
   static const _proxyKey = 'network.proxy.v1';
+  static const _strmKey = 'embyStrmPlayback';
   NetworkProxy _proxy = NetworkProxy.off;
   NetworkProxy get networkProxy => _proxy;
 
@@ -280,6 +281,46 @@ class AppState extends ChangeNotifier {
     await _changeSettings({...settings, key: value});
   });
 
+  StrmPlaybackMode strmPlaybackMode(Server server) {
+    if (server.protocol != 'emby') return StrmPlaybackMode.auto;
+    final name = object(settings[_strmKey])[server.id];
+    return StrmPlaybackMode.values.asNameMap()[name] ?? StrmPlaybackMode.auto;
+  }
+
+  Future<void> setStrmPlaybackMode(Server server, StrmPlaybackMode mode) =>
+      _enqueue(() async {
+        if (_disposed ||
+            server.protocol != 'emby' ||
+            !servers.contains(server)) {
+          return;
+        }
+        if (strmPlaybackMode(server) == mode) return;
+        final overrides = object(settings[_strmKey]);
+        if (mode == StrmPlaybackMode.auto) {
+          overrides.remove(server.id);
+        } else {
+          overrides[server.id] = mode.name;
+        }
+        await _changeSettings(_withStrmModes(settings, overrides));
+      });
+
+  // Connection IDs are local. Never import another device's routing choices.
+  Json _withStrmModes(Json base, Json modes) => {
+    ...(Map.of(base)..remove(_strmKey)),
+    if (modes.isNotEmpty) _strmKey: modes,
+  };
+
+  Json? _settingsForServers(List<Server> next, [Json? restored]) {
+    final modes = object(settings[_strmKey]);
+    final retained = {
+      for (final server in next)
+        if (server.protocol == 'emby' && modes.containsKey(server.id))
+          server.id: modes[server.id],
+    };
+    if (restored == null && retained.length == modes.length) return null;
+    return _withStrmModes(restored ?? settings, retained);
+  }
+
   Future<void> resetSettings() => _enqueue(() async {
     if (_proxy.matches(NetworkProxy.off)) return _changeSettings({...defaults});
     await _commitBackup(
@@ -517,7 +558,7 @@ class AppState extends ChangeNotifier {
       }
       await _commitBackup(
         serverSnapshot,
-        settingsSnapshot: settingsSnapshot,
+        settingsSnapshot: _settingsForServers(serverSnapshot, settingsSnapshot),
         nextAi: nextAi,
         nextProxy: nextProxy,
         selection: selection,
@@ -593,6 +634,11 @@ class AppState extends ChangeNotifier {
       jsonEncode(items.map((s) => s.toStorageJson()).toList());
 
   Future<void> _persistServers(List<Server> next) async {
+    final pruned = _settingsForServers(next);
+    if (pruned != null) {
+      await _commitBackup(next, settingsSnapshot: pruned);
+      return;
+    }
     try {
       await secure.write(key: 'servers', value: _encodeServers(next));
     } catch (_) {

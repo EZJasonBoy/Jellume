@@ -5,6 +5,8 @@ import 'network_policy.dart';
 
 typedef Json = Map<String, dynamic>;
 
+enum StrmPlaybackMode { auto, serverOnly, directOnly }
+
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
 const networkSetting = 'network';

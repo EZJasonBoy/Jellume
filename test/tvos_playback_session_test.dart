@@ -5,12 +5,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/diagnostic_report.dart';
 import 'package:jellume/core/error_reports.dart';
 import 'package:jellume/core/series_preferences.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/player/apple_tv_player.dart';
 import 'package:jellume/player/session.dart';
 import 'package:media_kit/media_kit.dart';
@@ -31,6 +33,10 @@ class _App extends FixtureApp {
 }
 
 class _Api extends FixtureApi {
+  Server connection = fixtureServer;
+  @override
+  Server get server => connection;
+
   @override
   String get userAgent => 'LivingRoom/2.0';
 
@@ -128,6 +134,7 @@ class _Player extends AppleTvPlayer {
   }
 
   bool failOpen = false;
+  Future<void> Function(Uri)? readMedia;
   Map<String, String>? lastHeaders;
   final hardware = <bool>[];
   final failures = <Object>[];
@@ -147,6 +154,7 @@ class _Player extends AppleTvPlayer {
     lastHeaders = media.httpHeaders;
     starts.add((position: media.start, play: play));
     hardware.add(preferHardware);
+    if (readMedia case final read?) await read(Uri.parse(media.uri));
     if (failures.isNotEmpty) throw failures.removeAt(0);
     if (failOpen) throw const FormatException('decode failed');
     localAudioTracks.addAll({
@@ -228,6 +236,82 @@ void main() {
     session.dispose();
     app.dispose();
   });
+
+  test(
+    'Emby STRM decoder recovery retains the server fallback until a new open',
+    () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      AppNetwork.configure(
+        NetworkProxy.tryParse('http://127.0.0.1:${proxy.port}', enabled: true)!,
+      );
+      addTearDown(() async {
+        AppNetwork.configure(NetworkProxy.off);
+        await proxy.close(force: true);
+      });
+      final calls = <String>[];
+      proxy.listen((req) {
+        calls.add(req.uri.path);
+        if (req.uri.path == '/link') {
+          req.response.statusCode = 403;
+        } else if (req.uri.path.endsWith('.m3u8')) {
+          req.response.write('#EXTM3U\n#EXTINF:5,\nsegment.ts\n');
+        } else {
+          req.response.add([1, 2, 3]);
+        }
+        req.response.close();
+      });
+      await session.stop();
+      session.dispose();
+      final server = api.connection = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'protocol': 'emby',
+        'address': 'http://192.168.1.27/emby',
+      });
+      app.servers = [server];
+      api.source.addAll({
+        'IsRemote': true,
+        'Protocol': 'Http',
+        'Path': 'http://192.168.1.27/link',
+      });
+      session = PlaybackSession(
+        app: app,
+        server: server,
+        item: MediaItem({
+          'Id': 'film',
+          'MediaSources': [api.source],
+        }),
+        appleTv: true,
+        appleTvPlayerFactory: (config) => player = _Player(config),
+      );
+      player.readMedia = (url) async {
+        final response = await http.get(url);
+        if (response.statusCode != 200) throw const HttpException('fixture');
+      };
+      player.failures.add(const FormatException('decode failed'));
+      await session.open();
+      expect(session.error, isNull);
+      expect(player.starts, hasLength(2));
+      const stream = '/emby/Videos/film/stream';
+      expect(calls, ['/link', stream, stream]);
+      await app.setStrmPlaybackMode(server, StrmPlaybackMode.directOnly);
+      await session.open();
+      expect(session.error, isA<FormatException>());
+      expect(calls, ['/link', stream, stream, '/link']);
+      api.source['Path'] = '/library/not-available.strm';
+      final count = api.negotiations;
+      await session.open();
+      expect(session.error, isA<FormatException>());
+      expect(api.negotiations, count + 1);
+      expect(calls, hasLength(4));
+      await session.open(maxBitrate: 5000000);
+      expect(session.error, isNull);
+      expect(session.transcode, isTrue);
+      expect(calls.last, '/emby/Videos/test/master.m3u8');
+    },
+  );
 
   for (final (language, expected) in [('auto', 9), ('eng', 8)]) {
     test('remote STRM selects $language without saving a manual choice', () async {

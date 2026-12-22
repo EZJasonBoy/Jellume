@@ -104,6 +104,10 @@ Jellume 目前免费，提供 iOS 和 Android 客户端，用 Flutter 开发，�
 
 在 iOS 27.1 的 iPhone Duo 模拟器上，已经验证了合上、半折和完全展开三种状态。半折时，进度条和媒体库海报会避开折痕，播放设置和媒体库排序面板会在触发按钮所在的那一侧打开。开合后，搜索词、滚动位置和当前播放会话都会保留。Duo 真机还没有验收。
 
+播放远程 STRM 时，在「服务器」页打开对应 Emby 连接的「… → STRM 播放方式」。每个连接在本机独立保存设置，下次打开原画视频时生效。默认的「自动」优先使用 Emby 为所选版本返回的直链。没有可用直链，或收到有效媒体数据前直连失败时，播放器会切换一次，改由 Emby 中转原片。起播后拖动或重试都沿用已选路径，不会自动转码。「仅服务器中转」始终通过 Emby 播放。「仅直链」在直链不可用或连接失败时提示错误。
+
+直连会让片源服务看到你的出口 IP 地址。客户端在跳转前后使用同一个 User-Agent，不发送 Emby 鉴权头。需要其他请求头、指向回环地址或其他内网 IP、违反 HTTP 策略的链接无法直连。如果只有服务器能访问片源，可以选择「仅服务器中转」。播放进度和字幕仍由 Emby 管理。该设置不影响普通本地文件、固定码率、Jellyfin 和 DLNA 投屏。
+
 Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD 音轨可以解码为 PCM。自动选轨时，如果 TrueHD 解码失败，播放器会尝试同语言的兼容音轨。如果手动选择的音轨无法解码，播放器会提示更换音轨，或手动选择固定码率。PCM 输出的声道数取决于设备，Atmos 对象渲染和原始码流直通需要单独验证。
 
 这些设备开启「优先硬件加速」时，mpv 会先尝试在播放中切换到软解。如果解码报错后视频轨仍被停用或播放器已空闲，客户端会用软解重新打开同一播放地址一次，恢复进度、暂停状态、音轨和字幕。重试沿用当前码率和服务端会话，不修改硬件加速偏好。单独的网络或音频错误不会触发视频重试。
@@ -538,6 +542,8 @@ flutter drive --driver=test_driver/integration_test.dart \
 ```
 
 要验证手机上的 HLS 中转，先用上面的生成命令准备合成媒体，再将测试目标改为 `integration_test/default_bitrate_native_test.dart`。测试使用本机的主清单、子清单和两秒一个的 MPEG-TS 分片，检查原生播放器的本地地址、视频宽度及跨分片播放进度。
+
+用同一份合成视频运行 `integration_test/strm_playback_native_test.dart`，可验证 Emby STRM 的直链跳转、HTTP 403 回退、两种手动模式、跳转进度和所选版本的进度回传。测试用本机代理模拟 Emby 和片源服务。Android 端请先按下文转发 5277 端口。本次在 Android TV API 34 模拟器上用 `-gpu swiftshader -feature GuestAngle` 启动模拟器，解决了 `EGL_BAD_ATTRIBUTE`，已确认测试视频能正常显示。
 
 将测试目标改为 `integration_test/network_proxy_native_test.dart` 可验证手机和平板忽略已保存的代理，电视端通过代理完成播放协商、HLS 和原画播放及进度回传。在 Android TV 模拟器上，请先运行 `adb -s DEVICE_ID reverse tcp:5277 tcp:5277`。若模拟器无法输出画面，可以加上 `--dart-define=HEADLESS_VIDEO_TEST=true`，仅验证解码和进度。Apple TV 还需先运行 `python3 tool/generate_tvos_fixture.py`，再使用 `flutter-tvos drive` 运行同一测试。合成服务端口默认为 `5277`。如需更换，请给服务设置 `JELLUME_FIXTURE_PORT`，并通过 `--dart-define` 给应用传入相同的值。
 
