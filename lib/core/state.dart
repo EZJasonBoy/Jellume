@@ -330,6 +330,7 @@ class AppState extends ChangeNotifier {
 
   RequestScope get aiScope => _storage.aiScope;
   String? get aiConsent => _storage.aiConsent;
+  String? get revocableAiConsent => _storage.revocableAiConsent;
   String? get aiTarget => _storage.aiTarget;
 
   Future<void> changeAiConsent(RequestScope expected, String? fingerprint) =>

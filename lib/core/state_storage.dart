@@ -26,16 +26,21 @@ final class _StateStorage {
   String? _pendingRollback;
   bool get hasPendingRollback => _pendingRollback != null;
 
-  // SharedPreferences can outlive AppState. Track failed writes on that
-  // cache until a reload or an acknowledged write confirms the key.
-  static final _unconfirmedByCache = Expando<Set<String>>();
-  late final _unconfirmed = _unconfirmedByCache[preferences] ??= <String>{};
+  // SharedPreferences can outlive AppState. Pending writes cannot skip a
+  // retry. For AI reads keep the last confirmed value, including absence.
+  static final _pendingByCache = Expando<Map<String, Object?>>();
+  late final _pendingWrites = _pendingByCache[preferences] ??= {};
   bool _matchesPreference(String key, String? value) =>
-      !_unconfirmed.contains(key) && preferences.get(key) == value;
+      !_pendingWrites.containsKey(key) && preferences.get(key) == value;
 
   Future<void> _reloadPreferences() async {
     await preferences.reload();
-    _unconfirmed.clear();
+    // A reload may confirm a grant still needs removal. It cannot renew it.
+    final revoked = _pendingWrites.containsKey(_aiConsentKey)
+        ? preferences.get(_aiConsentKey)
+        : null;
+    _pendingWrites.clear();
+    if (revoked is String) _pendingWrites[_aiConsentKey] = revoked;
   }
 
   Object? _decode(Object? raw) {
@@ -111,7 +116,7 @@ final class _StateStorage {
           ? await preferences.remove(key)
           : await preferences.setString(key, value);
       if (ok) {
-        _unconfirmed.remove(key);
+        _pendingWrites.remove(key);
         return;
       }
     } catch (_) {
@@ -120,7 +125,7 @@ final class _StateStorage {
     try {
       await _reloadPreferences();
     } catch (_) {
-      _unconfirmed.add(key);
+      _pendingWrites.putIfAbsent(key, () => null);
       if (!reportReloadFailure) rethrow;
       throw PersistenceError('设置保存失败，无法重新读取本机设置');
     }
@@ -135,11 +140,19 @@ final class _StateStorage {
     await _writePreference('activeServer', () => id);
   }
 
-  // AI operations already handle reload exceptions at their call sites.
-  Future<void> _writeAiPreference(String key, String? value) =>
-      _writePreference(key, () => value, reportReloadFailure: false);
+  String? _confirmedAiPreference(String key) {
+    final value = _pendingWrites.containsKey(key)
+        ? _pendingWrites[key]
+        : preferences.get(key);
+    return value as String?;
+  }
 
-  String? get aiTarget => preferences.get(_aiTargetKey) as String?;
+  Future<void> _writeAiPreference(String key, String? value) {
+    _pendingWrites.putIfAbsent(key, () => preferences.get(key));
+    return _writePreference(key, () => value, reportReloadFailure: false);
+  }
+
+  String? get aiTarget => _confirmedAiPreference(_aiTargetKey);
   Future<void> writeAiTarget(String? target) async {
     if (_matchesPreference(_aiTargetKey, target)) return;
     await _writeAiPreference(_aiTargetKey, target);
@@ -148,9 +161,10 @@ final class _StateStorage {
   // Permission stays local. Revoke old handles even if writing the new grant
   // fails or a subsequent backup rollback restores the previous services.
   RequestScope aiScope = RequestScope();
-  late String? aiConsent = _unconfirmed.contains(_aiConsentKey)
+  late String? aiConsent = _pendingWrites.containsKey(_aiConsentKey)
       ? null
       : preferences.get(_aiConsentKey) as String?;
+  String? get revocableAiConsent => _confirmedAiPreference(_aiConsentKey);
   Future<void> writeAiConsent(String? value) async {
     aiScope.cancel();
     aiScope = RequestScope();
@@ -212,7 +226,7 @@ final class _StateStorage {
     ({String? previous, String? next})? selection,
     RequestScope? scope,
   }) async {
-    if (ai != null && _unconfirmed.contains(_aiTargetKey)) {
+    if (ai != null && _pendingWrites.containsKey(_aiTargetKey)) {
       await _reloadPreferences();
     }
     // Only secure storage may hold the previous account credentials.

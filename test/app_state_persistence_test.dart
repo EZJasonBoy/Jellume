@@ -1,11 +1,17 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
+import 'package:jellume/ui/ai_settings.dart';
+import 'package:jellume/ui/tv_mode.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -16,7 +22,7 @@ class _Preferences extends Fake implements SharedPreferences {
   _Preferences([Map<String, String>? disk]) : saved = disk ?? {};
   final Map<String, String> saved;
   final _cache = <String, String>{};
-  bool Function(String key)? accept;
+  FutureOr<bool> Function(String key)? accept;
   bool failReload = false;
   int reloads = 0;
 
@@ -39,7 +45,7 @@ class _Preferences extends Fake implements SharedPreferences {
     }
 
     update(_cache);
-    if (accept?.call(key) == false) return false;
+    if (await accept?.call(key) == false) return false;
     update(saved);
     return true;
   }
@@ -231,6 +237,9 @@ void main() {
       expect(await app.saveAiTarget('English'), isFalse);
       expect(app.aiTarget, isNull);
       expect(prefs.reloads, 2);
+      final reopened = create(prefs);
+      expect(reopened.aiConsent, isNull);
+      expect(reopened.revocableAiConsent, consent);
       expect(app.settingsRevision, 0);
       prefs.accept = null;
       await app.changeAiConsent(app.aiScope, null);
@@ -242,16 +251,75 @@ void main() {
     },
   );
 
-  test('AI target reports reload failure to its caller only', () async {
+  testWidgets('failed AI target edits keep the picker and backup unchanged', (
+    tester,
+  ) async {
+    final state = create(prefs);
+    await tester.pumpWidget(MaterialApp(home: AiSettingsPage(app: state)));
+    await tester.pumpAndSettle();
     prefs.accept = (_) => false;
     prefs.failReload = true;
     var notifications = 0;
-    app.addListener(() => notifications++);
-    expect(await app.saveAiTarget('English'), isFalse);
-    expect(app.settingsWriteError, isNull);
-    expect(app.settingsRevision, 0);
+    state.addListener(() => notifications++);
+    await tester.tap(find.text('默认目标语言'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存失败'), findsOneWidget);
+    expect(find.text(translationLanguages.first), findsOneWidget);
+    expect(state.aiTarget, isNull);
+    final backup = await AiSettings(state).snapshot();
+    expect(backup.target, translationLanguages.first);
+    expect(state.settingsWriteError, isNull);
+    expect(state.settingsRevision, 0);
     expect(notifications, 0);
   });
+
+  for (final apple in [false, true]) {
+    testWidgets('TV retries a failed revocation (apple=$apple)', (
+      tester,
+    ) async {
+      const service = AiService('Example', 'example.invalid/v1', '', 'demo');
+      final store = AiSettings(create(prefs));
+      await store.save([service]);
+      await store.authorize(service, () async => true);
+      final scope = store.app.aiScope;
+      final select = apple
+          ? LogicalKeyboardKey.enter
+          : LogicalKeyboardKey.select;
+      await tester.pumpWidget(
+        TvMode(
+          enabled: true,
+          appleTv: apple,
+          child: MaterialApp(home: AiSettingsPage(app: store.app)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      final removal = Completer<bool>();
+      prefs.accept = (_) => removal.future;
+      prefs.failReload = true;
+      await tester.sendKeyEvent(select);
+      await tester.pump();
+      expect(scope.cancelled, isTrue);
+      expect(store.authorized(service), isNull);
+      removal.complete(false);
+      await tester.pumpAndSettle();
+      expect(find.text('撤销 AI 翻译授权'), findsOneWidget);
+      expect(store.authorized(service), isNull);
+      expect(prefs.saved, contains('subtitle.ai.consent.v1'));
+
+      prefs.accept = null;
+      await tester.sendKeyEvent(select);
+      await tester.pumpAndSettle();
+      expect(find.text('撤销 AI 翻译授权'), findsNothing);
+      expect(prefs.saved, isNot(contains('subtitle.ai.consent.v1')));
+      expect(Focus.of(tester.element(find.text('添加服务'))).hasFocus, isTrue);
+    });
+  }
 
   test('a failed grant cannot authorize a new state from cache', () async {
     prefs.accept = (_) => false;
@@ -262,7 +330,9 @@ void main() {
     );
     expect(prefs.get('subtitle.ai.consent.v1'), isNotNull);
     expect(prefs.saved, isEmpty);
-    expect(create(prefs).aiConsent, isNull);
+    final reopened = create(prefs);
+    expect(reopened.aiConsent, isNull);
+    expect(reopened.revocableAiConsent, isNull);
   });
 
   for (final replaceServices in [false, true]) {
@@ -317,11 +387,21 @@ void main() {
     },
   );
 
-  test('an unconfirmed AI target cannot become the rollback value', () async {
+  test('AI reads, backups and rollback use the confirmed target', () async {
     await app.saveAiTarget('English');
-    prefs.accept = (_) => false;
+    final duringWrites = <String?>[];
+    prefs.accept = (_) {
+      duringWrites.add(app.aiTarget);
+      return false;
+    };
     prefs.failReload = true;
     expect(await app.saveAiTarget('Deutsch'), isFalse);
+    expect(app.aiTarget, 'English');
+    expect(await app.saveAiTarget('Français'), isFalse);
+    expect(duringWrites, ['English', 'English']);
+    final reopened = AiSettings(create(prefs));
+    expect(reopened.target, 'English');
+    expect((await reopened.snapshot()).target, 'English');
     const next = (services: '[]', target: '日本語');
     await expectLater(
       app.restoreBackup([], nextAi: next),
