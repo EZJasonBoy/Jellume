@@ -475,7 +475,9 @@ class _MediaSectionState extends State<MediaSection> {
 
   Widget _section(BuildContext context, BoxConstraints constraints) {
     final pager = widget.pager;
-    if (!pager.loading && pager.error == null && pager.items.isEmpty) {
+    // A filtered batch may have no cards yet. Keep the heading so the
+    // browse page can load the next batch on demand.
+    if (!pager.loading && pager.complete && pager.items.isEmpty) {
       return const SizedBox.shrink();
     }
     final tv = TvMode.of(context);
@@ -485,7 +487,9 @@ class _MediaSectionState extends State<MediaSection> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _heading(context, tv),
-          if (pager.items.isEmpty)
+          if (pager.items.isNotEmpty)
+            _cards(context, tv, constraints.maxWidth)
+          else if (pager.loading || pager.error != null)
             SizedBox(
               height: 100,
               child: Center(
@@ -496,9 +500,7 @@ class _MediaSectionState extends State<MediaSection> {
                         child: Text(context.tr('加载失败，点此重试')),
                       ),
               ),
-            )
-          else
-            _cards(context, tv, constraints.maxWidth),
+            ),
         ],
       ),
     );

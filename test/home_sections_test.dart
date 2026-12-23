@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
@@ -8,6 +9,7 @@ import 'package:jellume/l10n/strings.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/home.dart';
 import 'package:jellume/ui/library_cover_collage.dart';
+import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -44,6 +46,7 @@ void main() {
     WidgetTester tester,
     _HomeApp app, {
     bool active = true,
+    bool tv = false,
     TopShelfPublisher? topShelf,
   }) async {
     await tester.pumpWidget(
@@ -51,6 +54,7 @@ void main() {
         state: app,
         child: MaterialApp(
           localizationsDelegates: const [AppStrings.delegate],
+          builder: (_, child) => TvMode(enabled: tv, child: child!),
           home: Scaffold(
             body: HomePage(
               server: app.active,
@@ -64,6 +68,88 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  for (final tv in [false, true]) {
+    testWidgets('filtered first page stays browsable on demand (TV = $tv)', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final app = await createApp();
+      final offsets = <int>[];
+      app.fixture.onQuery = (params, _) async {
+        if (params['ParentId'] != library.id) return MediaPage([], 0);
+        final offset = params['StartIndex'] as int;
+        offsets.add(offset);
+        return offset == 0
+            ? MediaPage([], 50, rawCount: 24)
+            : MediaPage([media('Visible')], 50, rawCount: 24);
+      };
+      await show(tester, app, tv: tv);
+      expect(offsets, [0]);
+      expect(find.text('Favourite'), findsNothing);
+      final heading = find.text('Latest 电影');
+      expect(heading, findsOneWidget);
+
+      Future<void> activate(Finder target) async {
+        if (tv) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pumpAndSettle();
+          expect(Focus.of(tester.element(target)).hasFocus, isTrue);
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(target);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      if (tv) {
+        Focus.of(tester.element(find.text('电影'))).requestFocus();
+        await tester.pumpAndSettle();
+      }
+      await activate(tv ? heading : find.text('View all'));
+      expect(offsets, [0, 0]);
+      await activate(find.text('Load more'));
+      expect(offsets, [0, 0, 24]);
+      expect(find.text('Visible'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      if (tv) expect(Focus.of(tester.element(heading)).hasFocus, isTrue);
+      expect(offsets, [0, 0, 24]);
+    });
+  }
+
+  testWidgets('library tiles and queries keep the first view for each ID', (
+    tester,
+  ) async {
+    final app = await createApp();
+    final api = app.fixture;
+    final shows = MediaItem({
+      ...library.data,
+      'Id': 'shows',
+      'CollectionType': 'tvshows',
+    });
+    final duplicate = MediaItem({
+      ...library.data,
+      'Id': shows.id,
+      'Name': 'Duplicate',
+    });
+    api.onViews = (_) async => MediaPage([shows, library, duplicate], 3);
+    api.onQuery = (_, _) async => MediaPage([], 0);
+    await show(tester, app);
+
+    final tiles = tester.widgetList<LibraryTile>(find.byType(LibraryTile));
+    expect(tiles.map((tile) => tile.library), [shows, library]);
+    final queries = api.calls.where((c) => c.params.containsKey('ParentId'));
+    expect(queries.map((c) => c.params['ParentId']), ['shows', 'movies']);
+    expect(queries.map((c) => c.params['IncludeItemTypes']), [
+      'Series',
+      'Movie',
+    ]);
+  });
 
   testWidgets('server selection drops a late response from the old home', (
     tester,

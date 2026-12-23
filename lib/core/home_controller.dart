@@ -148,24 +148,25 @@ class HomeController extends ChangeNotifier {
   }
 
   List<Future<void>> _refreshRows(List<MediaItem> views) {
-    libraries = views;
     final previous = Map.of(rows);
     rows.clear();
     final indices = <String, int>{};
     final shelves = <HomeSection>[];
+    final uniqueLibraries = <MediaItem>[];
     for (final section in [
       ...HomeFeed.values,
       ...views.map(LatestInLibrary.new),
     ]) {
       final key = section.key;
       if (rows.containsKey(key)) continue;
-      final oldIndex = _shelfIndices[key];
-      final old = oldIndex == null ? null : _shelves[oldIndex];
-      if (section is LatestInLibrary &&
-          old is LatestInLibrary &&
-          old._itemTypes != section._itemTypes) {
-        previous.remove(key)?.dispose();
-        _heroes = null;
+      if (section is LatestInLibrary) {
+        uniqueLibraries.add(section.library);
+        final oldIndex = _shelfIndices[key];
+        final old = oldIndex == null ? null : _shelves[oldIndex];
+        if (old is LatestInLibrary && old._itemTypes != section._itemTypes) {
+          previous.remove(key)?.dispose();
+          _heroes = null;
+        }
       }
       rows[key] = previous[key] ?? _createPager(section);
       if (section != HomeFeed.resume) {
@@ -176,6 +177,7 @@ class HomeController extends ChangeNotifier {
     // A reordered library can change the carousel before its first page
     // arrives. Otherwise keep the snapshot until a pager replaces its items.
     if (!mapEquals(indices, _shelfIndices)) _heroes = null;
+    libraries = uniqueLibraries;
     _shelfIndices = indices;
     _shelves = List.unmodifiable(shelves);
     for (final entry in previous.entries) {
