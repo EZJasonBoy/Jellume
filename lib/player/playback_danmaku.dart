@@ -28,6 +28,7 @@ class PlaybackDanmaku extends ChangeNotifier {
   DanmakuService? _service;
   RequestScope _scope = RequestScope();
   bool _autoLoadPending = false;
+  int _settingWrites = 0;
   int _nextRequest = 0, _lastSelection = 0;
 
   List<DanmakuComment> comments = const [];
@@ -36,7 +37,8 @@ class PlaybackDanmaku extends ChangeNotifier {
   Object? error;
   bool loading = false;
 
-  bool _current(RequestScope work) => !work.cancelled && _app.active == _server;
+  bool _current(RequestScope work) =>
+      !work.cancelled && _server.sameLogin(_app.active);
 
   void _cancel({required bool closeService}) {
     _scope.cancel();
@@ -77,20 +79,33 @@ class PlaybackDanmaku extends ChangeNotifier {
   Future<void> setEnabled(bool enabled) async {
     final owner = _scope;
     if (!_current(owner)) return;
-    await _app.setSetting('danmakuEnabled', enabled);
-    if (_current(owner)) await loadIfEnabled();
+    _settingWrites++;
+    try {
+      await _app.setSetting('danmakuEnabled', enabled);
+      if (_current(owner)) _autoLoadPending = true;
+    } finally {
+      _settingWrites--;
+      await resumeDeferredLoad();
+    }
   }
 
-  Future<void> loadIfEnabled() async {
-    // Starting work consumes the pending load in _replaceWork, even if the
-    // request later fails or returns an empty track.
-    _autoLoadPending =
-        _app.flag('danmakuEnabled') && comments.isEmpty && !loading;
-    if (_autoLoadPending) await load();
+  Future<void> loadIfEnabled() {
+    _autoLoadPending = true;
+    return resumeDeferredLoad();
   }
 
   Future<void> resumeDeferredLoad() async {
-    if (_autoLoadPending) await loadIfEnabled();
+    // The preference spans episodes. Only the current item can request a
+    // load, and it must see the committed value of all queued toggles.
+    if (!_autoLoadPending || _settingWrites != 0) return;
+    // Starting work consumes the pending load in _replaceWork, even if the
+    // request later fails or returns an empty track.
+    _autoLoadPending =
+        _current(_scope) &&
+        _app.flag('danmakuEnabled') &&
+        comments.isEmpty &&
+        !loading;
+    if (_autoLoadPending) await load();
   }
 
   Future<void> load({Json? choice, bool search = false}) async {

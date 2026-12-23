@@ -11,6 +11,14 @@ import '../l10n/strings.dart';
 import '../ui/tv_mode.dart';
 import 'playback_danmaku.dart';
 
+// Only the ID and occurrence identify a row. Its last position is a fallback
+// for the remote when a search removes that row.
+class _ChoiceKey extends ValueKey<(String, int)> {
+  const _ChoiceKey(super.value, this.position);
+
+  final int position;
+}
+
 class DanmakuMenu extends StatelessWidget {
   const DanmakuMenu({
     super.key,
@@ -20,6 +28,7 @@ class DanmakuMenu extends StatelessWidget {
 
   final PlaybackDanmaku controller;
   final bool appleTv;
+  static const _searchKey = ValueKey('danmaku-search');
 
   Future<Uint8List?> _pickFile() async {
     final result = await FilePicker.platform.pickFiles(
@@ -30,17 +39,45 @@ class DanmakuMenu extends StatelessWidget {
     return result?.files.single.bytes;
   }
 
-  // Keyed results can move without triggering a focus change.
   void _revealTvFocus(BuildContext context) {
     if (!TvMode.of(context)) return;
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (focused == null ||
+        !focused.mounted ||
+        Scrollable.maybeOf(focused) != Scrollable.of(context)) {
+      return;
+    }
+    Key? rowKey(BuildContext? row) =>
+        row?.findAncestorWidgetOfExactType<ListTile>()?.key;
+    final key = rowKey(focused);
+    final count = controller.choices.length;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
-      final focused = FocusManager.instance.primaryFocus?.context;
-      if (focused != null &&
-          focused.mounted &&
-          Scrollable.maybeOf(focused) == Scrollable.of(context)) {
-        focused.findRenderObject()?.showOnScreen();
+      final current = FocusManager.instance.primaryFocus;
+      if (focused.mounted) {
+        // Keyed results can move without triggering a focus change.
+        if (current?.context == focused) {
+          focused.findRenderObject()?.showOnScreen();
+        }
+        return;
       }
+      if (key is! _ChoiceKey ||
+          (current != null && current is! FocusScopeNode)) {
+        return;
+      }
+      final group = Focus.maybeOf(
+        context,
+        scopeOk: true,
+        createDependency: false,
+      );
+      final position = count == 0 ? null : key.position.clamp(0, count - 1);
+      final target = group?.traversalDescendants.where((node) {
+        final candidate = rowKey(node.context);
+        return position == null
+            ? candidate == _searchKey
+            : candidate is _ChoiceKey && candidate.position == position;
+      }).firstOrNull;
+      if (target != null) tvRequestFocus(target, alignment: .5);
     });
   }
 
@@ -52,11 +89,11 @@ class DanmakuMenu extends StatelessWidget {
         _revealTvFocus(context);
         final selected = controller.selectedChoice;
         final occurrences = <String, int>{};
-        Key choiceKey(Json choice) {
+        Key choiceKey(Json choice, int position) {
           final id = string(choice['id']);
-          final index = occurrences[id] ?? 0;
-          occurrences[id] = index + 1;
-          return ValueKey((id, index));
+          final occurrence = occurrences[id] ?? 0;
+          occurrences[id] = occurrence + 1;
+          return _ChoiceKey((id, occurrence), position);
         }
 
         return Column(
@@ -89,7 +126,7 @@ class DanmakuMenu extends StatelessWidget {
               onTap: controller.load,
             ),
             ListTile(
-              key: const ValueKey('danmaku-search'),
+              key: _searchKey,
               title: Text(context.tr('搜索自定义 API 来源')),
               leading: const Icon(CupertinoIcons.search),
               onTap: () => controller.load(search: true),
@@ -106,9 +143,9 @@ class DanmakuMenu extends StatelessWidget {
                       ModalRoute.isCurrentOf(context) == true,
                 ),
               ),
-            for (final choice in controller.choices)
+            for (final (position, choice) in controller.choices.indexed)
               ListTile(
-                key: choiceKey(choice),
+                key: choiceKey(choice, position),
                 title: Text(string(choice['episode'])),
                 subtitle: Text(string(choice['title'])),
                 trailing: choice['id'] == selected?['id']

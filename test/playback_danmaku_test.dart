@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/danmaku.dart';
 import 'package:jellume/player/danmaku_menu.dart';
+import 'package:jellume/player/dlna.dart';
+import 'package:jellume/player/dlna_widgets.dart';
 import 'package:jellume/player/playback_danmaku.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
@@ -64,6 +67,34 @@ class _Source extends DanmakuService {
 
   @override
   Future<String> request(Uri uri, {Json? body}) => respond(uri);
+}
+
+class _DelayedApp extends FixtureApp {
+  _DelayedApp(super.preferences, super.fixture);
+
+  final save = Completer<void>();
+
+  @override
+  Future<void> setSetting(String key, Object value) async {
+    if (key == 'danmakuEnabled') await save.future;
+    await super.setSetting(key, value);
+  }
+}
+
+class _Discovery extends DlnaDiscovery {
+  @override
+  Future<void> search(void Function(DlnaRenderer) found) async {
+    // The relay rejects non-LAN addresses before binding a socket.
+    found(
+      DlnaRenderer(
+        'Fixture TV',
+        'test',
+        'AVTransport',
+        Uri.parse('https://renderer.invalid/control'),
+        InternetAddress.loopbackIPv4,
+      ),
+    );
+  }
 }
 
 void main() {
@@ -159,7 +190,7 @@ void main() {
   );
 
   test(
-    'a delayed setting write never starts a load for another item',
+    'selection alone cannot start a load before the new player is ready',
     () async {
       final enabling = controller.setEnabled(true);
       controller.select(media('next'));
@@ -175,6 +206,35 @@ void main() {
       expect(controller.comments, isEmpty);
     },
   );
+
+  test('a queued disable suppresses a transient enable', () async {
+    final saving = Future.wait([
+      controller.setEnabled(true),
+      controller.setEnabled(false),
+    ]);
+    await drain();
+    expect(api.requests, isEmpty);
+    await saving;
+    expect(app.flag('danmakuEnabled'), isFalse);
+  });
+
+  for (final stop in [false, true]) {
+    final action = stop ? 'stopping playback' : 'a manual search';
+    test('$action supersedes a new item waiting for a setting', () async {
+      final enabling = controller.setEnabled(true);
+      controller.select(media('next'));
+      final checking = controller.loadIfEnabled();
+      if (stop) {
+        controller.stop();
+      } else {
+        await controller.load(search: true);
+        expect(controller.choices.single['id'], '7');
+      }
+      await Future.wait([checking, enabling]);
+      expect(app.flag('danmakuEnabled'), isTrue);
+      expect(api.requests, isEmpty);
+    });
+  }
 
   test(
     'a pending switch blocks new work without dropping the current track',
@@ -387,6 +447,22 @@ void main() {
   );
 
   test(
+    'a replaced login cannot accept old comments or toggle danmaku',
+    () async {
+      final pending = controller.load();
+      app.servers = [
+        Server.fromJson({...fixtureServer.toJson(), 'token': 'replacement'}),
+      ];
+      api.requests.single.reply.complete(_xml);
+      await pending;
+      await controller.setEnabled(true);
+      expect(controller.comments, isEmpty);
+      expect(app.flag('danmakuEnabled'), isFalse);
+      expect(api.requests, hasLength(1));
+    },
+  );
+
+  test(
     'only a successful current import replaces the track and enables it',
     () async {
       final pending = controller.load();
@@ -460,9 +536,24 @@ void main() {
     expect(trackChanges, 1);
   });
 
+  String? focusedTitle() {
+    final title = FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<ListTile>()
+        ?.title;
+    return title is Text ? title.data : null;
+  }
+
+  void expectVisibleFocus(WidgetTester tester, String title) {
+    expect(focusedTitle(), title);
+    final viewport = tester.getRect(find.byType(DanmakuMenu));
+    final row = FocusManager.instance.primaryFocus!.rect;
+    expect(row.top, greaterThanOrEqualTo(viewport.top));
+    expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+  }
+
   for (final appleTv in [false, true]) {
-    testWidgets('live source menu keeps remote focus (Apple TV $appleTv)', (
-      tester,
+    Future<(FocusNode, Future<void> Function(LogicalKeyboardKey))> openMenu(
+      WidgetTester tester,
     ) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(960, 540);
@@ -499,26 +590,27 @@ void main() {
         await tester.pump();
       }
 
-      bool focused(String title) =>
-          FocusManager.instance.primaryFocus?.context
-              ?.findAncestorWidgetOfExactType<ListTile>()
-              ?.title ==
-          tester.widget<Text>(find.text(title));
-
       await tester.pumpAndSettle();
       await press(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
-      expect(focused('重新获取弹幕'), isTrue);
+      return (launcher, press);
+    }
+
+    testWidgets('live source menu keeps remote focus (Apple TV $appleTv)', (
+      tester,
+    ) async {
+      final (launcher, press) = await openMenu(tester);
+      expect(focusedTitle(), '重新获取弹幕');
       expect(find.text('导入 XML 文件'), appleTv ? findsNothing : findsOneWidget);
       await press(LogicalKeyboardKey.select);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       api.requests.single.reply.completeError(const ApiException(404));
       await tester.pumpAndSettle();
       expect(find.textContaining('服务器未提供此视频的弹幕'), findsOneWidget);
-      expect(focused('重新获取弹幕'), isTrue);
+      expect(focusedTitle(), '重新获取弹幕');
       await press(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
-      expect(focused('搜索自定义 API 来源'), isTrue);
+      expect(focusedTitle(), '搜索自定义 API 来源');
       final reply = Completer<String>();
       respond = (_) => reply.future;
       await press(LogicalKeyboardKey.select);
@@ -526,14 +618,14 @@ void main() {
       expect(find.textContaining('服务器未提供此视频的弹幕'), findsNothing);
       reply.complete(_search);
       await tester.pumpAndSettle();
-      expect(focused('搜索自定义 API 来源'), isTrue);
+      expect(focusedTitle(), '搜索自定义 API 来源');
       final refresh = Completer<String>();
       respond = (_) => refresh.future;
       await press(LogicalKeyboardKey.select);
       if (!appleTv) await press(LogicalKeyboardKey.arrowDown);
       await press(LogicalKeyboardKey.arrowDown);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(focused('Pilot'), isTrue);
+      expect(focusedTitle(), 'Pilot');
       final focus = FocusManager.instance.primaryFocus!;
       final extra = List.generate(
         16,
@@ -545,10 +637,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Pilot'), findsNWidgets(2));
       expect(FocusManager.instance.primaryFocus, same(focus));
-      final viewport = tester.getRect(find.byType(DanmakuMenu));
-      final row = focus.rect;
-      expect(row.top, greaterThanOrEqualTo(viewport.top));
-      expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+      expectVisibleFocus(tester, 'Pilot');
       final download = Completer<String>();
       respond = (_) => download.future;
       await press(LogicalKeyboardKey.select);
@@ -560,19 +649,87 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'removed source focuses a visible neighbour or search (Apple TV $appleTv)',
+      (tester) async {
+        String results(int start, int count) => _search.replaceFirst(
+          _episode,
+          List.generate(
+            count,
+            (i) =>
+                '{"episodeId":${start + i},"episodeTitle":"Row ${start + i}"}',
+          ).join(','),
+        );
+        respond = (_) async => results(0, 12);
+        await controller.load(search: true);
+        final (launcher, press) = await openMenu(tester);
+        await press(LogicalKeyboardKey.arrowDown);
+        final refresh = Completer<String>();
+        respond = (_) => refresh.future;
+        await press(LogicalKeyboardKey.select);
+        if (!appleTv) await press(LogicalKeyboardKey.arrowDown);
+        for (var i = 0; i <= 7; i++) {
+          await press(LogicalKeyboardKey.arrowDown);
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+        expectVisibleFocus(tester, 'Row 7');
+        refresh.complete(results(20, 10));
+        await tester.pumpAndSettle();
+        expectVisibleFocus(tester, 'Row 27');
+
+        respond = (_) async => results(30, 3);
+        await controller.load(search: true);
+        await tester.pumpAndSettle();
+        expectVisibleFocus(tester, 'Row 32');
+
+        respond = (_) async => results(0, 0);
+        await controller.load(search: true);
+        await tester.pumpAndSettle();
+        expectVisibleFocus(tester, '搜索自定义 API 来源');
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(launcher.hasPrimaryFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'late search does not take focus back from a button (Apple TV $appleTv)',
+      (tester) async {
+        await controller.load(search: true);
+        final (_, press) = await openMenu(tester);
+        await press(LogicalKeyboardKey.arrowDown);
+        if (!appleTv) await press(LogicalKeyboardKey.arrowDown);
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(focusedTitle(), 'Pilot');
+        final refresh = Completer<String>();
+        respond = (_) => refresh.future;
+        final loading = controller.load(search: true);
+        await tester.pump();
+        if (!appleTv) await press(LogicalKeyboardKey.arrowUp);
+        await press(LogicalKeyboardKey.arrowUp);
+        await press(LogicalKeyboardKey.arrowUp);
+        expect(focusedTitle(), '重新获取弹幕');
+        refresh.complete('{"animes":[]}');
+        await loading;
+        await tester.pumpAndSettle();
+        expectVisibleFocus(tester, '重新获取弹幕');
+      },
+    );
   }
 
   Future<State<PlayerPage>> openPlayer(
     WidgetTester tester,
     AppState state,
-    MediaItem second,
-  ) async {
+    MediaItem second, {
+    bool tv = true,
+  }) async {
     final first = media('one');
     await tester.pumpWidget(
       AppScope(
         state: state,
         child: TvMode(
-          enabled: true,
+          enabled: tv,
           appleTv: true,
           child: MaterialApp(
             home: const SizedBox.shrink(),
@@ -582,6 +739,7 @@ void main() {
                 server: fixtureServer,
                 item: first,
                 queue: [first, second],
+                discoverRenderers: _Discovery.new,
               ),
             },
           ),
@@ -591,6 +749,120 @@ void main() {
     await tester.pump();
     return tester.state(find.byType(PlayerPage));
   }
+
+  void toggleDanmaku(WidgetTester tester) {
+    final toggle = find.ancestor(
+      of: find.byTooltip('弹幕'),
+      matching: find.byType(IconButton),
+    );
+    tester.widget<IconButton>(toggle).onPressed!();
+  }
+
+  Future<void> finish(WidgetTester tester, Future<void> action) async {
+    var done = false;
+    action.then((_) => done = true);
+    for (var i = 0; i < 12 && !done; i++) {
+      await tester.runAsync(drain);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(done, isTrue);
+  }
+
+  testWidgets('a renamed server keeps the live danmaku toggle usable', (
+    tester,
+  ) async {
+    final state = FixtureApp(app.preferences, api);
+    addTearDown(state.dispose);
+    await openPlayer(tester, state, media('two'), tv: false);
+    final renamed = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'name': 'Renamed',
+    });
+    state.servers = [renamed];
+    await state.select(renamed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byTooltip('弹幕'));
+    await tester.pump();
+    expect(state.flag('danmakuEnabled'), isTrue);
+    expect(api.requests.single.path, '/api/danmu/one/raw');
+    api.requests.single.reply.completeError(const ApiException(404));
+    await tester.pump();
+    await tester.tap(find.byTooltip('弹幕'));
+    await tester.pump();
+    expect(state.flag('danmakuEnabled'), isFalse);
+    expect(api.requests, hasLength(1));
+  });
+
+  testWidgets(
+    'a late enable after a successful switch loads only the new item',
+    (tester) async {
+      final state = _DelayedApp(app.preferences, api);
+      addTearDown(state.dispose);
+      final dynamic page = await openPlayer(tester, state, media('two'));
+      page.activity();
+      await tester.pump();
+      toggleDanmaku(tester);
+      await finish(tester, page.adjacent(1));
+      expect(page.item.id, 'two');
+      expect(page.switching, isFalse);
+      expect(state.flag('danmakuEnabled'), isFalse);
+      expect(api.requests, isEmpty);
+      state.save.complete();
+      await tester.pump();
+      expect(state.flag('danmakuEnabled'), isTrue);
+      expect(api.requests.map((r) => r.path), ['/api/danmu/two/raw']);
+      api.requests.single.reply.completeError(const ApiException(404));
+      await tester.pump();
+      expect(api.requests, hasLength(1));
+    },
+  );
+
+  testWidgets('return from casting resumes only the deferred danmaku load', (
+    tester,
+  ) async {
+    final state = _DelayedApp(app.preferences, api);
+    addTearDown(state.dispose);
+    state.settings['autoHideControlsSeconds'] = 0;
+    final dynamic page = await openPlayer(
+      tester,
+      state,
+      media('two'),
+      tv: false,
+    );
+    page.session
+      ..ready = true
+      ..loading = false
+      ..error = null
+      ..source = {'Id': 'source'};
+    page.activity();
+    await tester.pumpAndSettle();
+    toggleDanmaku(tester);
+
+    Future<void> cast() async {
+      await tester.tap(find.byTooltip('DLNA 投屏'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Fixture TV'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DlnaPlayback), findsOneWidget);
+    }
+
+    await cast();
+    state.save.complete();
+    await tester.pump();
+    expect(state.flag('danmakuEnabled'), isTrue);
+    expect(api.requests, isEmpty);
+    await tester.tap(find.text('返回播放器'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DlnaPlayback), findsNothing);
+    expect(api.requests.map((r) => r.path), ['/api/danmu/one/raw']);
+    api.requests.single.reply.completeError(const ApiException(404));
+    await tester.pump();
+    await cast();
+    await tester.tap(find.text('返回播放器'));
+    await tester.pumpAndSettle();
+    expect(api.requests, hasLength(1));
+  });
 
   for (final cancelTrakt in [false, true]) {
     final outcome = cancelTrakt ? 'Trakt cancellation' : 'switch failure';
@@ -608,12 +880,8 @@ void main() {
         );
         page.activity();
         await tester.pump();
-        final toggle = find.ancestor(
-          of: find.byTooltip('弹幕'),
-          matching: find.byType(IconButton),
-        );
         // Start the switch before the queued preference write can complete.
-        tester.widget<IconButton>(toggle).onPressed!();
+        toggleDanmaku(tester);
         final switching = page.adjacent(1) as Future<void>;
         await tester.pump();
         expect(page.switching, isTrue);
@@ -656,17 +924,7 @@ void main() {
         same(track),
       );
       final old = api.requests.single;
-      Future<void> finish(Future<void> action) async {
-        var done = false;
-        action.then((_) => done = true);
-        for (var i = 0; i < 12 && !done; i++) {
-          await tester.runAsync(drain);
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-        expect(done, isTrue);
-      }
-
-      await finish(page.adjacent(1));
+      await finish(tester, page.adjacent(1));
       expect(old.scope.cancelled, isTrue);
       expect(api.requests.last.path, '/api/danmu/two/raw');
       expect(find.byType(DanmakuLayer), findsNothing);
@@ -674,7 +932,7 @@ void main() {
       final leaving = page.exit();
       expect(api.requests.last.scope.cancelled, isTrue);
       api.requests.last.reply.completeError(const ApiException(404));
-      await finish(leaving);
+      await finish(tester, leaving);
       await tester.pumpAndSettle();
       expect(find.byType(PlayerPage), findsNothing);
       expect(tester.takeException(), isNull);

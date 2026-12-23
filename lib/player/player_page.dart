@@ -835,7 +835,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       controls = true;
     });
     syncPlaybackWindow();
-    if (!exiting) armHide();
+    if (!exiting) {
+      unawaited(_danmaku.resumeDeferredLoad());
+      armHide();
+    }
   }
 
   @override
