@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -692,14 +691,19 @@ class AppState extends ChangeNotifier {
     final key = _userDataKey(server, item.id);
     _PendingMediaStatus? pending;
     if (userData[key]?.containsKey(field) == true) {
-      pending = _PendingMediaStatus(scope, key, field);
+      pending = (scope: RequestScope.linked([scope]), key: key, field: field);
       _pendingStatuses.add(pending);
     }
     try {
       final response = favorite
           ? api(server).favorite(item.id, next, scope)
           : api(server).played(item.id, next, scope);
-      await (pending?.waitFor(response) ?? response);
+      // Returning to the account may race an outstanding HTTP response.
+      if (pending == null) {
+        await response;
+      } else {
+        await Future.any([response, pending.scope.whenCancelled]);
+      }
       scope.check();
     } catch (error) {
       if (pending != null && (scope.cancelled || error is Cancelled)) {
@@ -709,7 +713,7 @@ class AppState extends ChangeNotifier {
     } finally {
       if (pending != null) {
         _pendingStatuses.remove(pending);
-        pending.cancel();
+        pending.scope.cancel();
       }
     }
     final login = active;
@@ -784,22 +788,4 @@ class AppState extends ChangeNotifier {
       _storage.saveLibraryPreference(server, id, value);
 }
 
-// A cancelled request may still be waiting for an HTTP response when the user
-// returns to this account. Stop relying on the old status as soon as it aborts.
-final class _PendingMediaStatus extends RequestScope {
-  _PendingMediaStatus(RequestScope owner, this.key, this.field)
-    : super.linked([owner]);
-
-  final String key, field;
-  final _cancelled = Completer<void>();
-
-  Future<void> waitFor(Future<void> response) =>
-      Future.any([response, _cancelled.future]);
-
-  @override
-  void cancel() {
-    if (cancelled) return;
-    super.cancel();
-    _cancelled.complete();
-  }
-}
+typedef _PendingMediaStatus = ({RequestScope scope, String key, String field});

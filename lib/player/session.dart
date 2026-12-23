@@ -56,21 +56,6 @@ class _DecoderFailure extends FormatException {
   const _DecoderFailure() : super('视频解码或媒体连接失败，请重试或更换媒体版本');
 }
 
-// A source change or stop must also unblock a pending native sub-add.
-final class _SubtitleAdd extends RequestScope {
-  _SubtitleAdd(RequestScope playback) : super.linked([playback]);
-
-  final _done = Completer<void>();
-  Future<void> get done => _done.future;
-
-  @override
-  void cancel() {
-    if (cancelled) return;
-    super.cancel();
-    _done.complete();
-  }
-}
-
 class PlaybackSession extends ChangeNotifier {
   final _syncSources = <String, _SyncSource>{};
   List<({String title, int? index})> _captionSources = [];
@@ -1028,8 +1013,9 @@ class PlaybackSession extends ChangeNotifier {
     bool Function() current,
   ) async {
     final previous = _subtitleAdd;
-    final wait = _SubtitleAdd(_openScope);
-    _subtitleAdd = wait.done;
+    final wait = RequestScope.linked([_openScope]);
+    // Both completion and a source change release the next queued command.
+    _subtitleAdd = wait.whenCancelled;
     bool valid() => !wait.cancelled && current();
     try {
       if (previous != null) await previous;
@@ -1039,7 +1025,7 @@ class PlaybackSession extends ChangeNotifier {
       // queued until it returns and its track has had time to appear.
       final submitted = await Future.any([
         _writeSubtitleTrack(track, valid),
-        wait.done.then((_) => false),
+        wait.whenCancelled.then((_) => false),
       ]);
       if (!submitted || wait.cancelled) return null;
       // mpv may only log a failed sub-add. Bound the ID wait after submission.
@@ -1051,7 +1037,7 @@ class PlaybackSession extends ChangeNotifier {
     } on Cancelled {
       return null;
     } finally {
-      if (identical(_subtitleAdd, wait.done)) _subtitleAdd = null;
+      if (identical(_subtitleAdd, wait.whenCancelled)) _subtitleAdd = null;
       wait.cancel();
     }
   }
