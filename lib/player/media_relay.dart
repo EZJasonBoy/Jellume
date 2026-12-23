@@ -294,17 +294,20 @@ class MediaRelay {
     if (served == null) return false;
     if (served.cursor < served.stop) {
       // Resume from the first unsent byte if the disk cache was evicted.
-      final suffix = '${served.cursor}-${served.stop - 1}';
-      final rest = await _openMedia(request, 'bytes=$suffix');
-      final bounds = rest.headers.value('content-range') ?? '';
-      if (rest.statusCode != 206 ||
-          !bounds.startsWith('bytes $suffix/') ||
-          hasPlaylistMime(rest.headers)) {
-        throw const HttpException('Invalid continuation');
-      }
-      await request.out.addStream(
-        rejectNestedPlaylist(rest.timeout(const Duration(seconds: 30))),
+      final rest = await cache.openContinuation(
+        served,
+        (range) => _openMedia(request, range),
       );
+      var remaining = served.stop - served.cursor;
+      final bytes = rest.timeout(const Duration(seconds: 30)).map((chunk) {
+        if (chunk.length > remaining) {
+          throw const HttpException('Oversized continuation');
+        }
+        remaining -= chunk.length;
+        return chunk;
+      });
+      await request.out.addStream(rejectNestedPlaylist(bytes));
+      if (remaining != 0) throw const HttpException('Short continuation');
     }
     if (!firstRead.isCompleted) firstRead.complete();
     return true;

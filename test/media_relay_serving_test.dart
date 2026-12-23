@@ -22,28 +22,6 @@ class _ConvertingTrack extends MatroskaDolbyVision {
   }) => input.map((bytes) => [for (final byte in bytes) byte + offset]);
 }
 
-class _EvictedCache extends Fake implements TvDiskCache {
-  _EvictedCache([this.remaining = 2]);
-  final int remaining;
-
-  @override
-  Future<({int cursor, int stop})?> serve(
-    HttpRequest request,
-    OpenRange open,
-    String mime,
-  ) async {
-    request.response
-      ..bufferOutput = false
-      ..contentLength = 2 + remaining
-      ..add([1, 2]);
-    await request.response.flush();
-    return (cursor: 2, stop: 2 + remaining);
-  }
-
-  @override
-  Future<void> close() async {}
-}
-
 void main() {
   late HttpServer origin;
   late MediaApi api;
@@ -382,7 +360,7 @@ void main() {
     });
   }
 
-  test('invalid cache input never triggers a second, unchecked GET', () async {
+  Future<MediaRelay> cachedRelay() async {
     final root = await Directory.systemTemp.createTemp('relay-cache');
     addTearDown(() => root.delete(recursive: true));
     final storage = PlayerCacheStorage(
@@ -393,6 +371,34 @@ void main() {
     final relay = MediaRelay.local(api, source, {}, cache: cache);
     addTearDown(relay.close);
     addTearDown(cache.close);
+    return relay;
+  }
+
+  // A chunked fill ends after two bytes, forcing a real disk-cache resume.
+  void shortFill(HttpRequest request, int size, {int start = 0, String? etag}) {
+    final out = request.response;
+    out.statusCode = 206;
+    out.headers.set('content-range', 'bytes $start-${size - 1}/$size');
+    if (etag != null) out.headers.set('etag', etag);
+    out.add([1, 2]);
+  }
+
+  Future<void> expectRejectedSuffix(
+    MediaRelay relay,
+    http.StreamedResponse result, {
+    List<int> prefix = const [1, 2],
+  }) async {
+    final received = <int>[];
+    await expectLater(
+      result.stream.forEach(received.addAll),
+      throwsA(isA<http.ClientException>()),
+    );
+    expect(received, prefix);
+    expect(relay.firstRead.isCompleted, isFalse);
+  }
+
+  test('invalid cache input never triggers a second, unchecked GET', () async {
+    final relay = await cachedRelay();
     respond = (request) {
       const body = '#EXTM3U\nfile.ts\n';
       request.response.statusCode = 206;
@@ -410,6 +416,118 @@ void main() {
     expect(relay.firstRead.isCompleted, isFalse);
   });
 
+  test('a cache hit cancels a pending miss before its late 403', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    respond = (request) async {
+      if (request.headers.value('range') == 'bytes=0-') {
+        started.complete();
+        await release.future;
+        request.response.statusCode = 403;
+        return;
+      }
+      request.response.statusCode = 206;
+      request.response.headers.set('content-range', 'bytes 4-7/8');
+      request.response.add([4, 5, 6, 7]);
+    };
+    final relay = await cachedRelay();
+    final url = await relay.open();
+    Future<http.Response> get(String range) =>
+        http.get(url, headers: {'Range': 'bytes=$range'});
+    expect((await get('4-')).bodyBytes, [4, 5, 6, 7]);
+    final miss = get('0-');
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      final hit = await get('5-6');
+      expect(hit.statusCode, 206);
+      expect(hit.bodyBytes, [5, 6]);
+      expect((await miss.timeout(const Duration(seconds: 5))).statusCode, 502);
+    } finally {
+      release.complete();
+    }
+    expect((await get('4-5')).bodyBytes, [4, 5]);
+    expect(relay.upstreamStatus, 'HTTP-206');
+    expect(relay.upstreamFailure, isNull);
+    expect(requests, ['GET /video bytes=4-', 'GET /video bytes=0-']);
+  });
+
+  for (final (name, range, etag, encoding) in [
+    ('valid', 'bytes 4-5/8', '"one"', 'identity'),
+    ('wrong start', 'bytes 3-5/8', '"one"', null),
+    ('wrong end', 'bytes 4-6/8', '"one"', null),
+    ('changed total', 'bytes 4-5/9', '"one"', null),
+    ('unknown total', 'bytes 4-5/*', '"one"', null),
+    ('changed ETag', 'bytes 4-5/8', '"two"', null),
+    ('lost ETag', 'bytes 4-5/8', null, null),
+    ('encoded body', 'bytes 4-5/8', '"one"', 'br'),
+  ]) {
+    test('bounded cache continuation with $name response', () async {
+      respond = (request) {
+        if (requests.length == 1) {
+          return shortFill(request, 8, start: 2, etag: '"one"');
+        }
+        final out = request.response;
+        out.statusCode = 206;
+        out.headers.set('content-range', range);
+        if (etag != null) out.headers.set('etag', etag);
+        if (encoding != null) out.headers.set('content-encoding', encoding);
+        out.contentLength = 2;
+        out.add([3, 4]);
+      };
+      final relay = await cachedRelay();
+      final client = http.Client();
+      addTearDown(client.close);
+      final result = await client.send(
+        http.Request('GET', await relay.open())..headers['Range'] = 'bytes=2-5',
+      );
+      expect(result.statusCode, 206);
+      expect(result.headers['content-range'], 'bytes 2-5/8');
+      expect(result.contentLength, 4);
+      if (name == 'valid') {
+        expect(await result.stream.toBytes(), [1, 2, 3, 4]);
+        expect(relay.firstRead.isCompleted, isTrue);
+      } else {
+        await expectRejectedSuffix(relay, result);
+      }
+      expect(requests, ['GET /video bytes=2-', 'GET /video bytes=4-5']);
+    });
+  }
+
+  void rejectBody(
+    String name,
+    List<int> body, {
+    int? expectedBytes,
+    String? type,
+    bool chunked = true,
+    List<int> prefix = const [1, 2],
+  }) {
+    test('cache continuation rejects $name', () async {
+      final stop = 2 + (expectedBytes ?? body.length);
+      respond = (request) {
+        if (requests.length == 1) return shortFill(request, stop);
+        final out = request.response;
+        out.statusCode = 206;
+        out.headers.set('content-range', 'bytes 2-${stop - 1}/$stop');
+        if (type != null) out.headers.set('content-type', type);
+        if (!chunked) out.contentLength = body.length;
+        out.add(body);
+      };
+      final relay = await cachedRelay();
+      final client = http.Client();
+      addTearDown(client.close);
+      final result = await client.send(http.Request('GET', await relay.open()));
+      await expectRejectedSuffix(relay, result, prefix: prefix);
+      expect(requests, [
+        'GET /video bytes=0-',
+        'GET /video bytes=2-${stop - 1}',
+      ]);
+    });
+  }
+
+  rejectBody('wrong Content-Length', [3], expectedBytes: 2, chunked: false);
+  rejectBody('short chunked body', [3], expectedBytes: 2, prefix: [1, 2, 3]);
+  rejectBody('oversized chunked body', [3, 4, 5], expectedBytes: 2);
+
   const binary = 'application/octet-stream';
   for (final (name, type, body) in [
     ('HLS MIME', 'application/vnd.apple.mpegurl', 'manifest'),
@@ -418,35 +536,7 @@ void main() {
     ('DASH bytes', binary, '<MPD></MPD>'),
     ('DASH with XML declaration', binary, '<?xml version="1.0"?>\n<MPD/>'),
   ]) {
-    test('cache continuation rejects $name', () async {
-      final stop = 2 + body.length;
-      respond = (request) {
-        request.response.statusCode = 206;
-        request.response.headers.set('content-type', type);
-        request.response.headers.set(
-          'content-range',
-          'bytes 2-${stop - 1}/$stop',
-        );
-        request.response.add(body.codeUnits);
-      };
-      final relay = MediaRelay.local(
-        api,
-        source,
-        {},
-        cache: _EvictedCache(body.length),
-      );
-      addTearDown(relay.close);
-      final client = http.Client();
-      addTearDown(client.close);
-      final result = await client.send(http.Request('GET', await relay.open()));
-      final received = <int>[];
-      await expectLater(
-        result.stream.forEach(received.addAll),
-        throwsA(isA<http.ClientException>()),
-      );
-      expect(received, [1, 2]);
-      expect(relay.firstRead.isCompleted, isFalse);
-    });
+    rejectBody(name, body.codeUnits, type: type);
   }
 
   test('XML subtitle segments pass the DASH check intact', () async {
@@ -463,20 +553,26 @@ void main() {
     expect(await http.read(url.resolve(path)), text);
   });
 
-  test('an evicted cache resumes only the unsent suffix of a GET', () async {
+  test('a short cache fill resumes only the unsent suffix of a GET', () async {
     respond = (request) {
       if (request.method == 'HEAD') return;
+      if (request.headers.value('range') == 'bytes=0-') {
+        return shortFill(request, 4);
+      }
       request.response.statusCode = 206;
       request.response.headers.set('content-range', 'bytes 2-3/4');
       request.response.add([3, 4]);
     };
-    final relay = MediaRelay.local(api, source, {}, cache: _EvictedCache());
-    addTearDown(relay.close);
+    final relay = await cachedRelay();
     final url = await relay.open();
     expect((await http.head(url)).statusCode, 200);
     expect(relay.firstRead.isCompleted, isFalse);
     expect((await http.get(url)).bodyBytes, [1, 2, 3, 4]);
     expect(relay.firstRead.isCompleted, isTrue);
-    expect(requests, ['HEAD /video full', 'GET /video bytes=2-3']);
+    expect(requests, [
+      'HEAD /video full',
+      'GET /video bytes=0-',
+      'GET /video bytes=2-3',
+    ]);
   });
 }

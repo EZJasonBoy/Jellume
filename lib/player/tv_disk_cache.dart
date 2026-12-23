@@ -10,6 +10,27 @@ import 'player_cache.dart';
 
 typedef OpenRange = Future<MediaResponse> Function(MediaConnection, String);
 
+// The local GET can stop before the end of the original file. Both the fill
+// and its continuation must describe exactly the requested part of that file.
+bool _matchesRange(
+  MediaResponse source,
+  int start,
+  int length, {
+  int? stop,
+  String? etag,
+}) {
+  stop ??= length;
+  final headers = source.headers;
+  final encoding = headers.value('content-encoding');
+  return source.statusCode == HttpStatus.partialContent &&
+      start < stop &&
+      stop <= length &&
+      headers.value('content-range') == 'bytes $start-${stop - 1}/$length' &&
+      (source.contentLength < 0 || source.contentLength == stop - start) &&
+      (encoding == null || encoding == 'identity') &&
+      (etag == null || headers.value('etag') == etag);
+}
+
 /// A single original-media relay owns one rolling file. MPV's built-in disk
 /// cache is append-only and its demuxer limits only bound packet metadata.
 class TvDiskCache {
@@ -54,6 +75,7 @@ class TvDiskCache {
   RandomAccessFile? _writer;
   Future<void>? _pending;
   int _start = 0, _end = 0, _length = 0, _cursor = 0;
+  String? _etag;
   bool _closed = false, _failed = false, _invalidContent = false;
   int _generation = 0;
 
@@ -88,51 +110,54 @@ class TvDiskCache {
 
   bool _contains(int position) => position >= _start && position < _end;
 
-  Future<bool> _connect(int position, OpenRange open, int generation) async {
+  Future<bool> _prepareRead(
+    int position,
+    OpenRange open,
+    int generation,
+  ) async {
+    final hit = _contains(position);
+    // Only an established input can follow a seek. A pending open still
+    // belongs to the previous GET, even if this GET can read from disk.
+    if (_input != null && (hit || position == _end)) return true;
     _disconnect();
+    if (hit) return true;
+
     await _pending;
     if (_closed || generation != _generation) throw const Cancelled();
     final client = _client = MediaConnection();
-    final MediaResponse source;
     try {
-      source = await open(client, 'bytes=$position-');
-    } catch (_) {
-      if (_client == client) _disconnect();
-      rethrow;
-    }
-    if (_closed || generation != _generation) throw const Cancelled();
-    final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-        .firstMatch(source.headers.value('content-range') ?? '');
-    final size = int.tryParse(bounds?[3] ?? '') ?? 0;
-    if ((source.statusCode == 200 || source.statusCode == 206) &&
-        hasPlaylistMime(source.headers)) {
-      _disconnect();
-      throw const FormatException();
-    }
-    final encoding = source.headers.value('content-encoding');
-    if (source.statusCode != 206 ||
-        size <= position ||
-        bounds?[1] != '$position' ||
-        bounds?[2] != '${size - 1}' ||
-        (source.contentLength >= 0 &&
-            source.contentLength != size - position) ||
-        (encoding != null && encoding != 'identity')) {
-      if (source.statusCode == 200) _failed = true;
-      _disconnect();
-      return false;
-    }
-    _length = size;
-    _start = _end = position;
-    if (_writer == null) {
-      final file = await _file.open(mode: FileMode.write);
-      if (_closed || generation != _generation) {
-        await file.close();
-        throw const Cancelled();
+      final source = await open(client, 'bytes=$position-');
+      if (client.closed) throw const Cancelled();
+      if ((source.statusCode == 200 || source.statusCode == 206) &&
+          hasPlaylistMime(source.headers)) {
+        throw const FormatException();
       }
-      _writer = file;
+      final range = source.headers.value('content-range');
+      final size = int.tryParse(range?.split('/').last ?? '') ?? 0;
+      if (!_matchesRange(source, position, size)) {
+        if (source.statusCode == 200) _failed = true;
+        return false;
+      }
+      final etag = source.headers.value('etag');
+      if (_writer == null) {
+        final file = await _file.open(mode: FileMode.write);
+        if (client.closed) {
+          await file.close();
+          throw const Cancelled();
+        }
+        _writer = file;
+      }
+      _length = size;
+      _etag = etag;
+      _start = _end = position;
+      _input = StreamIterator(_blocks(source));
+      return true;
+    } catch (_) {
+      if (client.closed) throw const Cancelled();
+      rethrow;
+    } finally {
+      if (_client == client && _input == null) _disconnect();
     }
-    _input = StreamIterator(_blocks(source));
-    return true;
   }
 
   // Only one write can be in flight. An unread block cannot be overwritten.
@@ -201,10 +226,9 @@ class TvDiskCache {
     RandomAccessFile? reader;
     try {
       _cursor = cursor;
-      if (!_contains(cursor) && !(cursor == _end && _input != null)) {
-        if (!await _connect(cursor, open, generation)) return null;
-      }
+      final ready = await _prepareRead(cursor, open, generation);
       if (!current()) throw const Cancelled();
+      if (!ready) return null;
       stop = last == null ? _length : math.min(_length - 1, last) + 1;
       reader = await _file.open();
       if (!current()) throw const Cancelled();
@@ -217,6 +241,8 @@ class TvDiskCache {
         if (!current()) throw const Cancelled();
         if (_invalidContent) throw const FormatException();
         if (!headersSet) {
+          // Commit even a short cached prefix before requesting its suffix.
+          out.bufferOutput = false;
           out.headers.set('content-type', mime);
           out.headers.set('accept-ranges', 'bytes');
           out.contentLength = stop - cursor;
@@ -229,7 +255,7 @@ class TvDiskCache {
           }
           headersSet = true;
         }
-        if (!_contains(cursor)) return (cursor: cursor, stop: stop);
+        if (!_contains(cursor)) break;
         final offset = cursor % _capacity;
         final count = math.min(
           math.min(_end, stop) - cursor,
@@ -238,9 +264,7 @@ class TvDiskCache {
         await reader.setPosition(offset);
         final data = await reader.read(count);
         if (!current()) throw const Cancelled();
-        if (!_contains(cursor) || data.length != count) {
-          return (cursor: cursor, stop: stop);
-        }
+        if (!_contains(cursor) || data.length != count) break;
         out.add(data);
         await out.flush();
         cursor += count;
@@ -248,15 +272,16 @@ class TvDiskCache {
         _cursor = cursor;
         _pump();
       }
-      return (cursor: cursor, stop: stop);
     } on FileSystemException {
       if (!current()) throw const Cancelled();
       _failed = true;
       _disconnect();
-      return headersSet ? (cursor: cursor, stop: stop) : null;
+      if (!headersSet) return null;
     } finally {
       await reader?.close();
     }
+    if (!current()) throw const Cancelled();
+    return (cursor: cursor, stop: stop);
   }
 
   Future<void> close() async {
@@ -271,5 +296,23 @@ class TvDiskCache {
     } finally {
       await _lease.release();
     }
+  }
+}
+
+/// Validate a suffix against the same cache window that supplied its prefix.
+extension TvCacheContinuation on TvDiskCache {
+  Future<MediaResponse> openContinuation(
+    ({int cursor, int stop}) served,
+    Future<MediaResponse> Function(String range) open,
+  ) async {
+    final (:cursor, :stop) = served;
+    final generation = _generation;
+    final source = await open('bytes=$cursor-${stop - 1}');
+    if (_closed || generation != _generation) throw const Cancelled();
+    if (!_matchesRange(source, cursor, _length, stop: stop, etag: _etag) ||
+        hasPlaylistMime(source.headers)) {
+      throw const HttpException('Invalid continuation');
+    }
+    return source;
   }
 }
