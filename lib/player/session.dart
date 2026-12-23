@@ -974,28 +974,33 @@ class PlaybackSession extends ChangeNotifier {
     if (bytes.length >= 13 && bytes[0] == 0x50 && bytes[1] == 0x47) {
       _tvSurface?.registerSup(file);
     }
-    final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
-
-    await _subtitleVisibility.hide();
-    if (!current()) throw const Cancelled();
-    await player.setSubtitleTrack(
-      SubtitleTrack.uri(file.uri.toString(), title: title, language: language),
+    final track = SubtitleTrack.uri(
+      file.uri.toString(),
+      title: title,
+      language: language,
     );
+    final added = await _attachSubtitleFile(track, current);
     if (!current()) throw const Cancelled();
-    await _subtitleVisibility.sync();
-    // media_kit logs a failed mpv sub-add without throwing. Confirm that mpv
-    // really added a track before persisting or dismissing the picker.
+    if (added == null) throw const FormatException('字幕加载失败，请重试');
+    return (added, file);
+  }
+
+  // mpv may only log a failed sub-add. Both initial import and decoder
+  // recovery must wait for the new track before saving its numeric ID.
+  Future<SubtitleTrack?> _attachSubtitleFile(
+    SubtitleTrack track,
+    bool Function() current,
+  ) async {
+    final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
+    await _applySubtitleTrack(track, current: current);
     for (var attempt = 0; attempt < 30 && current(); attempt++) {
       final added = player.state.tracks.subtitle
-          .where((t) => !previous.contains(t.id) && t.title == title)
+          .where((t) => !previous.contains(t.id) && t.title == track.title)
           .firstOrNull;
-      if (added != null) {
-        return (added, file);
-      }
+      if (added != null) return added;
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    if (!current()) throw const Cancelled();
-    throw const FormatException('字幕加载失败，请重试');
+    return null;
   }
 
   Future<void> _loadSubtitleFile(

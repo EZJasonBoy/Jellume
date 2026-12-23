@@ -67,28 +67,18 @@ extension _SubtitleSync on PlaybackSession {
     _SyncSource cached,
     bool Function() current,
   ) async {
-    final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
-    await _applySubtitleTrack(track, current: current);
-    // The submitted URI can be selected before mpv publishes its numeric ID.
-    for (var attempt = 0; attempt < 30 && current(); attempt++) {
-      final added = player.state.tracks.subtitle
-          .where((t) => !previous.contains(t.id) && t.title == track.title)
-          .firstOrNull;
-      if (added != null) {
-        final file = cached.activeFile!;
-        _rememberSyncSource(
-          added,
-          file,
-          cached.adjusted
-              ? cached.corrected(added, file)
-              : _SyncSource(added, file, cached.index),
-        );
-        selectedServerSubtitle = cached.index;
-        return true;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    return false;
+    final added = await _attachSubtitleFile(track, current);
+    if (added == null || !current()) return false;
+    final file = cached.activeFile!;
+    _rememberSyncSource(
+      added,
+      file,
+      cached.adjusted
+          ? cached.corrected(added, file)
+          : _SyncSource(added, file, cached.index),
+    );
+    selectedServerSubtitle = cached.index;
+    return true;
   }
 
   Future<void> _restoreOriginalSubtitle(
