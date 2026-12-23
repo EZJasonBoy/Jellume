@@ -524,10 +524,12 @@ class _MediaActionsState extends State<_MediaActions> {
   bool busy = false;
   Object? error;
   final scope = RequestScope();
+  late final _app = widget.app;
+  late final _server = widget.server;
 
   Server? get _login {
-    final active = widget.app.active;
-    return widget.server.sameLogin(active) ? active : null;
+    final active = _app.active;
+    return _server.sameLogin(active) ? active : null;
   }
 
   Server? get _actionLogin {
@@ -538,14 +540,16 @@ class _MediaActionsState extends State<_MediaActions> {
   @override
   void initState() {
     super.initState();
-    widget.app.addListener(_checkLogin);
+    _app.addListener(_checkLogin);
     _checkLogin();
   }
 
   void _checkLogin() {
     if (scope.cancelled || _login != null) return;
-    scope.cancel();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _dismiss());
+    _release();
+    if (mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _dismiss());
+    }
   }
 
   void _dismiss() {
@@ -559,10 +563,16 @@ class _MediaActionsState extends State<_MediaActions> {
     }
   }
 
+  void _release() {
+    _app.removeListener(_checkLogin);
+    scope.cancel();
+  }
+
   @override
   void dispose() {
-    widget.app.removeListener(_checkLogin);
-    scope.cancel();
+    // Dismissing a sheet does not undo an already submitted write. Keep
+    // watching the account until the reply, even after the sheet is gone.
+    if (!busy) _release();
     super.dispose();
   }
 
@@ -574,7 +584,7 @@ class _MediaActionsState extends State<_MediaActions> {
       error = null;
     });
     try {
-      await widget.app.toggleMediaStatus(
+      await _app.toggleMediaStatus(
         server,
         widget.item,
         scope,
@@ -583,11 +593,11 @@ class _MediaActionsState extends State<_MediaActions> {
       if (!scope.cancelled) _dismiss();
     } catch (e) {
       if (mounted && !scope.cancelled) {
-        setState(() {
-          error = e;
-          busy = false;
-        });
+        setState(() => error = e);
       }
+    } finally {
+      busy = false;
+      if (!mounted) _release();
     }
   }
 

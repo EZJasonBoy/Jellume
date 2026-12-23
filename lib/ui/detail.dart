@@ -410,6 +410,12 @@ class _DetailPageState extends State<DetailPage>
     );
   }
 
+  void _selectSource(String id) {
+    if (!_preparing && media.sources.any((s) => s['Id'] == id)) {
+      setState(() => sourceId = id);
+    }
+  }
+
   Widget _header(MediaItem item, Widget controls, bool hasSource) {
     final tv = TvMode.of(context);
     final genres = item.genres;
@@ -439,11 +445,7 @@ class _DetailPageState extends State<DetailPage>
           _SourceList(
             item: item,
             selected: sourceId,
-            onChanged: (id) {
-              if (media.sources.any((s) => s['Id'] == id)) {
-                setState(() => sourceId = id);
-              }
-            },
+            onChanged: _preparing ? null : _selectSource,
           ),
         if (!tv && genres.isNotEmpty)
           Padding(

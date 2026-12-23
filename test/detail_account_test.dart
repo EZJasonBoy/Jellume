@@ -441,6 +441,51 @@ void main() {
     expect(find.byType(SheetHeader), findsNothing);
   });
 
+  testWidgets('a pending Trakt check locks the selected source', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(760, 1200);
+    addTearDown(tester.view.reset);
+    final remote = TraktFixture();
+    await open(tester, _item, trakt: remote);
+    await respond(tester, {
+      ..._movie.data,
+      'MediaSources': [
+        {'Id': 'a', 'Name': 'Source A'},
+        {'Id': 'b', 'Name': 'Source B'},
+      ],
+    });
+    await respond(tester, []);
+    await advance(tester, Duration.zero);
+    final reply = Completer<void>();
+    remote.intercept = (request) async {
+      if (request.url.path == '/sync/playback') await reply.future;
+      return null;
+    };
+    final card = find.widgetWithText(PressableCard, 'Source B');
+    expect(card, findsOneWidget);
+    await tester.tap(find.text('播放'));
+    await advance(tester, Duration.zero);
+    expect(find.text('正在核对进度'), findsOneWidget);
+    expect(card, findsNothing);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '全部'))
+          .onPressed,
+      isNull,
+    );
+    reply.complete();
+    for (var i = 0; i < 5 && !navigator.canPop(); i++) {
+      await tester.runAsync(drain);
+      await tester.idle();
+    }
+    final player = popPlayerRoute(tester.element(find.byType(DetailPage)));
+    expect(player.sourceId, 'a');
+    await tester.pumpAndSettle();
+    expect(card, findsOneWidget);
+  });
+
   for (final loaded in [false, true]) {
     testWidgets(
       'a rename keeps the Trakt preview and playback plan (loaded=$loaded)',
@@ -567,6 +612,62 @@ void main() {
     );
   }
 
+  for (final accepted in [false, true]) {
+    testWidgets(
+      'closing the sheet keeps a confirmed favorite until the reply (accepted=$accepted)',
+      (tester) async {
+        await open(tester, _similar);
+        await respond(tester, []);
+        final item = MediaItem(_series);
+        await openMenu(tester);
+        await tester.tap(find.text('收藏'));
+        await tester.pumpAndSettle();
+        expect(app.current(fixtureServer, item).favorite, isTrue);
+        await openMenu(tester);
+        final pending = api.saving = Completer<void>();
+        await tester.tap(find.text('取消收藏'));
+        navigator.pop();
+        await tester.pumpAndSettle();
+        expect(app.current(fixtureServer, item).favorite, isTrue);
+        if (accepted) {
+          pending.complete();
+        } else {
+          pending.completeError(const ApiException(403));
+        }
+        await tester.pumpAndSettle();
+        expect(app.current(fixtureServer, item).favorite, !accepted);
+        expect(navigator.canPop(), isFalse);
+      },
+    );
+  }
+
+  for (final switchAccount in [false, true]) {
+    testWidgets(
+      'a closed menu cannot overwrite a newer status (switch=$switchAccount)',
+      (tester) async {
+        await open(tester, _similar);
+        await respond(tester, []);
+        final item = MediaItem(_series);
+        await openMenu(tester);
+        final pending = api.saving = Completer<void>();
+        await tester.tap(find.text('收藏'));
+        navigator.pop();
+        await tester.pumpAndSettle();
+        if (switchAccount) {
+          await app.select(_other);
+          expect(api.calls.single.scope.cancelled, isTrue);
+          await app.select(fixtureServer);
+        }
+        app.updateUserData(fixtureServer, item, {'IsFavorite': false});
+        final revision = app.favoriteRevision;
+        pending.complete();
+        await tester.pumpAndSettle();
+        expect(app.current(fixtureServer, item).favorite, isFalse);
+        expect(app.favoriteRevision, revision);
+      },
+    );
+  }
+
   testWidgets(
     'a cancelled removal lets fresh favorites through without losing progress',
     (tester) async {
@@ -633,6 +734,34 @@ void main() {
       expect(app.favoriteRevision, revision);
     },
   );
+
+  test('a newer status request owns its field until it completes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _DetailApi();
+    final app = FixtureApp(await SharedPreferences.getInstance(), api);
+    addTearDown(api.close);
+    addTearDown(app.dispose);
+    Future<void> toggle(bool favorite) => app.toggleMediaStatus(
+      fixtureServer,
+      media('film', favorite: favorite),
+      RequestScope(),
+      favorite: true,
+    );
+    final first = api.saving = Completer<void>();
+    final stale = toggle(false);
+    await Future<void>.delayed(Duration.zero);
+    final second = api.saving = Completer<void>();
+    final latest = toggle(true);
+    expect(api.calls.first.scope.cancelled, isTrue);
+    expect(api.calls.last.scope.cancelled, isFalse);
+    first.complete();
+    await stale;
+    expect(app.favoriteRevision, 0);
+    second.complete();
+    await latest;
+    expect(app.favoriteRevision, 1);
+    expect(app.itemPatch(fixtureServer, media('film')), {'IsFavorite': false});
+  });
 
   test('only an interrupted write invalidates the watched patch', () async {
     SharedPreferences.setMockInitialValues({});

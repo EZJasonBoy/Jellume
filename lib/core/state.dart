@@ -161,6 +161,10 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final pending in _pendingStatuses.values) {
+      pending.cancel();
+    }
+    _pendingStatuses.clear();
     _storage.aiScope.cancel();
     badges.dispose();
     trakt.dispose();
@@ -675,8 +679,8 @@ class AppState extends ChangeNotifier {
   Future<MediaPage> resumePage(Server server, int offset, RequestScope scope) =>
       trakt.home(api(server), offset, scope, (item) => localItem(server, item));
 
-  // Only track fields that could mask a fresh response if a write is aborted.
-  final _pendingStatuses = <_PendingMediaStatus>{};
+  // A write can finish after its sheet closes or a new status arrives.
+  final _pendingStatuses = <(String, String), RequestScope>{};
 
   Future<void> toggleMediaStatus(
     Server server,
@@ -689,32 +693,26 @@ class AppState extends ChangeNotifier {
     final field = favorite ? 'IsFavorite' : 'Played';
     final next = favorite ? !item.favorite : !item.played;
     final key = _userDataKey(server, item.id);
-    _PendingMediaStatus? pending;
-    if (userData[key]?.containsKey(field) == true) {
-      pending = (scope: RequestScope.linked([scope]), key: key, field: field);
-      _pendingStatuses.add(pending);
-    }
+    final status = (key, field);
+    _pendingStatuses.remove(status)?.cancel();
+    final work = _pendingStatuses[status] = RequestScope.linked([scope]);
     try {
       final response = favorite
-          ? api(server).favorite(item.id, next, scope)
-          : api(server).played(item.id, next, scope);
+          ? api(server).favorite(item.id, next, work)
+          : api(server).played(item.id, next, work);
       // Returning to the account may race an outstanding HTTP response.
-      if (pending == null) {
-        await response;
-      } else {
-        await Future.any([response, pending.scope.whenCancelled]);
-      }
+      await Future.any([response, work.whenCancelled]);
       scope.check();
+      if (work.cancelled) return;
     } catch (error) {
-      if (pending != null && (scope.cancelled || error is Cancelled)) {
-        _discardStatus(server, pending);
+      if (_pendingStatuses[status] != work) return;
+      if (scope.cancelled || error is Cancelled) {
+        _discardStatus(server, key, field);
       }
       rethrow;
     } finally {
-      if (pending != null) {
-        _pendingStatuses.remove(pending);
-        pending.scope.cancel();
-      }
+      if (_pendingStatuses[status] == work) _pendingStatuses.remove(status);
+      work.cancel();
     }
     final login = active;
     final mark =
@@ -740,9 +738,7 @@ class AppState extends ChangeNotifier {
 
   // Cancellation cannot tell us whether the server accepted the change.
   // Let the next server value through without changing the other fields.
-  void _discardStatus(Server server, _PendingMediaStatus pending) {
-    if (!_pendingStatuses.contains(pending)) return;
-    final key = pending.key, field = pending.field;
+  void _discardStatus(Server server, String key, String field) {
     final patch = userData[key];
     if (patch == null || !patch.containsKey(field)) return;
     if (patch.length == 1) {
@@ -772,9 +768,9 @@ class AppState extends ChangeNotifier {
   void _userDataChanged(Server server, String key, Iterable<String> fields) {
     // A later write wins even if it assigns the same value. Independent
     // progress updates must not preserve a stale favorite or vice versa.
-    _pendingStatuses.removeWhere(
-      (p) => p.key == key && fields.contains(p.field),
-    );
+    for (final field in fields) {
+      _pendingStatuses.remove((key, field))?.cancel();
+    }
     if (fields.contains('IsFavorite')) favoriteRevision++;
     if (fields.contains('Played') || fields.contains('PlaybackPositionTicks')) {
       _historyRevisions[_userDataKey(server, '')] = historyRevision(server) + 1;
@@ -787,5 +783,3 @@ class AppState extends ChangeNotifier {
   Future<void> saveLibraryPreference(Server server, String id, Json value) =>
       _storage.saveLibraryPreference(server, id, value);
 }
-
-typedef _PendingMediaStatus = ({RequestScope scope, String key, String field});

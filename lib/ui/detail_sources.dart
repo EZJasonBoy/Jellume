@@ -12,7 +12,7 @@ typedef _SourceOption = ({
 class _SourceList extends StatefulWidget {
   final MediaItem item;
   final String? selected;
-  final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onChanged;
   const _SourceList({
     required this.item,
     required this.selected,
@@ -51,7 +51,7 @@ class _SourceList extends StatefulWidget {
               : '${entry.title} #${i + 1}',
           info: entry.info,
           selected: i == selectedIndex,
-          enabled: multiple && entry.id.isNotEmpty,
+          enabled: onChanged != null && multiple && entry.id.isNotEmpty,
         ),
     ];
   }
@@ -79,7 +79,7 @@ class _SourceListState extends State<_SourceList> {
         duration: const Duration(milliseconds: 220),
       );
     }
-    widget.onChanged(option.id);
+    widget.onChanged?.call(option.id);
   }
 
   KeyEventResult _handleCardKey(FocusNode _, KeyEvent event) {
@@ -188,7 +188,7 @@ class _SourceListState extends State<_SourceList> {
         if (options.length > 1)
           TextButton(
             focusNode: _all,
-            onPressed: () => _showAll(options),
+            onPressed: widget.onChanged == null ? null : () => _showAll(options),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
