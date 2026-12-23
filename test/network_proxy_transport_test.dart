@@ -104,6 +104,31 @@ subjectAltName=IP:127.0.0.1,DNS:media.invalid
   }
 }
 
+Future<Uint8List> _socksMessage(
+  StreamIterator<Uint8List> input, {
+  required bool greeting,
+}) async {
+  final bytes = <int>[];
+  while (await input.moveNext()) {
+    bytes.addAll(input.current);
+    // The method count is byte 2. A domain CONNECT gives its length in byte 5.
+    if (bytes.length < (greeting ? 2 : 5)) continue;
+    final length = greeting
+        ? 2 + bytes[1]
+        : switch (bytes[3]) {
+            1 => 4 + 4 + 2,
+            3 => 5 + bytes[4] + 2,
+            4 => 4 + 16 + 2,
+            _ => fail('Unexpected SOCKS5 address type'),
+          };
+    if (bytes.length < length) continue;
+    // The client waits for our reply before sending the next message.
+    expect(bytes, hasLength(length));
+    return Uint8List.fromList(bytes);
+  }
+  throw const SocketException.closed();
+}
+
 Future<String> _headers(StreamIterator<Uint8List> input) async {
   var text = '';
   while (await input.moveNext()) {
@@ -173,8 +198,7 @@ class _ProxyServer {
       var secure = false;
       String? forwardedRequest;
       if (type == ProxyType.socks5) {
-        if (!await input.moveNext()) return;
-        expect(input.current, [5, 1, 0]);
+        expect(await _socksMessage(input, greeting: true), [5, 1, 0]);
         if (!entered.isCompleted) entered.complete();
         if (stall) {
           await input.moveNext();
@@ -184,8 +208,8 @@ class _ProxyServer {
         await socket.flush();
         await Future<void>.delayed(const Duration(milliseconds: 5));
         socket.add([reject ? 255 : 0]);
-        if (reject || !await input.moveNext()) return;
-        final data = input.current;
+        if (reject) return;
+        final data = await _socksMessage(input, greeting: false);
         expect(data.take(3), [5, 1, 0]);
         final port = data[data.length - 2] * 256 + data.last;
         final host = data[3] == 3
@@ -345,6 +369,23 @@ void main() {
       expect(proxy.entered.isCompleted, isTrue);
     });
   }
+
+  test(
+    'SOCKS5 fixture reads a fragmented greeting and domain CONNECT',
+    () async {
+      const greeting = [5, 1, 0];
+      const connect = [5, 1, 0, 3, 3, 97, 98, 99, 1, 187]; // abc:443
+      final input = StreamIterator(
+        Stream.fromIterable([
+          for (final byte in [...greeting, ...connect])
+            Uint8List.fromList([byte]),
+        ]),
+      );
+      expect(await _socksMessage(input, greeting: true), greeting);
+      expect(await _socksMessage(input, greeting: false), connect);
+      expect(await input.moveNext(), isFalse);
+    },
+  );
 
   group('SOCKS5', () {
     const origin = 'http://[fd00::1]:8096';
