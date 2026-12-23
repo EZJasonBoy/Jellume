@@ -24,6 +24,10 @@ import 'support/fixture_api.dart';
 
 class _ViewApi extends FixtureApi {
   @override
+  Future<MediaItem> item(String id, RequestScope scope) async =>
+      MediaItem({'Id': id, 'Type': 'Episode', 'SeriesId': 'show'});
+
+  @override
   Future<String> request(
     String method,
     String path, {
@@ -160,6 +164,19 @@ void main() {
       expect(find.byType(PlayerPage), findsNothing);
     },
   );
+
+  testWidgets('a renamed login can still switch episodes', (tester) async {
+    final session = await _mount(tester);
+    await _replaceServer(tester, session, {'name': 'Renamed'});
+    tester.widget<PlaybackTransportControls>(_transport).onNext!();
+    await tester.pump();
+    await tester.runAsync(drain);
+    await tester.pumpAndSettle();
+    expect(session.closed, isTrue);
+    final video = tester.widget<ExcludeFocus>(_video);
+    final current = (video.key! as ObjectKey).value! as PlaybackSession;
+    expect(current.item.id, 'episode-2');
+  });
 
   for (final (size, covered) in [
     (const Size(960, 540), false),
@@ -468,6 +485,7 @@ void main() {
     await session.app.setSetting('skipSegmentButton', true);
     await session.app.setSetting('showSkipButtons', true);
     await tester.pumpAndSettle();
+    await _replaceServer(tester, session, {'name': 'Renamed'});
     final skip = tester.widget<SegmentButton>(find.byType(SegmentButton));
     await _press(tester, LogicalKeyboardKey.arrowUp);
     expect(skip.focusNode.hasFocus, isTrue);
@@ -511,6 +529,7 @@ void main() {
       await _press(tester, LogicalKeyboardKey.arrowDown);
       expect(play.hasFocus, isTrue);
 
+      await _replaceServer(tester, session, {'name': 'Renamed'});
       session.appleTvPlayer!.state = session.player.state.copyWith(
         completed: true,
       );

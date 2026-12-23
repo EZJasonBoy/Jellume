@@ -261,6 +261,14 @@ void main() {
     final pending = queue.load();
     await _show(tester, queue, select: (_) {});
     final app = AppScope.read(tester.element(find.byType(PlaybackEpisodeList)));
+    final renamed = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'name': 'Renamed',
+    });
+    app.servers = [renamed];
+    await app.select(renamed);
+    await tester.pump();
+    expect(find.text('正在加载剧集列表…'), findsOneWidget);
     final other = Server.fromJson({...fixtureServer.toJson(), 'id': 'other'});
     app.servers = [fixtureServer, other];
     await app.select(other);

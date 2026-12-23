@@ -334,7 +334,7 @@ extension _PlayerPageView on _PlayerPageState {
 
   bool _skipEnabled(PlaybackSession s, AppState? app) =>
       !s.player.state.completed &&
-      app?.active == s.server &&
+      s.server.sameLogin(app?.active) &&
       app?.flag('skipSegmentButton') == true;
 
   Widget _skipButton(PlaybackSession s) {
@@ -342,7 +342,9 @@ extension _PlayerPageView on _PlayerPageState {
       key: ObjectKey(s),
       future: s.skipMarkers,
       builder: (context, snapshot) {
-        if (!snapshot.hasData || s.closed || s.app.active != s.server) {
+        if (!snapshot.hasData ||
+            s.closed ||
+            !s.server.sameLogin(s.app.active)) {
           return const SizedBox.shrink();
         }
         final state = s.player.state;

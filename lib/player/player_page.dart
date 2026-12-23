@@ -106,7 +106,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       !playbackWindow.compact &&
       !playbackWindow.shouldPause &&
       identical(session, owner) &&
-      owner.app.active == owner.server &&
       ModalRoute.isCurrentOf(context) == true;
 
   void _promptAfterFrame(PlaybackSession owner) {
@@ -142,7 +141,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         playbackWindow.shouldPause ||
         playbackWindow.compact ||
         !s.app.flag('smartContinuation') ||
-        s.app.active != widget.server ||
         ModalRoute.of(context)?.isCurrent != true) {
       return null;
     }
@@ -428,12 +426,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   // Switching away from a loading or failed episode must remain possible.
-  bool get _canChangeMedia =>
-      session != null &&
-      !session!.closed &&
-      !switching &&
-      !exiting &&
-      casting == null;
+  bool get _canChangeMedia {
+    final owner = session;
+    return owner != null &&
+        !owner.closed &&
+        owner.server.sameLogin(owner.app.active) &&
+        !switching &&
+        !exiting &&
+        casting == null;
+  }
 
   bool get _canControlPlayback =>
       _canChangeMedia && session!.ready && session!.error == null;
@@ -534,14 +535,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (report != null &&
         owner != null &&
-        owner.app.active == owner.server &&
+        owner.server.sameLogin(owner.app.active) &&
         _foreground &&
         ModalRoute.isCurrentOf(context) == true) {
       await requestReport(
         context,
         owner.app.reports!,
         report,
-        isValid: () => owner.app.active == owner.server,
+        isValid: () => owner.server.sameLogin(owner.app.active),
       );
       if (!mounted) return;
     }
@@ -602,11 +603,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   );
 
   bool _canUseMenu(PlaybackSession? owner) =>
-      mounted &&
-      owner != null &&
-      identical(session, owner) &&
-      _canChangeMedia &&
-      owner.server.sameLogin(owner.app.active);
+      mounted && owner != null && identical(session, owner) && _canChangeMedia;
 
   Future<void> _presentMenu(
     String title,
@@ -733,7 +730,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _switchTo(MediaItem target) async {
     final old = session;
     if (target.id == item.id || old == null || !_canChangeMedia) return;
-    if (old.app.active != widget.server) return;
     final rate = _rateBeforeHold ?? old.player.state.rate;
     setState(() {
       switching = true;
@@ -747,7 +743,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           ? await app.api(widget.server).item(target.id, old.scope)
           : target;
       if (!mounted || exiting) return;
-      if (app.active != widget.server) return await exit();
+      if (!widget.server.sameLogin(app.active)) return await exit();
       final targetItem = app.localItem(widget.server, full);
       TraktStart? selected;
       if (app.trakt.appliesTo(widget.server)) {
@@ -759,7 +755,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           old.scope,
         );
         if (!mounted || exiting) return;
-        if (app.active != widget.server) return await exit();
+        if (!widget.server.sameLogin(app.active)) return await exit();
         if (selected == null) {
           _resumeAfterInterruptedSwitch();
           if (_tv) _focusTvTransport();
@@ -787,7 +783,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         replacement.dispose();
         return;
       }
-      if (app.active != widget.server) {
+      if (!widget.server.sameLogin(app.active)) {
         replacement.dispose();
         return await exit();
       }
@@ -809,7 +805,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         old.dispose();
       }
       if (!mounted || exiting) return;
-      if (app.active != widget.server) return await exit();
+      if (!widget.server.sameLogin(app.active)) return await exit();
       setState(() => switching = false);
       queue!.select(item);
       final opened = replacement.open(
