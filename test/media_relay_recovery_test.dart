@@ -13,9 +13,11 @@ void main() {
   late MediaRelay relay;
   late Uri url;
   final ranges = <String?>[];
+  final inspected = <int>[];
 
   setUp(() async {
     ranges.clear();
+    inspected.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final address = 'http://127.0.0.1:${server.port}';
     final api = MediaApi(
@@ -30,15 +32,125 @@ void main() {
         token: 'test-token',
       ),
     );
-    relay = MediaRelay.local(api, Uri.parse('$address/stream'), {
-      'Container': 'mkv',
-    }, rangeIdleTimeout: const Duration(milliseconds: 150));
+    relay = MediaRelay.local(
+      api,
+      Uri.parse('$address/stream'),
+      {'Container': 'mkv'},
+      rangeIdleTimeout: const Duration(milliseconds: 150),
+      inspectRange: (_) => inspected.addAll,
+    );
     url = await relay.open();
   });
   tearDown(() async {
     relay.close();
     await server.close(force: true);
   });
+
+  // Honor each requested range, then close the socket after one fragment.
+  void serveFragments(List<String> fragments, {Completer<void>? stallRetry}) {
+    final size = fragments.join().length;
+    var start = 0;
+    server.listen((req) async {
+      final fragment = fragments[ranges.length];
+      final range = req.headers.value('range')!;
+      ranges.add(range);
+      expect(range, startsWith('bytes=$start-'));
+      final end = int.tryParse(range.split('-').last) ?? size - 1;
+      final out = req.response;
+      out.statusCode = 206;
+      out.headers.contentType = ContentType.binary;
+      out.headers.set('content-range', 'bytes $start-$end/$size');
+      out.contentLength = end - start + 1;
+      start += fragment.length;
+      if (start == end + 1) {
+        out.add(fragment.codeUnits);
+        await out.close();
+        return;
+      }
+      final socket = await out.detachSocket();
+      socket.add(fragment.codeUnits);
+      await socket.flush();
+      if (ranges.length == 2 && stallRetry != null) {
+        addTearDown(socket.destroy);
+        stallRetry.complete();
+        return;
+      }
+      socket.destroy();
+    });
+  }
+
+  Future<int> responseStatus() => http
+      .get(url, headers: {'range': 'bytes=0-'})
+      .then((r) => r.statusCode)
+      .onError<http.ClientException>((_, _) => -1);
+
+  const media = '0123456789abcdef';
+  const hls = '#EXTM3U\nfile.ts\n';
+  for (final (name, forwarded, blocked) in [
+    ('HLS', [media], [hls]),
+    ('short HLS', [media], ['#EXTM3U']),
+    ('HLS after a short first response', <String>[], ['abc', hls]),
+    (
+      'HLS split at the initial disconnect',
+      <String>[],
+      ['#EXT', 'M3U\nfile.ts\n'],
+    ),
+    ('HLS split across retries', [media], ['#EXT', 'M3U\nfile.ts\n']),
+    ('HLS after the bounded retry', [media, 'x' * (512 * 1024)], [hls]),
+    ('DASH', [media], ['<MPD/>']),
+    (
+      'DASH split across retries',
+      [media],
+      ['<?xml version="1.0"?>\n<!-- comment', ' --><?p x?><MPD/>'],
+    ),
+  ]) {
+    test(
+      'a matching binary continuation rejects $name before forwarding',
+      () async {
+        serveFragments([...forwarded, ...blocked]);
+        final status = await responseStatus();
+        // A failed response may discard buffered output. Check the bytes
+        // delivered to the range observer before HTTP buffering as well.
+        expect(status, anyOf(502, -1));
+        expect(inspected, forwarded.join().codeUnits);
+        expect(relay.firstRead.isCompleted, forwarded.isNotEmpty);
+        expect(ranges, hasLength(forwarded.length + blocked.length));
+      },
+    );
+  }
+
+  for (final stall in [false, true]) {
+    test(
+      'a short retry keeps its bytes after a ${stall ? 'timeout' : 'disconnect'}',
+      () async {
+        serveFragments([
+          media,
+          'ab',
+          'cde',
+        ], stallRetry: stall ? Completer<void>() : null);
+        final result = await http.get(url, headers: {'range': 'bytes=0-'});
+        expect(result.statusCode, 206);
+        expect(result.bodyBytes, '${media}abcde'.codeUnits);
+        expect(ranges, ['bytes=0-', 'bytes=16-20', 'bytes=18-20']);
+      },
+    );
+  }
+
+  test(
+    'closing during a partial retry prefix prevents another request',
+    () async {
+      final stalled = Completer<void>();
+      serveFragments([media, '#EXT', 'M3U\nfile.ts\n'], stallRetry: stalled);
+      final status = responseStatus();
+      await stalled.future.timeout(const Duration(seconds: 2));
+      // Give the relay time to buffer the prefix before the idle timeout.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      relay.close();
+      expect(await status.timeout(const Duration(seconds: 2)), isNot(206));
+      expect(ranges, ['bytes=0-', 'bytes=16-31']);
+      expect(inspected, media.codeUnits);
+    },
+  );
 
   test(
     'refreshes the redirect and resumes exactly after delivered bytes',

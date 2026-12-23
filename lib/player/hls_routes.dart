@@ -105,6 +105,7 @@ bool hasPlaylistMime(HttpHeaders headers) {
 /// when a server returns the wrong MIME type. Inspect across chunk boundaries.
 Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) async* {
   final prefix = <int>[];
+  const maxProbe = 512;
   var limit = 16;
   var checked = false;
   await for (final chunk in source) {
@@ -113,17 +114,18 @@ Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) async* {
       continue;
     }
     var count = 0;
-    while (count < chunk.length && prefix.length < limit) {
+    while (count < chunk.length && !checked) {
       prefix.add(chunk[count++]);
-      // A DASH document can start with an XML declaration. Only extend the
-      // probe for XML so normal media ranges keep their original latency.
-      if (prefix.length == 16 && _prefixText(prefix).startsWith('<?xml')) {
-        limit = 512;
+      if (prefix.length < limit) continue;
+      // Only a possible XML prolog or split signature needs a longer probe.
+      final incomplete = _checkPrefix(prefix);
+      if (incomplete && limit < maxProbe) {
+        limit = maxProbe;
+      } else {
+        checked = true;
       }
     }
-    if (prefix.length < limit) continue;
-    _checkPrefix(prefix);
-    checked = true;
+    if (!checked) continue;
     yield prefix;
     if (chunk.length > count) yield chunk.sublist(count);
   }
@@ -133,14 +135,26 @@ Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) async* {
   }
 }
 
-final _dashRoot = RegExp(r'^(?:<\?xml[^?]*\?>\s*)?<MPD[\s/>]');
+final _xmlProlog = RegExp(r'(?:<\?.*?\?>|<!--.*?-->)\s*', dotAll: true);
+final _dashRoot = RegExp(r'<MPD[\s/>]');
 
-String _prefixText(List<int> bytes) =>
-    utf8.decode(bytes, allowMalformed: true).trimLeft();
-
-void _checkPrefix(List<int> bytes) {
-  final text = _prefixText(bytes);
-  if (text.startsWith('#EXTM3U') || _dashRoot.hasMatch(text)) {
+/// Reject a playlist and return true only if more bytes could reveal one.
+bool _checkPrefix(List<int> bytes) {
+  const hls = '#EXTM3U';
+  final text = utf8.decode(bytes, allowMalformed: true).trimLeft();
+  var offset = 0;
+  while (true) {
+    final markup = _xmlProlog.matchAsPrefix(text, offset);
+    if (markup == null) break;
+    offset = markup.end;
+  }
+  if (text.startsWith(hls) || _dashRoot.matchAsPrefix(text, offset) != null) {
     throw const FormatException();
   }
+  final root = text.substring(offset);
+  return hls.startsWith(text) ||
+      '<MPD'.startsWith(root) ||
+      '<!--'.startsWith(root) ||
+      root.startsWith('<!--') ||
+      root.startsWith('<?');
 }

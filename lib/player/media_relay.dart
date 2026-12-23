@@ -480,22 +480,18 @@ class MediaRelay {
 
   // Only resume known byte ranges. A server ignoring Range must never make
   // us append a second copy of the file to a response already in progress.
-  Stream<List<int>> _mediaBytes(
-    _RelayRequest request,
-    MediaResponse response,
-  ) async* {
-    final bounds = _contentRange(response);
-    if (!_followRedirects || response.statusCode != 206 || bounds == null) {
-      yield* response.timeout(const Duration(seconds: 30));
-      return;
+  Stream<List<int>> _mediaBytes(_RelayRequest request, MediaResponse initial) {
+    final bounds = _contentRange(initial);
+    if (!_followRedirects || initial.statusCode != 206 || bounds == null) {
+      return initial.timeout(const Duration(seconds: 30));
     }
     var cursor = int.parse(bounds.start);
     final last = int.parse(bounds.end);
     final total = int.parse(bounds.size);
-    final etag = response.headers.value('etag');
-    var end = last;
+    final etag = initial.headers.value('etag');
     var retries = 0;
-    while (true) {
+
+    Stream<List<int>> readRange(MediaResponse response, int end) async* {
       if (cursor > end ||
           end >= total ||
           response.statusCode != 206 ||
@@ -534,8 +530,9 @@ class MediaRelay {
       } else {
         end = last;
       }
+      final MediaResponse next;
       try {
-        response = await _openMedia(request, 'bytes=$cursor-$end');
+        next = await _openMedia(request, 'bytes=$cursor-$end');
       } catch (error) {
         // A seek or exit can cancel addStream while we wait for headers.
         // The cancelled subscription can no longer receive the socket error.
@@ -547,7 +544,13 @@ class MediaRelay {
         }
         rethrow;
       }
+      // Each retry adds at most a bounded read and a return to streaming.
+      // Probe the whole suffix so a short prefix survives another disconnect
+      // while the cursor above counts every byte already read.
+      yield* rejectNestedPlaylist(readRange(next, end));
     }
+
+    return readRange(initial, last);
   }
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
