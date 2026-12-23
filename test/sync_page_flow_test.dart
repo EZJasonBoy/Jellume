@@ -1,0 +1,354 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/models.dart';
+import 'package:jellume/core/state.dart';
+import 'package:jellume/l10n/strings.dart';
+import 'package:jellume/sync/cloud_backup.dart';
+import 'package:jellume/sync/server_sync.dart';
+import 'package:jellume/ui/components.dart';
+import 'package:jellume/ui/sync_page.dart';
+import 'package:jellume/ui/tv_mode.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _passphrase = 'synthetic-passphrase';
+
+Future<AppState> _open(
+  WidgetTester tester,
+  Future<Object?> Function(MethodCall) cloud, {
+  bool tv = false,
+  bool english = false,
+  BackupProvider provider = BackupProvider.iCloud,
+}) async {
+  debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+  addTearDown(() => debugDefaultTargetPlatformOverride = null);
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = tv ? const Size(1280, 720) : const Size(430, 930);
+  addTearDown(tester.view.reset);
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(ICloudBackup.channel, cloud);
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(ICloudBackup.channel, null),
+  );
+  SharedPreferences.setMockInitialValues({
+    'cloudBackup/provider': provider.name,
+  });
+  FlutterSecureStorage.setMockInitialValues({});
+  final app = AppState(
+    await SharedPreferences.getInstance(),
+    supportsNetworkProxy: tv,
+  );
+  addTearDown(app.dispose);
+  await tester.pumpWidget(
+    AppScope(
+      state: app,
+      child: TvMode(
+        enabled: tv,
+        appleTv: tv,
+        child: MaterialApp(
+          localizationsDelegates: [if (english) AppStrings.delegate],
+          theme: tv ? tvTheme(ThemeData.dark()) : null,
+          home: const SyncPage(),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  tester.widget<TextField>(find.byType(TextField).last).controller!.text =
+      _passphrase;
+  await tester.pump();
+  return app;
+}
+
+GlassActionButton _action(WidgetTester tester, String label) => tester
+    .widget<GlassActionButton>(find.widgetWithText(GlassActionButton, label));
+
+// The coordinator runs snapshot encryption and decryption in an isolate.
+Future<void> _waitUntil(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 240 && !done(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(done(), isTrue);
+}
+
+Future<AppState> _previewRestore(WidgetTester tester, String address) async {
+  final remote = Server(
+    id: 'test',
+    name: 'Fixture',
+    address: address,
+    protocol: 'jellyfin',
+    userId: 'u1',
+    userName: 'test',
+    token: 'synthetic-token',
+    deviceId: 'test-device',
+  );
+  final body = await tester.runAsync(
+    () =>
+        encryptSnapshot([remote], _passphrase, settings: {'themeMode': 'dark'}),
+  );
+  final app = await _open(
+    tester,
+    (call) async => {'account': 'synthetic', 'body': body},
+    tv: true,
+  );
+  await app.setSetting(networkSetting, true);
+  await tester.tap(find.text('预览并恢复'));
+  await _waitUntil(tester, () => find.text('确认恢复？').evaluate().isNotEmpty);
+  await tester.pumpAndSettle();
+  expect(find.text('新增 1 个，更新 0 个，保留本机 0 个连接。'), findsOneWidget);
+  expect(find.text('将恢复全部 1 项应用设置（其中 1 项与本机不同）。'), findsOneWidget);
+  expect(find.text('此备份不含代理设置，将保留本机配置。'), findsOneWidget);
+  expect(find.textContaining(remote.token), findsNothing);
+  expect(app.servers, isEmpty);
+  expect(app.text('themeMode'), 'system');
+  return app;
+}
+
+void main() {
+  testWidgets(
+    'TV cancellation restores focus and isolates a retry from a late read',
+    (tester) async {
+      final first = Completer<Object?>();
+      final second = Completer<Object?>();
+      var reads = 0;
+      await _open(tester, (call) {
+        expect(call.method, 'read');
+        return ++reads == 1 ? first.future : second.future;
+      }, tv: true);
+      final restore = _action(tester, '预览并恢复').focusNode!;
+      restore.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump();
+      final cancel = _action(tester, '取消').onPressed!;
+      expect(_action(tester, '预览并上传').onPressed, isNull);
+      expect(_action(tester, 'WebDAV').onPressed, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('已取消同步'), findsOneWidget);
+      expect(restore.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      final upload = _action(tester, '预览并上传').focusNode!;
+      expect(upload.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(reads, 2);
+      first.completeError(PlatformException(code: 'account'));
+      cancel();
+      await tester.pump();
+      expect(find.text('正在读取云端配置…'), findsOneWidget);
+      second.complete({'account': 'second'});
+      await tester.pumpAndSettle();
+      expect(find.text('确认上传？'), findsOneWidget);
+      expect(find.textContaining('second'), findsNothing);
+      expect(find.text('将加密备份代理类型、地址和开关状态。'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(upload.hasPrimaryFocus, isTrue);
+      expect(find.text('已取消同步'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'unavailable iOS Drive falls back before preview and a hidden page cannot open a dialog',
+    (tester) async {
+      final configured = Completer<bool>();
+      final read = Completer<Object?>();
+      await _open(
+        tester,
+        (call) =>
+            call.method == 'googleConfigured' ? configured.future : read.future,
+        provider: BackupProvider.googleDrive,
+      );
+      expect(_action(tester, '预览并上传').onPressed, isNull);
+      expect(_action(tester, '预览并恢复').onPressed, isNull);
+      configured.complete(false);
+      await tester.pumpAndSettle();
+      expect(_action(tester, 'Google Drive').onPressed, isNull);
+      expect(_action(tester, 'iCloud').icon, isNotNull);
+      await tester.tap(find.text('预览并上传'));
+      await tester.pump();
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const SizedBox.shrink()),
+      );
+      await tester.pumpAndSettle();
+      read.complete({'account': 'hidden'});
+      await tester.pumpAndSettle();
+      expect(find.byType(GlassConfirmation), findsNothing);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('已取消同步'), findsOneWidget);
+      expect(_action(tester, '预览并上传').onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'WebDAV consent precedes preferences and leaving clears the password',
+    (tester) async {
+      final app = await _open(
+        tester,
+        (_) async => true,
+        provider: BackupProvider.webDav,
+      );
+      await app.setSetting(networkSetting, true);
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), 'http://127.0.0.1:5277/dav');
+      await tester.enterText(fields.at(1), 'synthetic-user');
+      await tester.enterText(fields.at(2), 'synthetic-password');
+      await tester.tap(find.text('预览并恢复'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('WebDAV 账号和密码可能被截获'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(GlassConfirmation),
+          matching: find.text('取消'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已取消同步'), findsOneWidget);
+      expect(
+        app.preferences.getKeys().where((key) => key.startsWith('webdav/')),
+        isEmpty,
+      );
+      await tester.tap(find.text('iCloud'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('WebDAV'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+      expect(find.text('已取消同步'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a local edit invalidates confirmation and a localized retry gets a fresh preview',
+    (tester) async {
+      final calls = <String>[];
+      final app = await _open(tester, (call) async {
+        if (call.method == 'googleConfigured') return true;
+        calls.add(call.method);
+        return {'account': 'synthetic'};
+      }, english: true);
+      await tester.tap(find.text('Preview and upload'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm upload?'), findsOneWidget);
+      expect(
+        find.text('Replace 0 cloud connections with 0 local connections.'),
+        findsOneWidget,
+      );
+      await app.setSetting('themeMode', 'dark');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      final error = find.text('Local settings changed. Please preview again');
+      expect(error, findsOneWidget);
+      expect(calls, ['read']);
+
+      await tester.tap(find.text('Preview and upload'));
+      await tester.pumpAndSettle();
+      expect(error, findsNothing);
+      expect(find.text('Confirm upload?'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Sync canceled'), findsOneWidget);
+      expect(calls, ['read', 'read']);
+    },
+  );
+
+  testWidgets(
+    'only the confirmed revision is written and a stale cancel cannot interrupt saving',
+    (tester) async {
+      final read = Completer<Object?>();
+      final saving = Completer<void>();
+      final writes = <MethodCall>[];
+      final app = await _open(tester, (call) async {
+        if (call.method == 'googleConfigured') return true;
+        if (call.method == 'read') return read.future;
+        writes.add(call);
+        await saving.future;
+        return null;
+      });
+      await tester.tap(find.text('预览并上传'));
+      await tester.pump();
+      final cancel = _action(tester, '取消').onPressed!;
+      read.complete({'account': 'synthetic', 'tag': 'previewed'});
+      await tester.pumpAndSettle();
+      expect(find.text('将使用本机 0 个连接覆盖云端 0 个连接。'), findsOneWidget);
+      expect(find.text('将加密备份代理类型、地址和开关状态。'), findsNothing);
+      expect(writes, isEmpty);
+      await tester.tap(find.text('确认'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _waitUntil(tester, () => writes.isNotEmpty);
+      final write = writes.single;
+      expect(write.method, 'write');
+      expect(write.arguments['account'], 'synthetic');
+      expect(write.arguments['tag'], 'previewed');
+      expect(write.arguments['body'], isNot(contains(_passphrase)));
+      expect(find.text('取消'), findsNothing);
+      cancel();
+      await tester.pump();
+      expect(_action(tester, '预览并恢复').onPressed, isNull);
+      expect(find.text('正在加密并上传…'), findsOneWidget);
+      saving.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('加密配置已上传'), findsOneWidget);
+      expect(app.preferences.getKeys(), {'cloudBackup/provider'});
+    },
+  );
+
+  testWidgets(
+    'declining HTTP after restore preview leaves local servers and settings unchanged',
+    (tester) async {
+      final app = await _previewRestore(tester, 'http://127.0.0.1:5277');
+      await tester.tap(find.text('确认'));
+      await tester.pumpAndSettle();
+      expect(find.text('继续使用 HTTP'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('已取消同步'), findsOneWidget);
+      expect(app.servers, isEmpty);
+      expect(app.text('themeMode'), 'system');
+      expect(_action(tester, '预览并恢复').focusNode!.hasPrimaryFocus, isTrue);
+    },
+  );
+
+  testWidgets(
+    'a confirmed restore keeps a blocked connection offline and removes obsolete warnings',
+    (tester) async {
+      final app = await _previewRestore(
+        tester,
+        'http://offline.example.invalid',
+      );
+      expect(find.textContaining('受限的 HTTP 连接会保留为离线配置'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('继续使用 HTTP'), findsNothing);
+      expect(app.servers.single.blockedHttp, isTrue);
+      expect(app.text('themeMode'), 'dark');
+      expect(find.text('服务器连接和设置已恢复'), findsOneWidget);
+      expect(
+        tester.widget<InlineStatus>(find.byType(InlineStatus)).kind,
+        StatusKind.info,
+      );
+      final failure = find.textContaining('未能验证媒体库');
+      expect(failure, findsOneWidget);
+      expect(_action(tester, '预览并恢复').focusNode!.hasPrimaryFocus, isTrue);
+      await app.saveServers([]);
+      await tester.pumpAndSettle();
+      expect(failure, findsNothing);
+    },
+  );
+}
