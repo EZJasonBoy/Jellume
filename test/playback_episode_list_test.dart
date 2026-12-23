@@ -154,6 +154,33 @@ void main() {
   });
 
   test(
+    'empty playback season fields keep the queue season and current progress',
+    () {
+      final indexed = _episode(2, data: {'SeasonId': 's2'});
+      final queue = PlaybackQueue(FixtureApi(), indexed, [
+        _episode(1, data: {'ParentId': 'other-season'}),
+        indexed,
+        _episode(3, data: {'SeasonId': 's2'}),
+      ]);
+      addTearDown(queue.dispose);
+      for (final empty in [null, '']) {
+        final playing = _episode(
+          2,
+          data: {
+            'SeasonId': empty,
+            'ParentId': 'show',
+            'UserData': {'PlaybackPositionTicks': 123},
+          },
+        );
+        final visible = queue.seasonEpisodes(playing);
+        expect(visible.map((e) => e.id), ['ep-2', 'ep-3']);
+        expect(visible.first.positionTicks, 123);
+        expect(playing.seasonId, isEmpty);
+      }
+    },
+  );
+
+  test(
     'specials, missing season fields and single-episode seasons stay isolated',
     () {
       final current = _episode(2, season: null);

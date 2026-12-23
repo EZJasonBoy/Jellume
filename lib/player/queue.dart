@@ -27,7 +27,10 @@ class PlaybackQueue extends ChangeNotifier {
     final current = indexed == null || identical(playing, indexed)
         ? playing
         : MediaItem({...indexed.data, ...playing.data});
-    final season = current.seasonId;
+    // The merged record may have no season, even when the queue knows it
+    // from the series' season list. Prefer any actual ID or parent.
+    final resolved = current.seasonId;
+    final season = resolved.isEmpty ? indexed?.seasonId ?? '' : resolved;
     final number = current.seasonNumber;
     final episodes = <String, MediaItem>{};
     for (final item in items) {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/continuation.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/queue.dart';
 import 'package:jellume/ui/detail_episodes.dart';
@@ -338,9 +339,10 @@ void main() {
       final unlisted = _episode(2, 25, {'ParentId': 'other-season'});
       final byNumber = _episode(2, 26, {'ParentId': 'show'});
       final exact = _episode(2, 27, {'SeasonId': 's2', 'ParentId': 's1'});
+      final nextSeason = _episode(3, 1);
       api.catalog
         ..clear()
-        ..addAll([unlisted, byNumber, exact]);
+        ..addAll([unlisted, byNumber, exact, nextSeason]);
       episodes.load();
       await episodes.pending;
       // Automatic navigation still falls back to the first numbered season.
@@ -349,11 +351,53 @@ void main() {
 
       episodes.selectSeason('s2');
       await episodes.pending;
-      expect(episodes.target, same(byNumber));
-      final queue = PlaybackQueue(api, exact, episodes.queueFor(exact));
+      final target = episodes.target!;
+      expect(target, same(byNumber));
+      app.updateUserData(fixtureServer, target, {'PlaybackPositionTicks': 100});
+      final queue = PlaybackQueue(api, target, episodes.queueFor(target));
       addTearDown(queue.dispose);
-      expect(queue.seasonEpisodes(exact), [byNumber, exact]);
-      expect(queue.items, [unlisted, byNumber, exact]);
+      await queue.load();
+      final visible = queue.seasonEpisodes(target);
+      expect(visible.map((e) => e.id), [byNumber.id, exact.id]);
+      expect(app.current(fixtureServer, visible.first).positionTicks, 100);
+      expect(byNumber.seasonId, isEmpty);
+      final projected = queue.items[1];
+      expect(projected.data, same(byNumber.data));
+      expect(projected.seasonId, 's2');
+      expect(queue.items, [unlisted, projected, exact, nextSeason]);
+      expect(queue.adjacent(-1), same(unlisted));
+      expect(queue.adjacent(1), same(exact));
+      expect(queue.seasonEpisodes(unlisted), [unlisted]);
+      queue.select(exact);
+      expect(queue.seasonEpisodes(exact), [projected, exact]);
+      expect(queue.adjacent(1), same(nextSeason));
+      expect(nextEpisode(queue.items, exact), same(nextSeason));
+      expect(api.lookups, hasLength(1));
+    },
+  );
+
+  test(
+    'a full episode parent supersedes a season inferred from a complete shelf',
+    () async {
+      app.settings['smartContinuation'] = false;
+      final byNumber = _episode(2, 1);
+      final other = _episode(2, 2, {'ParentId': 'other-season'});
+      final exact = _episode(2, 3, {'SeasonId': 's2'});
+      api.page = Completer<MediaPage>()
+        ..complete(MediaPage([byNumber, other, exact], 3));
+      episodes.selectSeason('s2');
+      await episodes.pending;
+      final target = episodes.target!;
+      final queue = PlaybackQueue(api, target, episodes.queueFor(target));
+      addTearDown(queue.dispose);
+      expect(queue.seasonEpisodes(target).map((e) => e.id), [
+        target.id,
+        exact.id,
+      ]);
+      final full = _episode(2, 1, {'ParentId': 'other-season'});
+      expect(queue.seasonEpisodes(full).map((e) => e.id), [full.id, other.id]);
+      expect(episodes.pager!.items, [byNumber, other, exact]);
+      expect(byNumber.seasonId, isEmpty);
     },
   );
 
@@ -379,6 +423,7 @@ void main() {
       model.selectSeason('s2');
       await model.pending;
       expect(model.target, same(exact));
+      expect(model.queueFor(exact), [numbered, exact, unnumbered]);
       model.selectSeason('s3');
       await model.pending;
       expect(model.target, same(unnumbered));

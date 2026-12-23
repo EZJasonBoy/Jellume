@@ -229,12 +229,18 @@ class DetailEpisodes extends ChangeNotifier {
       _seasonsById[episode.parentId] ??
       _seasonsByNumber[episode.seasonNumber]?.first;
 
-  bool _inSelectedSeason(MediaItem episode) {
-    final id = episode.seasonId;
-    if (id.isNotEmpty) return id == _season.id;
-    return _seasonsByNumber[episode.seasonNumber]?.singleOrNull?.id ==
-        _season.id;
+  String? _inferredSeasonId(MediaItem episode) {
+    if (episode.seasonId.isNotEmpty ||
+        !episode.isEpisode ||
+        episode.seriesId != _seriesId) {
+      return null;
+    }
+    return _seasonsByNumber[episode.seasonNumber]?.singleOrNull?.id;
   }
+
+  bool _inSelectedSeason(MediaItem episode) =>
+      episode.seasonId == _season.id ||
+      _inferredSeasonId(episode) == _season.id;
 
   // Compare projected progress, but pass the raw server record to playback.
   MediaItem? _choose(Iterable<MediaItem> items) {
@@ -254,7 +260,7 @@ class DetailEpisodes extends ChangeNotifier {
         items.firstOrNull;
   }
 
-  List<MediaItem> queueFor(MediaItem item) {
+  List<MediaItem> _queueSource(MediaItem item) {
     final series = _series;
     if (item.isEpisode &&
         _smart &&
@@ -266,10 +272,36 @@ class DetailEpisodes extends ChangeNotifier {
     return pager != null && pager.complete ? pager.items : const [];
   }
 
+  List<MediaItem> queueFor(MediaItem item) {
+    final items = _queueSource(item);
+    // A number-only queue already groups correctly. In a mixed queue, carry
+    // the same unambiguous season as manual selection into the player.
+    if (item.seasonId.isEmpty && items.every((e) => e.seasonId.isEmpty)) {
+      return items;
+    }
+    return [
+      for (final episode in items)
+        if (_inferredSeasonId(episode) case final id?)
+          _QueueEpisode(episode, id)
+        else
+          episode,
+    ];
+  }
+
   @override
   void dispose() {
     _scope.cancel();
     _pager?.dispose();
     super.dispose();
   }
+}
+
+// Keep inferred IDs out of the server data. A later full episode record may
+// supply a real season parent, which takes precedence over this fallback.
+class _QueueEpisode extends MediaItem {
+  _QueueEpisode(MediaItem episode, this.seasonId)
+    : super(episode.data, latestWatchedEpisode: episode.latestWatchedEpisode);
+
+  @override
+  final String seasonId;
 }
