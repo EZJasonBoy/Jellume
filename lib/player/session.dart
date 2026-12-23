@@ -188,6 +188,7 @@ class PlaybackSession extends ChangeNotifier {
   int? bitrate;
   int _generation = 0;
   int get mediaGeneration => _generation;
+  bool get recoveringVideo => _diagnostic.recovering;
   TvPlaybackPlan? _tvPlan;
   StrmRoute? _tvStrmRoute;
   String? _tvFailureDetail;

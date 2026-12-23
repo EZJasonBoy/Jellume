@@ -67,18 +67,25 @@ class PlaybackMenus {
     required List<_MenuChoice<T>> Function(BuildContext) choices,
     required bool Function(T) selected,
     required Future<void> Function(T) select,
+    bool waitForTracks = false,
   }) {
-    final account = session.app.active;
     var displayed = <_MenuChoice<T>>[];
     ({int generation, int checked})? previous;
     var rows = const Column(mainAxisSize: MainAxisSize.min);
 
+    bool waitingForDecoder() {
+      if (session.recoveringVideo) return true;
+      if (!waitForTracks) return false;
+      // mpv can accept open() before it publishes the first track list.
+      final state = session.player.state;
+      return !state.completed && state.tracks == const Tracks();
+    }
+
     Widget build(BuildContext sheet, Widget? _) {
-      // The decoder can temporarily clear all tracks. Keep focus and scroll
-      // on the old rows until the replacement is ready, without allowing taps.
-      if (session.closed ||
-          session.app.active != account ||
-          (!session.ready && previous != null)) {
+      // An in-place mpv retry keeps the generation and ready flag but can
+      // briefly expose only Auto and Disable. Keep the focused row mounted.
+      if (!_currentSession(session) ||
+          (previous != null && (!session.ready || waitingForDecoder()))) {
         return rows;
       }
       final options = choices(sheet);
@@ -88,10 +95,12 @@ class PlaybackMenus {
       );
       final sameOptions = listEquals(displayed, options);
       if (sameOptions && state == previous) return rows;
+      if (!sameOptions) _keepChoiceVisible(sheet, displayed, options);
 
-      final current = _mediaGuard(session, requireReady: true);
+      final current = _mediaGuard(session);
       void choose(int index) {
         if (!current() ||
+            waitingForDecoder() ||
             !identical(displayed, options) ||
             !sheet.mounted ||
             ModalRoute.of(sheet)?.isCurrent != true) {
@@ -100,15 +109,10 @@ class PlaybackMenus {
         // The track list may have changed before the next frame.
         final live = choices(sheet).elementAtOrNull(index);
         if (live == null || live != options[index]) return;
-        Future<void>.sync(() => select(live.value)).catchError((Object error) {
-          if (context.mounted && current()) {
-            toast(context, readableError(error, context.strings));
-          }
-        });
+        _applyChoice(live.value, select, current);
         Navigator.pop(sheet);
       }
 
-      if (!sameOptions) _keepChoiceVisible(sheet, displayed, options);
       displayed = options;
       previous = state;
       return rows = Column(
@@ -129,6 +133,20 @@ class PlaybackMenus {
     menu(title, [
       ListenableBuilder(listenable: session, builder: build),
     ], trigger);
+  }
+
+  Future<void> _applyChoice<T>(
+    T value,
+    Future<void> Function(T) select,
+    bool Function() current,
+  ) async {
+    try {
+      await select(value);
+    } catch (error) {
+      if (context.mounted && current()) {
+        toast(context, readableError(error, context.strings));
+      }
+    }
   }
 
   // A replacement row must cancel an in-flight tap, but TV focus follows
@@ -180,6 +198,7 @@ class PlaybackMenus {
   void audio([BuildContext? trigger]) => _selectionMenu<AudioTrack>(
     context.tr('音轨'),
     trigger,
+    waitForTracks: session.androidTvDisplay != null,
     choices: (sheet) => [
       for (final track in session.audioTracks)
         (
@@ -313,16 +332,16 @@ class PlaybackMenus {
     }
   }
 
-  bool Function() _mediaGuard(PlaybackSession s, {bool requireReady = false}) {
-    final account = s.app.active;
+  bool _currentSession(PlaybackSession s) =>
+      context.mounted &&
+      isCurrent() &&
+      !s.closed &&
+      s.server.sameLogin(s.app.active);
+
+  bool Function() _mediaGuard(PlaybackSession s) {
     final generation = s.mediaGeneration;
     return () =>
-        context.mounted &&
-        isCurrent() &&
-        !s.closed &&
-        (!requireReady || s.ready) &&
-        s.app.active == account &&
-        s.mediaGeneration == generation;
+        _currentSession(s) && s.ready && s.mediaGeneration == generation;
   }
 
   Future<void> _searchSubtitles(
@@ -330,7 +349,7 @@ class PlaybackMenus {
     StateSetter update,
     BuildContext trigger,
   ) async {
-    final current = _mediaGuard(session, requireReady: true);
+    final current = _mediaGuard(session);
     SubtitleDownload? selected;
     await menu(sheet.tr('搜索字幕'), [
       SubtitleSearch(
@@ -351,7 +370,7 @@ class PlaybackMenus {
 
   Future<void> _importLocal(BuildContext sheet, StateSetter update) async {
     final s = session;
-    final current = _mediaGuard(s, requireReady: true);
+    final current = _mediaGuard(s);
     // Android's MIME map can omit SUP. Filter the selected extension on TVs.
     const text = ['srt', 'ass', 'ssa', 'vtt'];
     final androidTv = s.androidTvDisplay != null;
@@ -422,7 +441,7 @@ class PlaybackMenus {
     Future<void> Function() select,
   ) async {
     if (subtitleLoading || !sheetContext.mounted) return;
-    final current = _mediaGuard(s, requireReady: true);
+    final current = _mediaGuard(s);
     // Search and file selection can return after this sheet has been covered
     // or dismissed. Only the original route may start or finish the choice.
     final route = ModalRoute.of(sheetContext);

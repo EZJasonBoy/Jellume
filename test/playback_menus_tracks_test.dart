@@ -20,7 +20,7 @@ import 'support/fixture_api.dart';
 
 // Use the real selectRate extension and an Apple TV player without a decoder.
 class _RateSession extends PlaybackSession {
-  _RateSession(AppState app)
+  _RateSession(AppState app, {super.androidTvDisplay})
     : super(
         app: app,
         server: fixtureServer,
@@ -30,11 +30,13 @@ class _RateSession extends PlaybackSession {
 
   @override
   int mediaGeneration = 0;
+  @override
+  bool recoveringVideo = false;
 }
 
 class _Player extends Fake implements Player {
   @override
-  final state = const PlayerState(
+  var state = const PlayerState(
     track: Track(subtitle: SubtitleTrack('1', null, null)),
     tracks: Tracks(
       subtitle: [
@@ -50,18 +52,22 @@ class _Player extends Fake implements Player {
 
 class _App extends Fake implements AppState {
   @override
-  Server? active = Server.fromJson({'id': 'first'});
+  Server? active = fixtureServer;
 }
 
 class _Session extends ChangeNotifier with Fake implements PlaybackSession {
   @override
   final _App app = _App();
   @override
-  final player = _Player();
+  final server = fixtureServer;
+  @override
+  final _Player player = _Player();
   @override
   final item = MediaItem({'Name': 'Example'});
   @override
-  bool closed = false, ready = true;
+  bool closed = false, ready = true, recoveringVideo = false;
+  @override
+  Size? androidTvDisplay;
   @override
   int mediaGeneration = 0;
   @override
@@ -171,7 +177,8 @@ void main() {
     bool tv = false,
     bool audio = false,
   }) async {
-    session = _Session();
+    session = _Session()
+      ..androidTvDisplay = tv ? tester.view.physicalSize : null;
     addTearDown(session.dispose);
     menus = await mount(tester, session, tv: tv);
     if (audio) {
@@ -189,6 +196,31 @@ void main() {
     final tv = tester.widget<TvMode>(find.byType(TvMode));
     await tester.sendKeyEvent(key, platform: tv.appleTv ? 'ios' : 'android');
     await tester.pumpAndSettle();
+  }
+
+  Future<FocusNode> focusAudioTrack(WidgetTester tester) async {
+    await open(tester, audio: true, tv: true);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    return FocusManager.instance.primaryFocus!;
+  }
+
+  Future<_RateSession> openSpeeds(
+    WidgetTester tester, {
+    bool appleTv = false,
+  }) async {
+    SharedPreferences.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    addTearDown(app.dispose);
+    final playback = _RateSession(
+      app,
+      androidTvDisplay: appleTv ? null : tester.view.physicalSize,
+    )..ready = true;
+    addTearDown(playback.dispose);
+    menus = await mount(tester, playback, tv: true, appleTv: appleTv);
+    menus.speeds();
+    await tester.pumpAndSettle();
+    return playback;
   }
 
   testWidgets(
@@ -220,7 +252,10 @@ void main() {
 
     menus.speeds();
     await tester.pumpAndSettle();
-    session.app.active = Server.fromJson({'id': 'second'});
+    session.app.active = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'userId': 'another-user',
+    });
     await tester.tap(find.text('1.25×'));
     await tester.pumpAndSettle();
     expect(find.text('1.25×'), findsOneWidget);
@@ -233,16 +268,120 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
+  testWidgets('a server rename keeps the open audio menu usable', (
+    tester,
+  ) async {
+    await open(tester, audio: true);
+    session.app.active = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'name': 'Renamed',
+    });
+    session.audioTrackId = 'auto';
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(row(tester, 'Auto select').trailing, isNotNull);
+    session.app.active = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'name': 'Renamed again',
+    });
+    await tester.tap(find.text('Audio track 3'));
+    await tester.pumpAndSettle();
+    expect(session.choices, ['3']);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('Android TV keeps audio focus during an in-place video retry', (
+    tester,
+  ) async {
+    final focus = await focusAudioTrack(tester);
+    final selected = row(tester, 'Audio track 3');
+    final tracks = session.audioTracks;
+
+    // mpv clears the tracks without changing readiness or media generation.
+    session.recoveringVideo = true;
+    session.audioTracks = const Tracks().audio;
+    session.audioTrackId = 'auto';
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(row(tester, 'Audio track 3'), same(selected));
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    await press(tester, LogicalKeyboardKey.select);
+    await tester.tap(find.text('Disable audio'));
+    await tester.pumpAndSettle();
+    expect(session.choices, isEmpty);
+
+    session.audioTracks = tracks;
+    session.audioTrackId = '3';
+    session.notifyListeners();
+    await press(tester, LogicalKeyboardKey.select);
+    expect(session.choices, isEmpty);
+    session.recoveringVideo = false;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    await press(tester, LogicalKeyboardKey.select);
+    expect(session.choices, ['3']);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('Android TV waits for track events after mpv accepts a reopen', (
+    tester,
+  ) async {
+    final focus = await focusAudioTrack(tester);
+    final tracks = session.audioTracks;
+
+    // A fast reopen can finish between frames. No tracks have arrived yet.
+    session.player.state = const PlayerState();
+    session.audioTracks = session.player.state.tracks.audio;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Audio track 3'), findsOneWidget);
+    await tester.tap(find.text('Disable audio'));
+    expect(session.choices, isEmpty);
+
+    session.player.state = PlayerState(tracks: Tracks(audio: tracks));
+    session.audioTracks = tracks;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    await tester.tap(find.text('Audio track 3'));
+    await tester.pumpAndSettle();
+    expect(session.choices, ['3']);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('Android TV accepts a video-only track list', (tester) async {
+    await focusAudioTrack(tester);
+    session.player.state = const PlayerState(
+      tracks: Tracks(video: [VideoTrack('1', null, null)]),
+    );
+    session.audioTracks = session.player.state.tracks.audio;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Audio track 3'), findsNothing);
+    await tester.tap(find.text('Auto select'));
+    await tester.pumpAndSettle();
+    expect(session.choices, ['auto']);
+  });
+
+  testWidgets('Android TV speed is available as soon as the retry ends', (
+    tester,
+  ) async {
+    final playback = await openSpeeds(tester);
+    expect(playback.player.state.tracks, const Tracks());
+    playback.recoveringVideo = true;
+    await press(tester, LogicalKeyboardKey.select);
+    expect(playback.player.state.rate, 1);
+    playback.recoveringVideo = false;
+    await press(tester, LogicalKeyboardKey.select);
+    expect(playback.player.state.rate, .5);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
   testWidgets('TV speed selection survives a decoder restart in place', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
-    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
-    final playback = _RateSession(app)..ready = true;
-    addTearDown(app.dispose);
-    menus = await mount(tester, playback, appleTv: true);
-    menus.speeds();
-    await tester.pumpAndSettle();
+    final playback = await openSpeeds(tester, appleTv: true);
     await press(tester, LogicalKeyboardKey.arrowDown);
     final focus = FocusManager.instance.primaryFocus;
     final old = row(tester, '0.75×');
@@ -267,8 +406,6 @@ void main() {
     expect(playback.player.state.rate, .75);
     expect(find.byType(ListTile), findsNothing);
     expect(find.byType(SnackBar), findsNothing);
-    playback.dispose();
-    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -332,9 +469,7 @@ void main() {
   testWidgets('TV focus falls back to a nearby track when a track disappears', (
     tester,
   ) async {
-    await open(tester, audio: true, tv: true);
-    await press(tester, LogicalKeyboardKey.arrowDown);
-    await press(tester, LogicalKeyboardKey.arrowDown);
+    await focusAudioTrack(tester);
     session.audioTracks = [const AudioTrack('av:1', 'New track', null)];
     session.mediaGeneration++;
     session.notifyListeners();
