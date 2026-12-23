@@ -20,8 +20,7 @@ typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
 class MediaRelay {
   final TvDiskCache? _cache;
   final HlsRoutes? _hls;
-  int? _remainingBytes;
-  int? _sampleSize;
+  final _SamplingBudget? _sampling;
 
   MediaRelay.sampling(
     MediaApi api,
@@ -38,7 +37,7 @@ class MediaRelay {
          null,
          null,
          const Duration(seconds: 5),
-         byteLimit,
+         _SamplingBudget(byteLimit),
        );
   final MediaApi api;
   final Uri source;
@@ -65,6 +64,8 @@ class MediaRelay {
   final MediaRangeObserver? _inspectRange;
   final MatroskaDolbyVision? _dolby;
   int _gets = 0, _heads = 0, _denied = 0;
+  int get _requestCount => _gets + _heads;
+  bool get _traceRequests => _requestCount <= 5;
   int? _httpStatus;
   String? _transportError;
   String get upstreamStatus =>
@@ -145,7 +146,7 @@ class MediaRelay {
     this.onDiagnostic,
     this._cache,
     this._rangeIdleTimeout,
-    this._remainingBytes, {
+    this._sampling, {
     bool hls = false,
     StrmPlayback? strm,
     this._inspectRange,
@@ -201,229 +202,60 @@ class MediaRelay {
 
   void addResponseHeaders(HttpRequest incoming) {}
 
+  _RelayRequest? _admit(HttpRequest incoming) {
+    late final child = _hls?[incoming.uri.path];
+    if (_closed ||
+        incoming.connectionInfo?.remoteAddress.address != _peer ||
+        incoming.uri.hasQuery ||
+        !const {'GET', 'HEAD'}.contains(incoming.method) ||
+        (incoming.uri.path != path && child == null)) {
+      if (!_closed && incoming.uri.path == path) _denied++;
+      incoming.response.statusCode = HttpStatus.notFound;
+      return null;
+    }
+    if (incoming.method == 'GET') {
+      _gets++;
+    } else {
+      _heads++;
+    }
+    if (_traceRequests) onDiagnostic?.call('relay-request $diagnostic');
+    if (_clients.length >= 8) {
+      incoming.response.statusCode = HttpStatus.serviceUnavailable;
+      return null;
+    }
+    return _RelayRequest(
+      incoming,
+      child?.uri,
+      playlist: _hls != null && (child?.playlist ?? true),
+    );
+  }
+
   Future<void> _serve(HttpRequest incoming) async {
     final out = incoming.response;
     final revision = _dolby?.revision;
-    MediaConnection? upstream;
-    var downstreamClosed = false;
+    _RelayRequest? request;
     try {
-      if (_closed ||
-          incoming.connectionInfo?.remoteAddress.address != _peer ||
-          incoming.uri.hasQuery ||
-          !{'GET', 'HEAD'}.contains(incoming.method)) {
-        if (!_closed && incoming.uri.path == path) _denied++;
-        out.statusCode = HttpStatus.notFound;
-        return;
-      }
-      final child = _hls?[incoming.uri.path];
-      if (incoming.uri.path != path && child == null) {
-        out.statusCode = HttpStatus.notFound;
-        return;
-      }
-      if (incoming.method == 'GET') {
-        _gets++;
-      } else {
-        _heads++;
-      }
-      if (_gets + _heads <= 5) onDiagnostic?.call('relay-request $diagnostic');
-      if (_clients.length >= 8) {
-        out.statusCode = HttpStatus.serviceUnavailable;
-        return;
-      }
-      final client = upstream = MediaConnection();
+      request = _admit(incoming);
+      if (request == null) return;
+      final client = request.client;
       _clients.add(client);
+      // A seek can disconnect the player before the upstream sends headers.
       unawaited(
-        out.done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
-          downstreamClosed = true;
-          client.close();
-        }),
+        out.done
+            .then<void>((_) {}, onError: (Object _) {})
+            .whenComplete(client.close),
       );
-      if (_cache != null && _hls == null && incoming.method == 'GET') {
-        final served = await _cache.serve(
-          incoming,
-          (connection, range) => _openMedia(connection, incoming, range),
-          mime,
-        );
-        if (served != null) {
-          if (served.cursor < served.stop) {
-            // Disk eviction during playback: resume from the first unsent byte.
-            final rest = await _openMedia(
-              client,
-              incoming,
-              'bytes=${served.cursor}-${served.stop - 1}',
-            );
-            if (rest.statusCode != 206 ||
-                !(rest.headers.value('content-range') ?? '').startsWith(
-                  'bytes ${served.cursor}-${served.stop - 1}/',
-                )) {
-              throw const HttpException('Invalid continuation');
-            }
-            await out.addStream(rest.timeout(const Duration(seconds: 30)));
-          }
-          if (!firstRead.isCompleted) firstRead.complete();
-          return;
-        }
-      }
-      final sampling = _remainingBytes != null;
-      final range = incoming.headers.value('range') ?? 'bytes=0-';
-      final requested = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(range);
-      if (sampling &&
-          (requested == null || _remainingBytes! <= 0 || _gets + _heads > 64)) {
-        out.statusCode = HttpStatus.badRequest;
+      if (_cache != null &&
+          _hls == null &&
+          request.isGet &&
+          await _serveCached(request, _cache)) {
         return;
       }
-      final dolby = _dolby;
-      // A bounded probe may end in the middle of an RPU. Read through the
-      // enclosing block, then stop the upstream subscription at the boundary.
-      final requestedEnd =
-          dolby != null &&
-              dolby.mode != DolbyVisionMode.original &&
-              incoming.method == 'GET' &&
-              requested != null
-          ? int.tryParse(requested[2]!)
-          : null;
-      final response = await _openMedia(
-        client,
-        incoming,
-        requestedEnd != null
-            ? 'bytes=${requested![1]}-'
-            : (sampling ? range : null),
-      );
-      if (_hls != null &&
-          (child?.playlist ?? true) &&
-          response.statusCode == 200) {
-        out.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
-        if (incoming.method == 'GET') {
-          final data = await _hls.rewrite(
-            response.raw,
-            response.uri,
-            _path,
-            api.mediaResourceTarget,
-          );
-          out.contentLength = data.length;
-          out.add(data);
-        }
-        return;
-      }
-      if (sampling) {
-        final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-            .firstMatch(response.headers.value('content-range') ?? '');
-        if (response.statusCode != 206 ||
-            bounds == null ||
-            bounds[1] != requested![1] ||
-            response.headers.value('content-encoding') != null) {
-          throw const FormatException();
-        }
-        final size = int.parse(bounds[3]!);
-        _sampleSize ??= size;
-        final end = int.parse(bounds[2]!);
-        final expected = int.tryParse(requested[2]!) ?? size - 1;
-        if (size != _sampleSize ||
-            end != (expected < size ? expected : size - 1) ||
-            end < int.parse(bounds[1]!) ||
-            response.contentLength != end - int.parse(bounds[1]!) + 1) {
-          throw const FormatException();
-        }
-      }
-      if (_gets + _heads <= 5 || response.statusCode >= 400) {
-        onDiagnostic?.call('relay-response $diagnostic');
-      }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        out.statusCode = response.statusCode;
-        return;
-      }
-      if (!{200, 206, 416}.contains(response.statusCode) ||
-          _isPlaylist(response) ||
-          (_hls != null && (child?.playlist ?? true))) {
-        out.statusCode = HttpStatus.badGateway;
-        return;
-      }
-      out.statusCode = response.statusCode;
-      if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
-        final bounds = response.headers.value('content-range');
-        if (bounds != null) out.headers.set('content-range', bounds);
-        return;
-      }
-      for (final key in [
-        'content-type',
-        'content-length',
-        'content-range',
-        'accept-ranges',
-      ]) {
-        final value = response.headers.value(key);
-        if (value != null) out.headers.set(key, value);
-      }
-      int? limit;
-      if (requestedEnd != null && response.statusCode == 206) {
-        final actual = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-            .firstMatch(response.headers.value('content-range') ?? '');
-        if (actual == null || actual[1] != requested![1]) {
-          throw const HttpException('Invalid original media range');
-        }
-        final start = int.parse(actual[1]!);
-        if (requestedEnd < start) throw const FormatException();
-        if (requestedEnd < int.parse(actual[2]!)) {
-          limit = requestedEnd - start + 1;
-          out.contentLength = limit;
-          out.headers.set(
-            'content-range',
-            'bytes $start-$requestedEnd/${actual[3]}',
-          );
-        }
-      }
-      if (_hls == null &&
-          (out.headers.contentType == null ||
-              out.headers.contentType?.mimeType ==
-                  'application/octet-stream')) {
-        out.headers.set('Content-Type', mime);
-      }
-      addResponseHeaders(incoming);
-      if (incoming.method == 'GET') {
-        // A local seek closes the downstream connection early. Keep sampling
-        // on the direct stream so cancellation reaches the HTTP subscription.
-        final bytes = sampling
-            ? response.timeout(_rangeIdleTimeout)
-            : _mediaBytes(client, incoming, response, () => downstreamClosed);
-        final offset = dolby == null && _inspectRange == null
-            ? null
-            : _responseOffset(response);
-        final inspect = offset == null ? null : _inspectRange?.call(offset);
-        var stream = rejectNestedPlaylist(bytes);
-        if (dolby != null) {
-          if (dolby.revision != revision ||
-              (offset == null && dolby.mode != DolbyVisionMode.original)) {
-            throw const HttpException('Stale or invalid media range');
-          }
-          if (offset != null) {
-            stream = dolby.transform(
-              stream,
-              offset,
-              cancelled: () =>
-                  downstreamClosed ||
-                  _closed ||
-                  incoming.connectionInfo == null,
-            );
-          }
-          if (limit != null) stream = _takeBytes(stream, limit);
-        }
-        await out.addStream(
-          stream.map((chunk) {
-            if (sampling) {
-              _remainingBytes = _remainingBytes! - chunk.length;
-              if (_remainingBytes! < 0) throw const FormatException();
-            }
-            if (chunk.isNotEmpty && !firstRead.isCompleted) {
-              firstRead.complete();
-            }
-            inspect?.call(chunk);
-            return chunk;
-          }),
-        );
-      }
+      await _serveUpstream(request, revision);
     } catch (error) {
       // A seek or decoder teardown also cancels the upstream socket.
       if (!_closed &&
-          !downstreamClosed &&
+          request?.client.closed != true &&
           revision == _dolby?.revision &&
           error is! Cancelled &&
           error is! DolbyVisionFormatException) {
@@ -446,9 +278,174 @@ class MediaRelay {
       } catch (_) {
         /* renderer disconnected */
       }
-      upstream?.close();
-      _clients.remove(upstream);
+      request?.client.close();
+      _clients.remove(request?.client);
     }
+  }
+
+  Future<bool> _serveCached(_RelayRequest request, TvDiskCache cache) async {
+    final served = await cache.serve(
+      request.incoming,
+      (connection, range) =>
+          _openMedia(request, range, cacheClient: connection),
+      mime,
+    );
+    if (served == null) return false;
+    if (served.cursor < served.stop) {
+      // Resume from the first unsent byte if the disk cache was evicted.
+      final suffix = '${served.cursor}-${served.stop - 1}';
+      final rest = await _openMedia(request, 'bytes=$suffix');
+      final bounds = rest.headers.value('content-range') ?? '';
+      if (rest.statusCode != 206 || !bounds.startsWith('bytes $suffix/')) {
+        throw const HttpException('Invalid continuation');
+      }
+      await request.out.addStream(rest.timeout(const Duration(seconds: 30)));
+    }
+    if (!firstRead.isCompleted) firstRead.complete();
+    return true;
+  }
+
+  Future<void> _serveUpstream(_RelayRequest request, int? revision) async {
+    final sampling = _sampling;
+    final header =
+        request.incoming.headers.value('range') ??
+        (sampling == null ? null : 'bytes=0-');
+    final range = _parseRange(header);
+    if (sampling != null &&
+        (range == null || !sampling.allows(_requestCount))) {
+      request.out.statusCode = HttpStatus.badRequest;
+      return;
+    }
+
+    // A bounded probe may end inside an RPU. Convert the enclosing block
+    // before clipping the output to the player's requested end.
+    final converting =
+        _dolby != null && _dolby.mode != DolbyVisionMode.original;
+    final readAhead = converting && request.isGet && range?.end != null
+        ? range
+        : null;
+    final response = await _openMedia(
+      request,
+      readAhead == null ? header : 'bytes=${readAhead.start}-',
+    );
+    if (request.playlist && response.statusCode == HttpStatus.ok) {
+      await _servePlaylist(request, response);
+      return;
+    }
+
+    sampling?.validate(range!, response);
+    if (_traceRequests || response.statusCode >= 400) {
+      onDiagnostic?.call('relay-response $diagnostic');
+    }
+    final out = request.out;
+    final status = _mediaStatus(response, playlist: request.playlist);
+    out.statusCode = status;
+    if (status == HttpStatus.requestedRangeNotSatisfiable) {
+      final bounds = response.headers.value('content-range');
+      if (bounds != null) out.headers.set('content-range', bounds);
+    }
+    if (status != HttpStatus.ok && status != HttpStatus.partialContent) return;
+
+    final limit = _writeHeaders(request, response, readAhead);
+    if (request.isGet) {
+      await out.addStream(
+        _mediaBody(request, response, revision: revision, limit: limit),
+      );
+    }
+  }
+
+  Future<void> _servePlaylist(
+    _RelayRequest request,
+    MediaResponse response,
+  ) async {
+    final out = request.out;
+    out.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
+    if (!request.isGet) return;
+    final data = await _hls!.rewrite(
+      response.raw,
+      response.uri,
+      _path,
+      api.mediaResourceTarget,
+    );
+    out.contentLength = data.length;
+    out.add(data);
+  }
+
+  // A playlist outside the HLS rewrite path must never pass as media.
+  static int _mediaStatus(MediaResponse response, {required bool playlist}) {
+    final status = response.statusCode;
+    return switch (status) {
+      401 || 403 => status,
+      200 || 206 || 416 when !_isPlaylist(response) && !playlist => status,
+      _ => HttpStatus.badGateway,
+    };
+  }
+
+  int? _writeHeaders(
+    _RelayRequest request,
+    MediaResponse response,
+    _RequestedRange? readAhead,
+  ) {
+    final out = request.out;
+    for (final key in const [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+    ]) {
+      final value = response.headers.value(key);
+      if (value != null) out.headers.set(key, value);
+    }
+    final clip = _clipRange(readAhead, response);
+    if (clip != null) {
+      out.contentLength = clip.length;
+      out.headers.set('content-range', clip.header);
+    }
+    if (_hls == null &&
+        (out.headers.contentType == null ||
+            out.headers.contentType?.mimeType == 'application/octet-stream')) {
+      out.headers.set('Content-Type', mime);
+    }
+    addResponseHeaders(request.incoming);
+    return clip?.length;
+  }
+
+  Stream<List<int>> _mediaBody(
+    _RelayRequest request,
+    MediaResponse response, {
+    required int? revision,
+    required int? limit,
+  }) {
+    // Sampling needs a direct subscription so a seek cancels the HTTP read.
+    final bytes = _sampling != null
+        ? response.timeout(_rangeIdleTimeout)
+        : _mediaBytes(request, response);
+    final dolby = _dolby;
+    final offset = dolby == null && _inspectRange == null
+        ? null
+        : _responseOffset(response);
+    final inspect = offset == null ? null : _inspectRange?.call(offset);
+    var stream = rejectNestedPlaylist(bytes);
+    if (dolby != null) {
+      if (dolby.revision != revision ||
+          (offset == null && dolby.mode != DolbyVisionMode.original)) {
+        throw const HttpException('Stale or invalid media range');
+      }
+      if (offset != null) {
+        stream = dolby.transform(
+          stream,
+          offset,
+          cancelled: () => _closed || request.detached,
+        );
+      }
+      if (limit != null) stream = _takeBytes(stream, limit);
+    }
+    return stream.map((chunk) {
+      _sampling?.consume(chunk.length);
+      if (chunk.isNotEmpty && !firstRead.isCompleted) firstRead.complete();
+      inspect?.call(chunk);
+      return chunk;
+    });
   }
 
   static Stream<List<int>> _takeBytes(
@@ -477,25 +474,20 @@ class MediaRelay {
   // Only resume known byte ranges. A server ignoring Range must never make
   // us append a second copy of the file to a response already in progress.
   Stream<List<int>> _mediaBytes(
-    MediaConnection client,
-    HttpRequest incoming,
+    _RelayRequest request,
     MediaResponse response,
-    bool Function() downstreamClosed,
   ) async* {
-    final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-        .firstMatch(response.headers.value('content-range') ?? '');
+    final bounds = _contentRange(response);
     if (!_followRedirects || response.statusCode != 206 || bounds == null) {
       yield* response.timeout(const Duration(seconds: 30));
       return;
     }
-    var cursor = int.parse(bounds[1]!);
-    final last = int.parse(bounds[2]!);
-    final total = int.parse(bounds[3]!);
+    var cursor = int.parse(bounds.start);
+    final last = int.parse(bounds.end);
+    final total = int.parse(bounds.size);
     final etag = response.headers.value('etag');
     var end = last;
     var retries = 0;
-    bool detached() =>
-        client.closed || downstreamClosed() || incoming.connectionInfo == null;
     while (true) {
       if (cursor > end ||
           end >= total ||
@@ -526,7 +518,7 @@ class MediaRelay {
       if (_closed || cursor > last) return;
       // A seek can tear down the player socket before response.done fires.
       // Only resume a truncated upstream range for a still-connected player.
-      if (detached()) return;
+      if (request.detached) return;
       if (cursor <= end) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to
@@ -536,11 +528,11 @@ class MediaRelay {
         end = last;
       }
       try {
-        response = await _openMedia(client, incoming, 'bytes=$cursor-$end');
+        response = await _openMedia(request, 'bytes=$cursor-$end');
       } catch (error) {
         // A seek or exit can cancel addStream while we wait for headers.
         // The cancelled subscription can no longer receive the socket error.
-        if (detached() &&
+        if (request.detached &&
             (error is IOException ||
                 error is Cancelled ||
                 error is TimeoutException)) {
@@ -559,25 +551,22 @@ class MediaRelay {
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
   Future<MediaResponse> _openMedia(
-    MediaConnection connection,
-    HttpRequest incoming, [
-    String? requestedRange,
-  ]) async {
-    final child = _hls?[incoming.uri.path];
-    final playlist = _hls != null && (child?.playlist ?? true);
-    final range = playlist
-        ? null
-        : requestedRange ?? incoming.headers.value('range');
-    Future<MediaResponse> request(Uri? direct) => _request(
+    _RelayRequest request,
+    String? requestedRange, {
+    MediaConnection? cacheClient,
+  }) async {
+    final connection = cacheClient ?? request.client;
+    final method = request.incoming.method;
+    final range = request.playlist ? null : requestedRange;
+    Future<MediaResponse> fetch(Uri? direct) => _request(
       connection,
-      incoming.method,
-      direct ?? child?.uri ?? api.mediaResourceTarget(source),
+      method,
+      direct ?? request.child ?? api.mediaResourceTarget(source),
       range,
       direct: direct != null,
     );
     final response =
-        await (_strm?.open(connection, incoming.method, range, request) ??
-            request(null));
+        await (_strm?.open(connection, method, range, fetch) ?? fetch(null));
     if (_closed || connection.closed) throw const Cancelled();
     _transportError = null;
     _httpStatus = response.statusCode;
@@ -649,5 +638,99 @@ class MediaRelay {
       client.close();
     }
     unawaited(_server?.close(force: true));
+  }
+}
+
+// Resolve the session-local route once, including for retries and cache fills.
+class _RelayRequest {
+  _RelayRequest(this.incoming, this.child, {required this.playlist});
+
+  final HttpRequest incoming;
+  final Uri? child;
+  final bool playlist;
+  final client = MediaConnection();
+
+  HttpResponse get out => incoming.response;
+  bool get isGet => incoming.method == 'GET';
+  bool get detached => client.closed || incoming.connectionInfo == null;
+}
+
+typedef _RequestedRange = ({String start, int? end});
+
+final _rangePattern = RegExp(r'^bytes=(\d+)-(\d*)$');
+final _contentRangePattern = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$');
+
+_RequestedRange? _parseRange(String? header) {
+  if (header == null) return null;
+  final match = _rangePattern.firstMatch(header);
+  if (match == null) return null;
+  return (start: match[1]!, end: int.tryParse(match[2]!));
+}
+
+// Preserve the exact digits for matching the requested start and rewriting
+// the total size. Each consumer validates the bounds it actually uses.
+({String start, String end, String size})? _contentRange(
+  MediaResponse response,
+) {
+  final header = response.headers.value('content-range');
+  if (header == null) return null;
+  final match = _contentRangePattern.firstMatch(header);
+  if (match == null) return null;
+  return (start: match[1]!, end: match[2]!, size: match[3]!);
+}
+
+// Derive the headers and body limit together so a Dolby read-ahead never
+// exposes extra bytes to the player or the subtitle observer.
+({int length, String header})? _clipRange(
+  _RequestedRange? readAhead,
+  MediaResponse response,
+) {
+  if (readAhead == null || response.statusCode != HttpStatus.partialContent) {
+    return null;
+  }
+  final actual = _contentRange(response);
+  if (actual == null || actual.start != readAhead.start) {
+    throw const HttpException('Invalid original media range');
+  }
+  final start = int.parse(actual.start);
+  final end = readAhead.end!;
+  if (end < start) throw const FormatException();
+  if (end >= int.parse(actual.end)) return null;
+  return (length: end - start + 1, header: 'bytes $start-$end/${actual.size}');
+}
+
+// HEAD and GET share the same size and request cap across decoder seeks.
+class _SamplingBudget {
+  _SamplingBudget(this._remaining);
+
+  int _remaining;
+  int? _size;
+
+  bool allows(int requests) => _remaining > 0 && requests <= 64;
+
+  void validate(_RequestedRange requested, MediaResponse response) {
+    final bounds = _contentRange(response);
+    if (response.statusCode != 206 ||
+        bounds == null ||
+        bounds.start != requested.start ||
+        response.headers.value('content-encoding') != null) {
+      throw const FormatException();
+    }
+    final size = int.parse(bounds.size);
+    _size ??= size;
+    final start = int.parse(bounds.start);
+    final end = int.parse(bounds.end);
+    final expected = requested.end ?? size - 1;
+    if (size != _size ||
+        end != (expected < size ? expected : size - 1) ||
+        end < start ||
+        response.contentLength != end - start + 1) {
+      throw const FormatException();
+    }
+  }
+
+  void consume(int count) {
+    _remaining -= count;
+    if (_remaining < 0) throw const FormatException();
   }
 }
