@@ -29,6 +29,7 @@ const _source = {
 };
 
 class _Api extends FixtureApi {
+  final source = {..._source};
   final requests = <RequestScope>[];
   final download = Completer<Uint8List>();
 
@@ -40,7 +41,7 @@ class _Api extends FixtureApi {
     RequestScope? scope,
   }) async => path.endsWith('/PlaybackInfo')
       ? {
-          'MediaSources': [_source],
+          'MediaSources': [source],
           'PlaySessionId': 'session',
         }
       : {};
@@ -55,6 +56,9 @@ class _Api extends FixtureApi {
 class _Player extends AppleTvPlayer {
   _Player(PlayerConfiguration config) : super(configuration: config);
   final selected = <String>[];
+  String? delayedSubtitle;
+  final readingSubtitle = Completer<void>();
+  final releaseSubtitle = Completer<void>();
   final switchingAudio = Completer<void>();
   final releaseAudio = Completer<void>();
   final audioWrites = <String>[];
@@ -72,7 +76,10 @@ class _Player extends AppleTvPlayer {
       3: AudioTrack('2', 'Japanese', 'jpn'),
       4: AudioTrack('3', 'Chinese', 'chi'),
     });
-    state = PlayerState(playing: play);
+    state = PlayerState(
+      playing: play,
+      tracks: Tracks(audio: localAudioTracks.values.toList()),
+    );
   }
 
   @override
@@ -104,9 +111,19 @@ class _Player extends AppleTvPlayer {
   @override
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     selected.add(track.id);
+    if (track.id == delayedSubtitle) {
+      final revision = selected.length;
+      delayedSubtitle = null;
+      readingSubtitle.complete();
+      await releaseSubtitle.future;
+      if (selected.length != revision) return;
+    }
     state = state.copyWith(
       track: state.track.copyWith(subtitle: track),
-      tracks: Tracks(subtitle: {...state.tracks.subtitle, track}.toList()),
+      tracks: Tracks(
+        audio: state.tracks.audio,
+        subtitle: {...state.tracks.subtitle, track}.toList(),
+      ),
     );
   }
 }
@@ -128,7 +145,7 @@ void main() {
       'Id': 'episode',
       'SeriesId': 'series',
       'ParentIndexNumber': 1,
-      'MediaSources': [_source],
+      'MediaSources': [api.source],
     });
     season = SeriesPreferences.forItem(
       app.preferences,
@@ -146,6 +163,7 @@ void main() {
 
   tearDown(() async {
     if (!player.releaseAudio.isCompleted) player.releaseAudio.complete();
+    if (!player.releaseSubtitle.isCompleted) player.releaseSubtitle.complete();
     if (!api.download.isCompleted) api.download.complete(Uint8List(0));
     await session.stop();
     session.dispose();
@@ -165,6 +183,7 @@ void main() {
     ('A → B → C', 2, null),
     ('A → B → A with a failed return to A', 0, '1'),
     ('A → B → C with a failed switch to B', 2, '2'),
+    ('A → B → C with a failed switch to C', 2, '3'),
   ]) {
     test('TV audio follows the final choice in $sequence', () async {
       await season.saveSubtitle(null);
@@ -185,7 +204,8 @@ void main() {
       } else {
         expectAudio('3', 4, 'chi');
       }
-      expect(session.mediaGeneration, generation + (failure == '1' ? 1 : 0));
+      final retry = failure == player.state.track.audio.id;
+      expect(session.mediaGeneration, generation + (retry ? 1 : 0));
     });
   }
 
@@ -251,6 +271,31 @@ void main() {
     },
   );
 
+  test('a same-source reopen discards a late unindexed audio choice', () async {
+    final streams = objects(_source['MediaStreams']);
+    for (final stream in streams.where((s) => s['Type'] == 'Audio')) {
+      stream.remove('Index');
+    }
+    api.source['MediaStreams'] = streams;
+    await season.saveSubtitle(null);
+    await session.open();
+    expect(session.audioTracks.map((t) => t.id), ['1', '2', '3']);
+    await session.selectAudio(session.audioTracks.first);
+    final generation = session.mediaGeneration;
+    final old = session.selectAudio(session.audioTracks[1]);
+    await player.switchingAudio.future;
+
+    await session.open();
+    expect(session.ready, isTrue);
+    expect(session.mediaGeneration, greaterThan(generation));
+    player.releaseAudio.complete();
+    await old;
+
+    expect(player.audioWrites, ['1', '2']);
+    expect(app.preferences.getString('audio/fixture/disc'), '1');
+    expect(season.audio?.fields['language'], 'eng');
+  });
+
   test(
     'season off takes priority without overwriting the saved source ID',
     () async {
@@ -299,6 +344,53 @@ void main() {
     await session.stop();
     expect(await file.exists(), isFalse);
   });
+
+  Future<void> reopenWithCachedSubtitle({
+    required bool evicted,
+    SubtitleTrack? choice,
+  }) async {
+    await app.preferences.setString(_key, 'server:8');
+    api.download.complete(Uint8List.fromList([1]));
+    await session.open();
+    player.delayedSubtitle = player.selected.single;
+    final reopening = session.open();
+    await player.readingSubtitle.future;
+    if (choice != null) await session.selectSubtitle(choice);
+    if (evicted) {
+      player.releaseSubtitle.completeError(const FileSystemException());
+    } else {
+      player.releaseSubtitle.complete();
+    }
+    await reopening;
+    expect(session.error, isNull);
+  }
+
+  test('an evicted subtitle is downloaded again when still selected', () async {
+    await reopenWithCachedSubtitle(evicted: true);
+    expect(api.requests, hasLength(2));
+    expect(player.state.track.subtitle.id, isNot(player.selected.first));
+    expect(session.selectedServerSubtitle, 8);
+  });
+
+  for (final (choice, evicted) in [
+    (SubtitleTrack.no(), true),
+    (const SubtitleTrack('1', 'English', 'eng'), true),
+    (SubtitleTrack.no(), false),
+  ]) {
+    final off = choice.id == 'no';
+    test(
+      'ignore late cache ${evicted ? 'failure' : 'success'} after '
+      '${off ? 'turning subtitles off' : 'selecting embedded subtitles'}',
+      () async {
+        await reopenWithCachedSubtitle(evicted: evicted, choice: choice);
+        expect(api.requests, hasLength(1));
+        expect(session.serverSubtitleIndices, isEmpty);
+        expect(player.state.track.subtitle, choice);
+        expect(session.selectedServerSubtitle, off ? null : 5);
+        expect(app.preferences.getString(_key), off ? 'no' : 'server:5');
+      },
+    );
+  }
 
   test(
     'a failed remembered download leaves video ready and does not retry',

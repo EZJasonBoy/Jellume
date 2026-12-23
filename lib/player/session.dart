@@ -789,16 +789,11 @@ class PlaybackSession extends ChangeNotifier {
     return write?.generation == _generation ? write?.pending : null;
   }
 
-  Future<bool> _switchTvAudio(int index, int revision) async {
+  Future<bool> _trySwitchTvAudio(int index, bool Function() current) async {
     // An unconfirmed write can still change the decoder, even when the user
     // has already switched back to the last confirmed index.
-    final generation = _generation;
     final previous = _pendingTvAudio;
     if (previous == null && _tvAudioIndex == index) return true;
-    bool current() =>
-        generation == _generation &&
-        revision == _audioChoiceRevision &&
-        _sameAccount;
 
     Future<bool> write() async {
       await previous;
@@ -814,31 +809,35 @@ class PlaybackSession extends ChangeNotifier {
     }
 
     final pending = write();
-    _tvAudioWrite = (generation: generation, pending: pending);
+    _tvAudioWrite = (generation: _generation, pending: pending);
     final applied = await pending;
     if (identical(_tvAudioWrite?.pending, pending)) _tvAudioWrite = null;
-    if (!current()) return false;
-    if (applied) {
-      _tvAudioIndex = index;
-      reportProgress();
-      return true;
-    }
-    _diagnostic = PlaybackDiagnostics();
-    await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
-    return !closed && ready && _tvAudioIndex == index;
+    if (!applied || !current()) return false;
+    _tvAudioIndex = index;
+    reportProgress();
+    return true;
   }
 
   Future<void> selectAudio(AudioTrack track) async {
     if (!ready || closed) return;
     final revision = ++_audioChoiceRevision;
     final original = source?['Id'];
+    var generation = _generation;
     bool current() =>
         revision == _audioChoiceRevision &&
         source?['Id'] == original &&
-        _sameAccount;
+        _isCurrentOpen(generation);
     if (appleTvPlayer != null && track.id.startsWith('server:')) {
       final index = int.parse(track.id.substring(7));
-      if (!await _switchTvAudio(index, revision)) return;
+      if (!await _trySwitchTvAudio(index, current)) {
+        if (!current()) return;
+        _diagnostic = PlaybackDiagnostics();
+        // Only this choice's own renegotiation may carry it into a new open.
+        final opening = _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
+        generation = _generation;
+        await opening;
+        if (!ready || _tvAudioIndex != index) return;
+      }
     } else {
       error = null;
       _diagnostic.missingAudio = false;

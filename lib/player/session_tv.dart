@@ -373,14 +373,15 @@ extension _TvPlayback on PlaybackSession {
       return;
     }
     if (pending == null && cached != null) {
+      final selected = _subtitleGuard();
       try {
         await player.setSubtitleTrack(cached);
-        if (current() && index != null) {
+        if (selected() && index != null) {
           serverSubtitleIndices[cached.id] = index;
         }
         return;
       } catch (_) {
-        if (!current()) return;
+        if (!selected()) return;
       }
     }
     // Rebind by source index if the temporary file was evicted or the first
