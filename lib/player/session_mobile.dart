@@ -1,92 +1,5 @@
 part of 'session.dart';
 
-Json? _findPlaybackSource(Iterable<Json> sources, String? id) =>
-    sources.where((s) => id == null || s['Id'] == id).firstOrNull;
-
-// Both backends serialize route changes with subtitle writes. Each backend
-// snapshots its own state before stopping the player and retiring the report.
-extension _PlaybackOpening on PlaybackSession {
-  bool _isCurrentOpen(int generation) =>
-      generation == _generation && _sameAccount;
-
-  Future<void> _queueOpen(
-    int generation,
-    Future<void> Function() start,
-  ) => _opening = _opening.then((_) async {
-    if (closed || generation != _generation) return;
-    int? invalidatedAt;
-    void checkAccount() {
-      if (closed || generation != _generation || _sameAccount) return;
-      // Switching back before PlaybackInfo returns must not revive this open.
-      invalidatedAt = ++_generation;
-      _reporter?.pauseTimer();
-      _cancelOpeningSubtitle();
-      // Only fixed-bitrate PlaybackInfo needs to return an ID for cleanup.
-      if (appleTvPlayer case final tv?) {
-        if (_tvRequestedBitrate == null || _tvPlan != null) _tvScope?.cancel();
-        tv.cancelOpening();
-      } else if (bitrate == null || playSessionId != null) {
-        _mobileScope.cancel();
-      }
-    }
-
-    app.addListener(checkAccount);
-    try {
-      checkAccount();
-      if (_syncWrite != null) await _syncWrite;
-      if (_isCurrentOpen(generation)) await start();
-    } finally {
-      app.removeListener(checkAccount);
-      checkAccount();
-      // A newer open or stop owns teardown if the generation changed again.
-      if (invalidatedAt == _generation) await _retireChangedAccount();
-    }
-  });
-
-  void _cancelOpeningSubtitle() {
-    _subtitleScope?.cancel();
-    _subtitleGeneration++;
-  }
-
-  Future<void> _retireChangedAccount() async {
-    try {
-      if (appleTvPlayer != null) {
-        ready = loading = false;
-        await _retireTvRoute();
-      } else {
-        await _retireMobileRoute();
-      }
-    } catch (_) {
-      // A failed stop still finishes its report. Keep the queue usable.
-    }
-    // The old report needs the original IDs. Drop the signed source only
-    // after the route has captured its final snapshot.
-    source = null;
-    playSessionId = null;
-    transcode = false;
-  }
-
-  Future<void> _discardPlaybackInfo(String sessionId, bool encoded) async {
-    if (encoded && sessionId.isNotEmpty) {
-      await _finishReport({'PlaySessionId': sessionId}, true);
-    }
-  }
-
-  Future<void> _restoreOpenTiming(bool Function() current) async {
-    if (!current()) return;
-    await _restoreRate();
-    if (current()) await _restoreSubtitleDelay();
-  }
-
-  Future<void> _stopAndFinishReport(Json body, bool encoded) async {
-    try {
-      await player.stop();
-    } finally {
-      await _finishReport(body, encoded);
-    }
-  }
-}
-
 extension _MobilePlayback on PlaybackSession {
   Future<void> _scheduleMobileOpen(
     int? maxBitrate,
@@ -105,7 +18,7 @@ extension _MobilePlayback on PlaybackSession {
     _videoRecoveryTimer?.cancel();
     _mobileScope.cancel();
     // A remembered server subtitle can still be blocking the opening queue.
-    _cancelOpeningSubtitle();
+    _cancelSubtitleSelection();
     final work = _mobileScope = RequestScope();
     resetCaptions();
     importedCaptions.clear();
@@ -211,7 +124,7 @@ extension _MobilePlayback on PlaybackSession {
     _mobileAudioChoice = audioChoice;
     transcode = false;
     playSessionId = null;
-    _cancelOpeningSubtitle();
+    _cancelSubtitleSelection();
     selectedServerSubtitle = null;
     serverSubtitleIndices.clear();
     loading = opening;

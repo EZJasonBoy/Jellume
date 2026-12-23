@@ -504,6 +504,29 @@ void main() {
       },
     );
 
+    test('$route retires queued opens across account changes', () async {
+      await setup(tv: tv);
+      final started = Completer<void>();
+      final release = Completer<void>();
+      api.onRequest = () {
+        started.complete();
+        return release.future;
+      };
+      final first = session.open(sourceId: 'first');
+      await started.future;
+      api.onRequest = null;
+      final queued = session.open(sourceId: 'second');
+      await switchAccount();
+      await app.select(api.server);
+      release.complete();
+      await Future.wait([first, queued]);
+      expect(api.events, ['request first']);
+      expectRetired();
+      await session.retry();
+      expect(session.source?['Id'], 'second');
+      expect(session.ready, isTrue);
+    });
+
     test(
       '$route does not revive a negotiation when the account switches back',
       () async {

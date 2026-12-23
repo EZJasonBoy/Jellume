@@ -117,7 +117,7 @@ extension _TvPlayback on PlaybackSession {
     loading = true;
     error = null;
     _reporter?.pauseTimer();
-    _cancelOpeningSubtitle();
+    _cancelSubtitleSelection();
     _notifyPlaybackChanged();
     return _queueOpen(
       generation,

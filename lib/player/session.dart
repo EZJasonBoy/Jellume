@@ -45,6 +45,7 @@ import 'tv_disk_cache.dart';
 export '../core/series_preferences.dart' show CaptionChoice;
 
 part 'session_preferences.dart';
+part 'session_opening.dart';
 part 'session_mobile.dart';
 part 'session_tv.dart';
 part 'session_captions.dart';
@@ -70,6 +71,15 @@ class PlaybackSession extends ChangeNotifier {
     int target, {
     bool allowAudio = true,
   }) => _preview(target, allowAudio);
+
+  bool get _sameAccount {
+    final active = app.active;
+    return !closed &&
+        active?.id == server.id &&
+        active?.address == server.address &&
+        active?.userId == server.userId &&
+        active?.token == server.token;
+  }
 
   void _checkSyncAccount() {
     if (!_sameAccount) cancelSync();
@@ -574,126 +584,6 @@ class PlaybackSession extends ChangeNotifier {
     return ticks > 0 ? Duration(microseconds: ticks ~/ 10) : item.duration;
   }
 
-  Duration _initialPosition(Json? selected) {
-    if (restart || !app.flag('resumeFromLastPosition')) return Duration.zero;
-    final plan = traktPlan;
-    final runtime = number(selected?['RunTimeTicks']).toInt() ~/ 10000;
-    if (plan != null &&
-        app.trakt.isCurrent(plan) &&
-        plan.source != TraktSource.incompatible &&
-        !differentEdition(runtime, plan.server.runtimeMs)) {
-      // An estimated Trakt position is only for the UI. Until the decoder
-      // measures the file, preserve the server's absolute position.
-      if (plan.needsRuntime) return plan.choose(TraktSource.server).position;
-      return runtime > 0 && plan.source == TraktSource.trakt
-          ? plan.remote!.position(Duration(milliseconds: runtime))
-          : plan.position;
-    }
-    return Duration(
-      microseconds: app.localItem(server, item).positionTicks ~/ 10,
-    );
-  }
-
-  // The decoder receives only loopback URLs, including nested HLS playlists.
-  Media _playbackMedia(Uri url, Duration start) => Media(
-    url.toString(),
-    start: start,
-    httpHeaders: transcode ? {'User-Agent': app.api(server).userAgent} : null,
-  );
-
-  /// Resolve an estimated resume point once, while the first open is paused.
-  /// Never seek an active player when a late duration or Trakt update arrives.
-  Future<void> _openMedia(
-    Uri url,
-    Duration resume, {
-    required bool play,
-    required bool initial,
-    required RequestScope work,
-  }) async {
-    final plan = traktPlan;
-    final verify =
-        initial &&
-        !restart &&
-        app.flag('resumeFromLastPosition') &&
-        plan != null &&
-        plan.needsRuntime &&
-        plan.source == TraktSource.trakt &&
-        app.trakt.isCurrent(plan);
-    if (verify) _unverifiedTraktResume = true;
-    await player.open(_playbackMedia(url, resume), play: play && !verify);
-    work.check();
-    lastPosition = resume;
-    if (!verify) return;
-    final duration = await _openingDuration(work);
-    work.check();
-    if (!_sameAccount) throw const Cancelled();
-    final measured = plan.measured(duration);
-    if (measured != null && await _seekBeforePlay(measured, work)) {
-      lastPosition = measured.position;
-      _unverifiedTraktResume = false;
-    }
-    work.check();
-    if (!_sameAccount) throw const Cancelled();
-    if (play) await player.play();
-  }
-
-  // mpv can publish the duration while it is still seeking to Media.start.
-  // Completion of the seek command alone doesn't confirm the playback head
-  // moved. Only start reporting the Trakt position after observing it.
-  Future<bool> _seekBeforePlay(TraktPlan plan, RequestScope work) async {
-    final backend = player.platform;
-    final target = plan.position;
-    final timer = Stopwatch()..start();
-    var attempts = 0;
-    var nextAttempt = Duration.zero;
-    while (timer.elapsed < const Duration(seconds: 5)) {
-      work.check();
-      final seeking =
-          backend is NativePlayer &&
-          await backend.getProperty('seeking') == 'yes';
-      work.check();
-      if (!_sameAccount ||
-          !app.trakt.isCurrent(plan) ||
-          !app.flag('resumeFromLastPosition') ||
-          player.state.playing) {
-        return false;
-      }
-      if (!seeking) {
-        final distance = (player.state.position - target).abs();
-        if (distance < const Duration(seconds: 1)) return true;
-        if (attempts < 2 && timer.elapsed >= nextAttempt) {
-          await player.seek(target);
-          attempts++;
-          nextAttempt = timer.elapsed + const Duration(milliseconds: 500);
-        }
-      }
-      await work.delay(const Duration(milliseconds: 40));
-    }
-    return false;
-  }
-
-  Future<Duration> _openingDuration(RequestScope work) async {
-    if (player.state.duration > Duration.zero) return player.state.duration;
-    final wait = RequestScope.linked([work]);
-    final ready = Completer<Duration>();
-    // Decoder fallback can emit a recoverable error before a valid duration.
-    // Stop waiting only for a measurement, cancellation or the deadline.
-    final lengths = player.stream.duration.listen((value) {
-      if (value > Duration.zero && !ready.isCompleted) ready.complete(value);
-    });
-    try {
-      return await Future.any([
-        ready.future,
-        wait
-            .delay(const Duration(seconds: 8))
-            .then((_) => player.state.duration),
-      ]);
-    } finally {
-      wait.cancel();
-      await lengths.cancel();
-    }
-  }
-
   void _reportStarted() {
     _reporter = PlaybackReporter(
       app.api(server),
@@ -791,6 +681,11 @@ class PlaybackSession extends ChangeNotifier {
       return !isBitmapSubtitleCodec(track.codec);
     }
     return false;
+  }
+
+  void _cancelSubtitleSelection() {
+    _subtitleScope?.cancel();
+    _subtitleGeneration++;
   }
 
   bool Function() _subtitleGuard() {
@@ -970,8 +865,7 @@ class PlaybackSession extends ChangeNotifier {
     if (!overlay) resetCaptions();
     if (closed || !ready) return;
     _subtitlePending = false;
-    _subtitleScope?.cancel();
-    _subtitleGeneration++;
+    _cancelSubtitleSelection();
     final current = _subtitleGuard();
     if (_syncWrite != null) await _syncWrite;
     if (!current()) return;
@@ -1109,9 +1003,8 @@ class PlaybackSession extends ChangeNotifier {
     bool restoring = false,
   }) async {
     final account = app.active;
-    _subtitleScope?.cancel();
+    _cancelSubtitleSelection();
     final work = _subtitleScope = RequestScope();
-    _subtitleGeneration++;
     final selected = _subtitleGuard();
     bool current() => !work.cancelled && account == app.active && selected();
     try {
@@ -1249,8 +1142,7 @@ class PlaybackSession extends ChangeNotifier {
     resetCaptions();
     scope.cancel();
     _originalRelay?.close();
-    _subtitleScope?.cancel();
-    _subtitleGeneration++;
+    _cancelSubtitleSelection();
     _generation++;
     _mobileScope.cancel();
     _videoRecoveryTimer?.cancel();
