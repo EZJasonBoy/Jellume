@@ -24,6 +24,7 @@ import 'support/trakt_fixture.dart';
 import 'support/trakt_widgets.dart';
 
 const _xml = '<i><d p="1,1,24,16777215">server</d></i>';
+const _localJson = '[{"p":"1,1,1","m":"local"}]';
 const _episode = '{"episodeId":7,"episodeTitle":"Pilot"}';
 const _match = '{"isMatched":true,"matches":[$_episode]}';
 const _search = '{"animes":[{"animeTitle":"Series","episodes":[$_episode]}]}';
@@ -147,6 +148,9 @@ void main() {
     app.dispose();
   });
 
+  Future<void> importFromMenu(Future<Uint8List?> Function() pick) =>
+      controller.importFile(pick, menuCurrent: () => true);
+
   test('enable loads once and reuses the last successful track', () async {
     await controller.loadIfEnabled();
     expect(api.requests, isEmpty);
@@ -179,10 +183,7 @@ void main() {
         throwsA(isA<PersistenceError>()),
       );
       expect(api.requests, isEmpty);
-      await controller.importFile(
-        () async => utf8.encode(_xml),
-        menuCurrent: () => true,
-      );
+      await importFromMenu(() async => utf8.encode(_xml));
       expect(controller.error, isA<PersistenceError>());
       expect(app.flag('danmakuEnabled'), isFalse);
       expect(controller.comments.single.text, 'server');
@@ -466,17 +467,11 @@ void main() {
     'only a successful current import replaces the track and enables it',
     () async {
       final pending = controller.load();
-      await controller.importFile(() async => null, menuCurrent: () => true);
+      await importFromMenu(() async => null);
       expect(api.requests.single.scope.cancelled, isFalse);
-      await controller.importFile(
-        () async => utf8.encode('{}'),
-        menuCurrent: () => true,
-      );
+      await importFromMenu(() async => utf8.encode('{}'));
       expect(api.requests.single.scope.cancelled, isFalse);
-      await controller.importFile(
-        () async => utf8.encode('[{"p":"1,1,1","m":"local"}]'),
-        menuCurrent: () => true,
-      );
+      await importFromMenu(() async => utf8.encode(_localJson));
       expect(app.flag('danmakuEnabled'), isTrue);
       expect(api.requests.single.scope.cancelled, isTrue);
       api.requests.single.reply.complete(_xml);
@@ -484,17 +479,11 @@ void main() {
       expect(controller.comments.single.text, 'local');
       expect(controller.selectedChoice, isNull);
 
-      await controller.importFile(
-        () async => utf8.encode('{}'),
-        menuCurrent: () => true,
-      );
+      await importFromMenu(() async => utf8.encode('{}'));
       expect(controller.error, isA<FormatException>());
       expect(controller.comments.single.text, 'local');
       await controller.setEnabled(false);
-      final picking = controller.importFile(
-        () async => utf8.encode(_xml),
-        menuCurrent: () => true,
-      );
+      final picking = importFromMenu(() async => utf8.encode(_xml));
       controller.select(media('other'));
       await picking;
       await controller.importFile(
@@ -506,18 +495,74 @@ void main() {
     },
   );
 
+  test('a late automatic load cannot supersede an open picker', () async {
+    final enabling = controller.setEnabled(true);
+    final picker = Completer<Uint8List?>();
+    final importing = importFromMenu(() => picker.future);
+    await drain();
+    final request = api.requests.single;
+    expect(request.scope.cancelled, isFalse);
+    picker.complete(utf8.encode(_localJson));
+    await importing;
+    expect(request.scope.cancelled, isTrue);
+    request.reply.complete(_xml);
+    await enabling;
+    expect(controller.comments.single.text, 'local');
+    expect(trackChanges, 1);
+  });
+
+  test('a manual reload supersedes an open picker', () async {
+    final picker = Completer<Uint8List?>();
+    final importing = importFromMenu(() => picker.future);
+    final reload = controller.load();
+    picker.complete(utf8.encode(_localJson));
+    await importing;
+    final request = api.requests.single;
+    expect(request.scope.cancelled, isFalse);
+    expect(app.flag('danmakuEnabled'), isFalse);
+    request.reply.complete(_xml);
+    await reload;
+    expect(controller.comments.single.text, 'server');
+  });
+
+  test('the next episode waits for an import to enable danmaku', () async {
+    final imported = Completer<String>();
+    void switchOnImport() {
+      controller.removeListener(switchOnImport);
+      imported.complete(controller.comments.single.text);
+      controller.select(media('next'));
+      unawaited(controller.loadIfEnabled());
+    }
+
+    controller.addListener(switchOnImport);
+    final importing = importFromMenu(() async => utf8.encode(_localJson));
+    expect(await imported.future, 'local');
+    expect(app.flag('danmakuEnabled'), isFalse);
+    await drain();
+    expect(app.flag('danmakuEnabled'), isTrue);
+    expect(api.requests.map((request) => request.path), [
+      '/api/danmu/next/raw',
+    ]);
+    api.requests.single.reply.complete(_xml);
+    await importing;
+    expect(controller.comments.single.text, 'server');
+  });
+
+  test('an empty import enables danmaku without a network load', () async {
+    await importFromMenu(() async => utf8.encode('<i/>'));
+    await controller.resumeDeferredLoad();
+    expect(app.flag('danmakuEnabled'), isTrue);
+    expect(controller.comments, isEmpty);
+    expect(controller.error, isNull);
+    expect(api.requests, isEmpty);
+  });
+
   test('a second picker survives the first file finishing its parse', () async {
-    final first = controller.importFile(
-      () async => utf8.encode(_xml),
-      menuCurrent: () => true,
-    );
+    final first = importFromMenu(() async => utf8.encode(_xml));
     // Let the first picker return and begin parsing in its isolate.
     await Future<void>.value();
     final picker = Completer<Uint8List?>();
-    final second = controller.importFile(
-      () => picker.future,
-      menuCurrent: () => true,
-    );
+    final second = importFromMenu(() => picker.future);
     await first;
     expect(controller.comments.single.text, 'server');
     picker.complete(utf8.encode('[{"p":"1,1,1","m":"second"}]'));
@@ -527,9 +572,8 @@ void main() {
   });
 
   test('back-to-back selections commit only the newer parse', () async {
-    Future<void> pick(String text) => controller.importFile(
+    Future<void> pick(String text) => importFromMenu(
       () async => utf8.encode(_xml.replaceFirst('server', text)),
-      menuCurrent: () => true,
     );
     await Future.wait([pick('first'), pick('second')]);
     expect(controller.comments.single.text, 'second');

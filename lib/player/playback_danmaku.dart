@@ -76,13 +76,15 @@ class PlaybackDanmaku extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setEnabled(bool enabled) async {
-    final owner = _scope;
-    if (!_current(owner)) return;
+  Future<void> setEnabled(bool enabled) =>
+      _writeEnabled(enabled, loadFor: _scope);
+
+  Future<void> _writeEnabled(bool enabled, {RequestScope? loadFor}) async {
+    if (!_current(_scope)) return;
     _settingWrites++;
     try {
       await _app.setSetting('danmakuEnabled', enabled);
-      if (_current(owner)) _autoLoadPending = true;
+      if (loadFor != null && _current(loadFor)) _autoLoadPending = true;
     } finally {
       _settingWrites--;
       await resumeDeferredLoad();
@@ -95,8 +97,7 @@ class PlaybackDanmaku extends ChangeNotifier {
   }
 
   Future<void> resumeDeferredLoad() async {
-    // The preference spans episodes. Only the current item can request a
-    // load, and it must see the committed value of all queued toggles.
+    // The next episode must see the committed value of both toggles and imports.
     if (!_autoLoadPending || _settingWrites != 0) return;
     // Starting work consumes the pending load in _replaceWork, even if the
     // request later fails or returns an empty track.
@@ -105,12 +106,17 @@ class PlaybackDanmaku extends ChangeNotifier {
         _app.flag('danmakuEnabled') &&
         comments.isEmpty &&
         !loading;
-    if (_autoLoadPending) await load();
+    if (_autoLoadPending && canStart()) await _loadSource();
   }
 
   Future<void> load({Json? choice, bool search = false}) async {
     if (!_current(_scope) || !canStart()) return;
+    // Manual loads supersede open pickers. Automatic loads can run alongside them.
     _lastSelection = ++_nextRequest;
+    await _loadSource(choice: choice, search: search);
+  }
+
+  Future<void> _loadSource({Json? choice, bool search = false}) async {
     final work = _replaceWork();
     final source = search || choice != null ? null : _app.text('danmakuSource');
     final base = source == 'server' ? null : _app.text('danmakuApiUrl');
@@ -200,9 +206,11 @@ class PlaybackDanmaku extends ChangeNotifier {
       final parsed = await parseDanmakuFile(bytes);
       if (!current()) return;
       _replaceWork();
+      // Register the write before a track listener can switch episodes.
+      final enabling = _writeEnabled(true);
       _setTrack(parsed);
       notifyListeners();
-      await _app.setSetting('danmakuEnabled', true);
+      await enabling;
     } catch (e) {
       if (!current()) return;
       error = e;
