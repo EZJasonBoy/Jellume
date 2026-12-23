@@ -29,28 +29,20 @@ import 'tv_mode.dart';
 part 'shell_navigation.dart';
 part 'tv_shell_layout.dart';
 
-// The order is persisted as defaultModule and shared by all navigation layouts.
-enum _ShellTab {
-  home('首页', CupertinoIcons.house),
-  servers('服务器', CupertinoIcons.square_stack_3d_up),
-  search('搜索', CupertinoIcons.search),
-  history('记录', CupertinoIcons.clock, tvLabel: '观看记录'),
-  settings('设置', CupertinoIcons.gear);
+typedef _ShellTab = AppModule;
 
-  const _ShellTab(this._label, this.icon, {String? tvLabel})
-    : _tvLabel = tvLabel ?? _label;
+extension on _ShellTab {
+  IconData get icon => switch (this) {
+    _ShellTab.home => CupertinoIcons.house,
+    _ShellTab.servers => CupertinoIcons.square_stack_3d_up,
+    _ShellTab.search => CupertinoIcons.search,
+    _ShellTab.history => CupertinoIcons.clock,
+    _ShellTab.settings => CupertinoIcons.gear,
+  };
 
-  final String _label, _tvLabel;
-  final IconData icon;
-
-  String label(BuildContext context) =>
-      context.tr(TvMode.of(context) ? _tvLabel : _label);
-
-  static _ShellTab initial(AppState app) {
-    if (app.active == null) return servers;
-    final index = app.value('defaultModule').round();
-    return values[index.clamp(0, values.length - 1)];
-  }
+  String label(BuildContext context) => context.tr(
+    this == _ShellTab.history && !TvMode.of(context) ? '记录' : title,
+  );
 }
 
 class MobileShell extends StatefulWidget {
@@ -72,7 +64,9 @@ class _MobileShellState extends State<MobileShell> {
     super.didChangeDependencies();
     final app = AppScope.read(context);
     if (_loaded.isEmpty) {
-      _selected = _ShellTab.initial(app);
+      _selected = app.active == null
+          ? _ShellTab.servers
+          : _ShellTab.fromSettings(app.settings);
       _loaded.add(_selected);
     }
     if (TvMode.isAppleTv(context) && !identical(_topShelf?.app, app)) {

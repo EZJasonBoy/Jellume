@@ -7,6 +7,28 @@ typedef Json = Map<String, dynamic>;
 
 enum StrmPlaybackMode { auto, serverOnly, directOnly }
 
+const defaultModuleSetting = 'defaultModule';
+
+// IDs are stored in preferences and backups. Only the UI uses enum order.
+enum AppModule {
+  home(homeId, '首页'),
+  servers(1, '服务器'),
+  search(2, '搜索'),
+  history(3, '观看记录'),
+  settings(4, '设置');
+
+  const AppModule(this.id, this.title);
+  final int id;
+  final String title;
+
+  static const homeId = 0;
+
+  static AppModule fromSettings(Json settings) {
+    final id = settings[defaultModuleSetting];
+    return values.firstWhere((module) => module.id == id, orElse: () => home);
+  }
+}
+
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
 const networkSetting = 'network';
@@ -54,7 +76,7 @@ const defaultAppSettings = <String, dynamic>{
   'accentColor': 0xffffffff,
   'themeMode': 'system',
   'language': 'system',
-  'defaultModule': 0,
+  defaultModuleSetting: AppModule.homeId,
   customUserAgentSetting: '',
   customClientSetting: '',
   customDeviceSetting: '',

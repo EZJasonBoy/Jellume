@@ -16,12 +16,9 @@ extension _SettingsSections on _SettingsDetailState {
         selected: app.value('accentColor').toInt(),
         onSelected: (color) => _saveSetting(app, 'accentColor', color),
       ),
-      _choice(app, 'defaultModule', '默认打开', {
-        0: context.tr('首页'),
-        1: context.tr('服务器'),
-        2: context.tr('搜索'),
-        3: context.tr('观看记录'),
-        4: context.tr('设置'),
+      _choice(app, defaultModuleSetting, '默认打开', {
+        for (final module in AppModule.values)
+          module.id: context.tr(module.title),
       }),
     ]),
     _SettingSection(context.tr('高级设置'), [
