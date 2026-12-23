@@ -453,31 +453,16 @@ class _SettingsDetailState extends State<SettingsDetail> {
   }
 
   Future<void> _confirmReset(AppState app) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      animationStyle: TvMode.animationStyleOf(context),
-      builder: (dialog) => GlassConfirmation(
-        title: Text(dialog.tr('恢复默认设置')),
-        content: Text(
-          dialog.tr(
-            app.networkProxy.matches(NetworkProxy.off)
-                ? '将恢复显示、播放和弹幕等设置。'
-                : '恢复默认设置并清除代理？',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
-            child: Text(dialog.tr('取消')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(dialog.tr('确认')),
-          ),
-        ],
+    final confirm = await GlassConfirmation.ask(
+      context,
+      title: context.tr('恢复默认设置'),
+      message: context.tr(
+        app.networkProxy.matches(NetworkProxy.off)
+            ? '将恢复显示、播放和弹幕等设置。'
+            : '恢复默认设置并清除代理？',
       ),
     );
-    if (confirm == true) await _persist(app.resetSettings);
+    if (confirm && mounted) await _persist(app.resetSettings);
   }
 
   Future<bool> _persist(Future<void> Function() write) async {

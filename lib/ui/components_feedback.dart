@@ -12,6 +12,36 @@ class GlassConfirmation extends StatelessWidget {
     this.scrollAll = false,
   });
 
+  /// Standard confirmation for settings changes. Dismissal leaves them intact.
+  static Future<bool> ask(
+    BuildContext context, {
+    required String title,
+    required String message,
+    String? confirmLabel,
+  }) async {
+    final tv = TvMode.of(context);
+    final accepted = await showDialog<bool>(
+      context: context,
+      animationStyle: TvMode.animationStyleOf(context),
+      builder: (dialog) => GlassConfirmation(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            autofocus: tv,
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(dialog.tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(confirmLabel ?? dialog.tr('确认')),
+          ),
+        ],
+      ),
+    );
+    return accepted == true;
+  }
+
   @override
   Widget build(BuildContext context) => Dialog(
     backgroundColor: Colors.transparent,

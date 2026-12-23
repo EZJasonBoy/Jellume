@@ -141,27 +141,14 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
 
   Future<void> _disconnect(TraktCoordinator trakt) async {
     if (_saving) return;
-    final confirm = await showDialog<bool>(
-      context: context,
-      animationStyle: TvMode.animationStyleOf(context),
-      builder: (dialog) => GlassConfirmation(
-        title: Text(dialog.tr('断开 Trakt 连接')),
-        content: Text(dialog.tr('将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。')),
-        actions: [
-          TextButton(
-            autofocus: TvMode.of(dialog),
-            onPressed: () => Navigator.pop(dialog, false),
-            child: Text(dialog.tr('取消')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(dialog.tr('断开连接')),
-          ),
-        ],
-      ),
+    final confirm = await GlassConfirmation.ask(
+      context,
+      title: context.tr('断开 Trakt 连接'),
+      message: context.tr('将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。'),
+      confirmLabel: context.tr('断开连接'),
     );
     if (!mounted) return;
-    if (confirm != true) {
+    if (!confirm) {
       _focus(_disconnectFocus);
       return;
     }

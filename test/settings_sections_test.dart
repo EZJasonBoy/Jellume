@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/network_proxy.dart';
@@ -162,6 +163,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
     expect(app.settingsWriteError, isNull);
+  });
+
+  testWidgets('TV reset starts on cancel and returns to the trigger', (
+    tester,
+  ) async {
+    final app = await createApp();
+    await app.setSetting('themeMode', 'dark');
+    await show(tester, app, 'general', tv: true);
+    final reset = find.text('Reset settings');
+    await tester.scrollUntilVisible(
+      reset,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final trigger = Focus.of(tester.element(reset));
+    trigger.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    final cancel = find.widgetWithText(TextButton, 'Cancel');
+    expect(cancel, findsOneWidget);
+    expect(Focus.of(tester.element(find.text('Cancel'))).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(GlassConfirmation), findsNothing);
+    expect(trigger.hasFocus, isTrue);
+    expect(app.text('themeMode'), 'dark');
   });
 
   testWidgets('failed reset retains preferences and the saved proxy', (
