@@ -44,14 +44,20 @@ class _DetailPageState extends State<DetailPage>
   final _restartFocus = FocusNode(debugLabel: 'Detail restart');
   late MediaItem media = widget.initial;
   RequestScope scope = RequestScope();
-  bool detailsPending = false, similarPending = false;
+  bool detailsPending = true, similarPending = false;
   RequestScope? favoriteRequest;
   DetailEpisodes? _episodes;
-  bool initialized = false, loading = true, overviewExpanded = false;
+  bool loading = true, overviewExpanded = false;
   Object? error, similarError;
   List<MediaItem> similar = [];
   String? sourceId;
   bool _preparing = false;
+
+  @override
+  bool get pageEnabled => AppScope.read(context).active == widget.server;
+
+  bool _isCurrent(RequestScope work) =>
+      mounted && !work.cancelled && isPageActive;
 
   @override
   void visibilityChanged(bool active) {
@@ -60,8 +66,7 @@ class _DetailPageState extends State<DetailPage>
       _episodes?.pause();
       return;
     }
-    if (!initialized || detailsPending) {
-      initialized = true;
+    if (detailsPending) {
       load();
     } else {
       scope = RequestScope();
@@ -71,6 +76,7 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> load() async {
+    if (!mounted || !isPageActive) return;
     scope.cancel();
     final work = scope = RequestScope();
     detailsPending = true;
@@ -82,7 +88,7 @@ class _DetailPageState extends State<DetailPage>
     final api = app.api(widget.server);
     try {
       final item = await api.item(media.id, work);
-      if (!mounted || work.cancelled) return;
+      if (!_isCurrent(work)) return;
       if (!item.isSeries && app.trakt.appliesTo(widget.server)) {
         unawaited(
           app.trakt.preload(widget.server, work).onError<Cancelled>((_, _) {}),
@@ -97,8 +103,7 @@ class _DetailPageState extends State<DetailPage>
       });
       if (item.isSeries) {
         final result = await api.seasons(item.id, work);
-        work.check();
-        if (!mounted || app.active != widget.server) return;
+        if (!_isCurrent(work)) return;
         _episodes?.dispose();
         final episodes = result.items.isEmpty
             ? null
@@ -109,33 +114,32 @@ class _DetailPageState extends State<DetailPage>
         setState(() => _episodes = episodes);
       }
     } catch (e) {
-      if (mounted && !work.cancelled) {
-        setState(() {
-          error = e;
-          loading = false;
-        });
-      }
+      if (!_isCurrent(work)) return;
+      setState(() {
+        error = e;
+        loading = false;
+      });
+    } finally {
+      // Hiding preserves pending work. A superseded load no longer owns it.
+      if (!work.cancelled) detailsPending = false;
     }
-    if (work.cancelled || !mounted) return;
-    detailsPending = false;
     await loadSimilar();
   }
 
   Future<void> loadSimilar() async {
-    final api = AppScope.read(context).api(widget.server);
     final work = scope;
+    if (!_isCurrent(work)) return;
+    final api = AppScope.read(context).api(widget.server);
     similarPending = true;
     try {
       final result = await api.similar(media.id, work, limit: 12);
-      work.check();
-      if (mounted) {
-        setState(() {
-          similar = result.items;
-          similarError = null;
-        });
-      }
+      if (!_isCurrent(work)) return;
+      setState(() {
+        similar = result.items;
+        similarError = null;
+      });
     } catch (e) {
-      if (mounted && !work.cancelled) setState(() => similarError = e);
+      if (_isCurrent(work)) setState(() => similarError = e);
     } finally {
       if (!work.cancelled) similarPending = false;
     }
@@ -191,13 +195,7 @@ class _DetailPageState extends State<DetailPage>
           restart: restart,
           sourceId: target.id == media.id ? sourceId : null,
         );
-        if (selected == null ||
-            !mounted ||
-            !isPageActive ||
-            app.active != widget.server ||
-            work.cancelled) {
-          return;
-        }
+        if (selected == null || !_isCurrent(work)) return;
         plan = selected.plan;
         restart = selected.restart;
       } on Cancelled {
@@ -245,7 +243,7 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> toggleFavorite(MediaItem item) async {
-    if (favoriteRequest != null) return;
+    if (favoriteRequest != null || !mounted || !isPageActive) return;
     final work = RequestScope();
     setState(() => favoriteRequest = work);
     try {
@@ -278,6 +276,8 @@ class _DetailPageState extends State<DetailPage>
     final app = AppScope.select(
       context,
       (s) => (
+        // Re-evaluate PageVisibility when the page loses its account.
+        s.active == widget.server,
         s.itemPatch(widget.server, media),
         s.cardSettingsRevision,
         s.flag('smartContinuation'),
