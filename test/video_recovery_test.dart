@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/player/matroska_dolby_vision.dart';
 import 'package:jellume/player/playback_diagnostics.dart';
-import 'package:jellume/player/session.dart';
+import 'package:jellume/player/video_recovery.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _Player extends Fake implements Player {

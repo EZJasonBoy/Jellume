@@ -41,6 +41,7 @@ import 'subtitle_sync/rewriter.dart';
 import 'track_selection.dart';
 import 'translated_subtitles.dart';
 import 'tv_disk_cache.dart';
+import 'video_recovery.dart';
 
 export '../core/series_preferences.dart' show CaptionChoice;
 
