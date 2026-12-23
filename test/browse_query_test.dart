@@ -192,6 +192,112 @@ void main() {
     expect(api.calls.where((call) => call.kind == 'query'), hasLength(1));
   });
 
+  testWidgets('filter sheet retries in place and applies the loaded options', (
+    tester,
+  ) async {
+    final api = FixtureApi()
+      ..onFilters = (_) async => throw const FormatException('Fixture');
+    await _open(tester, api);
+    await tester.tap(find.widgetWithText(ActionChip, '筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('筛选加载失败'), findsOneWidget);
+
+    api.onFilters = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(api.calls.where((call) => call.kind == 'filters'), hasLength(2));
+    await tester.tap(find.widgetWithText(FilterChip, '科幻'));
+    await tester.tap(find.text('应用筛选'));
+    await tester.pumpAndSettle();
+    expect(api.calls.last.params['Genres'], '科幻');
+  });
+
+  testWidgets(
+    'empty batches and interrupted refresh keep the first valid layout',
+    (tester) async {
+      final stale = Completer<MediaPage>();
+      final episode = MediaItem({'Id': 'A', 'Name': 'A', 'Type': 'Episode'});
+      var starts = 0;
+      await _open(
+        tester,
+        FixtureApi(),
+        BrowsePage(
+          server: fixtureServer,
+          title: 'Continue',
+          pageSize: 2,
+          fetch: (offset, _) async {
+            if (offset == 2) return MediaPage([episode], 5, rawCount: 2);
+            if (offset == 4) return MediaPage([media('Movie')], 5);
+            return switch (++starts) {
+              1 => MediaPage([], 5, rawCount: 2),
+              2 => stale.future,
+              3 => throw const FormatException('Fixture'),
+              _ => MediaPage([media('Fresh')], 1),
+            };
+          },
+        ),
+      );
+      final pager = tester.widget<PagerFooter>(find.byType(PagerFooter)).pager;
+      expect(find.byType(MediaCard), findsNothing);
+      await pager.load();
+      await tester.pumpAndSettle();
+      final first = find.byType(MediaCard).first;
+      final card = tester.element(first);
+      expect(tester.widget<MediaCard>(first).horizontal, isTrue);
+      await pager.load();
+      await tester.pumpAndSettle();
+      expect(tester.element(first), same(card));
+
+      final pending = pager.load(refresh: true);
+      await tester.pump();
+      expect(tester.element(first), same(card));
+      pager.pause();
+      await tester.pumpAndSettle();
+      expect(tester.element(first), same(card));
+      await pager.resume();
+      stale.complete(MediaPage([media('Stale')], 1));
+      await pending;
+      await tester.pumpAndSettle();
+      expect(pager.error, isA<FormatException>());
+      expect(tester.element(first), same(card));
+
+      await pager.load();
+      await tester.pumpAndSettle();
+      expect(find.text('Fresh'), findsOneWidget);
+      expect(tester.widget<MediaCard>(first).horizontal, isFalse);
+    },
+  );
+
+  testWidgets('replacing a favorites query chooses a new opening layout', (
+    tester,
+  ) async {
+    final episode = MediaItem({
+      'Id': 'A',
+      'Type': 'Episode',
+      'UserData': {'IsFavorite': true},
+    });
+    var calls = 0;
+    await _open(
+      tester,
+      FixtureApi(),
+      BrowsePage(
+        server: fixtureServer,
+        title: 'Favorites',
+        params: const {'Filters': 'IsFavorite'},
+        fetch: (_, _) async => MediaPage([
+          ++calls == 1 ? media('Movie', favorite: true) : episode,
+        ], 1),
+      ),
+    );
+    final card = find.byType(MediaCard);
+    expect(tester.widget<MediaCard>(card).horizontal, isFalse);
+    await tester.tap(find.byTooltip('清除筛选'));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(tester.widget<MediaCard>(card).horizontal, isTrue);
+  });
+
   for (final latest in [false, true]) {
     testWidgets('custom pages keep their opening layout (latest=$latest)', (
       tester,
@@ -201,10 +307,14 @@ void main() {
       addTearDown(tester.view.reset);
       final api = FixtureApi();
       final offsets = <int>[];
-      final episodes = [
-        for (final id in ['A', 'B'])
-          MediaItem({'Id': id, 'Name': id, 'Type': 'Episode'}),
-      ];
+      final firstPage = MediaPage.parse({
+        'Items': [
+          for (final id in ['A', 'A', 'B'])
+            {'Id': id, 'Name': id, 'Type': 'Episode'},
+          {'Name': 'Missing ID'},
+        ],
+        'TotalRecordCount': 5,
+      });
       await _open(
         tester,
         api,
@@ -213,10 +323,12 @@ void main() {
           title: 'Episodes',
           container: library,
           isLatest: latest,
-          pageSize: 2,
+          pageSize: 4,
           fetch: (offset, _) async {
             offsets.add(offset);
-            return MediaPage(offset == 0 ? episodes : [media('Movie')], 3);
+            if (offsets.length == 1) return firstPage;
+            if (offset == 0) return MediaPage([media('Refreshed')], 1);
+            return MediaPage([media('Movie')], 5);
           },
         ),
       );
@@ -224,6 +336,7 @@ void main() {
       expect(find.byTooltip('更多操作'), findsNothing);
       expect(find.text('筛选'), findsNothing);
       final cards = find.byType(MediaCard);
+      expect(cards, findsNWidgets(2));
       final first = tester.element(cards.first);
       expect(tester.widget<MediaCard>(cards.first).horizontal, !latest);
       await tester.tap(find.text('加载更多'));
@@ -233,7 +346,9 @@ void main() {
       expect(tester.widget<MediaCard>(cards.last).horizontal, !latest);
       await tester.tap(find.byTooltip('刷新'));
       await tester.pumpAndSettle();
-      expect(offsets, [0, 2, 0]);
+      expect(offsets, [0, 4, 0]);
+      expect(tester.widget<MediaCard>(cards).horizontal, isFalse);
+      expect(find.text('Refreshed'), findsOneWidget);
       expect(api.calls, isEmpty);
     });
   }

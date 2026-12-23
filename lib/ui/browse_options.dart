@@ -393,7 +393,9 @@ class _FilterSheetState extends State<FilterSheet> {
       return FeedbackPane(
         title: context.tr('筛选加载失败'),
         message: readableError(snapshot.error!, context.strings),
-        retry: () => setState(() => future = _load()),
+        retry: () => setState(() {
+          future = _load();
+        }),
       );
     }
     if (!snapshot.hasData) {

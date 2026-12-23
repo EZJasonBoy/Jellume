@@ -97,6 +97,7 @@ class _BrowsePageState extends State<BrowsePage>
   static const _facetKeys = {'genres': 'Genres', 'tags': 'Tags'};
 
   MediaPager? pager;
+  bool _firstBatchAllEpisodes = false;
   final scroll = ScrollController();
   final facetSearch = TextEditingController();
   final _gridViewport = GlobalKey();
@@ -251,19 +252,38 @@ class _BrowsePageState extends State<BrowsePage>
     final app = AppScope.read(context);
     final api = app.api(widget.server);
     final query = _mediaQuery(foldersFirst: app.flag('sortFoldersSeparately'));
-    pager = MediaPager(
+    final page = MediaPager(
       (offset, scope) =>
           widget.fetch?.call(offset, scope) ??
           api.query({...query, 'StartIndex': offset}, scope),
       batchSize: widget.pageSize,
-    )..addListener(update);
-    if (!isPageActive || facetMode) pager!.pause();
-    pager!.load();
+    );
+    pager = page;
+    _watchPager(page);
+    if (!isPageActive || facetMode) page.pause();
+    page.load();
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
   }
 
-  void update() {
-    if (mounted) setState(() {});
+  void _watchPager(MediaPager page) {
+    _firstBatchAllEpisodes = false;
+    var awaitingBatch = true;
+    page.addListener(() {
+      if (!mounted) return;
+      // A refresh retains the old cards until it succeeds. Choose once from
+      // the first nonempty batch after filtering and deduplication.
+      if (page.refreshing) awaitingBatch = true;
+      setState(() {
+        if (awaitingBatch &&
+            !page.loading &&
+            !page.interrupted &&
+            page.error == null &&
+            page.items.isNotEmpty) {
+          _firstBatchAllEpisodes = page.items.every((item) => item.isEpisode);
+          awaitingBatch = false;
+        }
+      });
+    });
   }
 
   void _cancelFacets({bool resume = false}) {
@@ -447,14 +467,6 @@ class _BrowsePageState extends State<BrowsePage>
         : SliverToBoxAdapter(child: PagerFooter(pager: page));
   }
 
-  // Decide from the opening batch so pagination cannot move the focused card.
-  bool _usesEpisodeRows(List<MediaItem> items) =>
-      widget.container?.type == 'Season' ||
-      (widget.fetch != null &&
-          !widget.isLatest &&
-          items.isNotEmpty &&
-          items.take(widget.pageSize).every((item) => item.isEpisode));
-
   Widget _mediaTiles(
     _BrowseLayout layout,
     List<MediaItem> items, {
@@ -516,7 +528,9 @@ class _BrowsePageState extends State<BrowsePage>
   Widget _viewport(_BrowseLayout layout, Widget header) {
     final page = pager!;
     final items = page.items;
-    final episodeRows = _usesEpisodeRows(items);
+    final episodeRows =
+        widget.container?.type == 'Season' ||
+        (widget.fetch != null && !widget.isLatest && _firstBatchAllEpisodes);
     final hinge = _gridHinge(!facetMode && !episodeRows && items.isNotEmpty);
     final viewport = CustomScrollView(
       key: PageStorageKey(

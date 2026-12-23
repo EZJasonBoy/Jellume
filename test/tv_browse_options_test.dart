@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/models.dart';
 import 'package:jellume/ui/browse.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -76,6 +77,42 @@ Future<void> _openFrom(WidgetTester tester, Finder trigger) async {
 void main() {
   const down = LogicalKeyboardKey.arrowDown;
   const select = LogicalKeyboardKey.select;
+
+  testWidgets('TV keeps episode focus when a later page contains a movie', (
+    tester,
+  ) async {
+    await _openLibrary(tester);
+    final episode = MediaItem({'Id': 'A', 'Name': 'A', 'Type': 'Episode'});
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => BrowsePage(
+              server: fixtureServer,
+              title: 'Continue',
+              pageSize: 2,
+              fetch: (offset, _) async => offset == 0
+                  ? MediaPage([episode, episode], 3)
+                  : MediaPage([media('Movie')], 3),
+            ),
+          ),
+        );
+    await tester.pumpAndSettle();
+    await _key(tester, down);
+    final cards = find.byType(MediaCard);
+    expect(cards, findsOneWidget);
+    expect(_focused(cards.first), isTrue);
+    final focus = FocusManager.instance.primaryFocus;
+
+    final pager = tester.widget<PagerFooter>(find.byType(PagerFooter)).pager;
+    await pager.load();
+    await tester.pumpAndSettle();
+    expect(cards, findsNWidgets(2));
+    expect(_focused(cards.first), isTrue);
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    await _key(tester, down);
+    expect(_focused(cards.last), isTrue);
+  });
 
   testWidgets('TV falls back to sort or refresh and restores focus on pop', (
     tester,
