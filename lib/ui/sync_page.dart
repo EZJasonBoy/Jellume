@@ -72,6 +72,9 @@ class SyncPage extends StatefulWidget {
 }
 
 class _SyncPageState extends State<SyncPage> {
+  // A retry can share preferences with a page that has already been closed.
+  static final _webDavWrites = Expando<Future<void>>();
+
   final _titleScroll = ScrollController();
   final directory = TextEditingController(),
       user = TextEditingController(),
@@ -192,10 +195,19 @@ class _SyncPageState extends State<SyncPage> {
     if (store.address.scheme == 'http') {
       await checkHttp(app, store.address.origin, warning: davHttpWarning);
     }
-    store.check();
-    await app.preferences.setString('webdav/directory', path);
-    store.check();
-    await app.preferences.setString('webdav/user', store.user);
+    final prefs = app.preferences;
+    final previous = _webDavWrites[prefs] ?? Future<void>.value();
+    final write = previous.then((_) async {
+      // Cancel only before the pair starts. Both setters update the cache now.
+      store.check();
+      await Future.wait([
+        prefs.setString('webdav/directory', path),
+        prefs.setString('webdav/user', store.user),
+      ]);
+    });
+    // Report errors to this operation without blocking subsequent retries.
+    _webDavWrites[prefs] = write.catchError((Object _) {});
+    await write;
   }
 
   void showProgress(_SyncOperation work, String key) {

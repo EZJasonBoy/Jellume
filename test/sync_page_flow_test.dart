@@ -17,12 +17,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _passphrase = 'synthetic-passphrase';
 
+class _DelayedPreferences extends Fake implements SharedPreferences {
+  final cache = {'webdav/user': 'previous'};
+  final stored = <String, String>{};
+  final writes = <Completer<void>>[];
+
+  @override
+  String? getString(String key) =>
+      key == 'cloudBackup/provider' ? BackupProvider.webDav.name : cache[key];
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    // SharedPreferences updates the cache before the platform write completes.
+    cache[key] = value;
+    final write = Completer<void>();
+    writes.add(write);
+    await write.future;
+    stored[key] = value;
+    return true;
+  }
+}
+
 Future<AppState> _open(
   WidgetTester tester,
   Future<Object?> Function(MethodCall) cloud, {
   bool tv = false,
   bool english = false,
   BackupProvider provider = BackupProvider.iCloud,
+  SharedPreferences? preferences,
 }) async {
   debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
   addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -40,7 +62,7 @@ Future<AppState> _open(
   });
   FlutterSecureStorage.setMockInitialValues({});
   final app = AppState(
-    await SharedPreferences.getInstance(),
+    preferences ?? await SharedPreferences.getInstance(),
     supportsNetworkProxy: tv,
   );
   addTearDown(app.dispose);
@@ -230,6 +252,74 @@ void main() {
       expect(find.text('已取消同步'), findsNothing);
     },
   );
+
+  for (final reopen in [false, true]) {
+    testWidgets(
+      'WebDAV saves complete pairs in order across ${reopen ? 'page disposal' : 'cancellation'} and immediate retry',
+      (tester) async {
+        final prefs = _DelayedPreferences();
+        Future<void> open() async {
+          await _open(tester, (_) async => true, preferences: prefs);
+        }
+
+        Future<void> start(String name) async {
+          final fields = find.byType(TextField);
+          await tester.enterText(
+            fields.at(0),
+            ' https://dav.example.invalid/$name ',
+          );
+          await tester.enterText(fields.at(1), name);
+          await tester.enterText(fields.at(2), 'synthetic-password');
+          await tester.tap(find.text('预览并恢复'));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> cancel() async {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+          expect(find.text('已取消同步'), findsOneWidget);
+        }
+
+        const first = {
+          'webdav/directory': 'https://dav.example.invalid/first',
+          'webdav/user': 'first',
+        };
+        const retry = {
+          'webdav/directory': 'https://dav.example.invalid/retry',
+          'webdav/user': 'retry',
+        };
+        await open();
+        await start('first');
+        expect(prefs.cache, first);
+        expect(prefs.writes, hasLength(2));
+        if (reopen) {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await open();
+        } else {
+          await cancel();
+          // A retry cancelled while still queued must skip both writes.
+          await start('superseded');
+          await cancel();
+        }
+        await start('retry');
+        prefs.writes[0].complete();
+        await tester.pump();
+        expect(prefs.writes, hasLength(2));
+        expect(prefs.cache, first);
+        prefs.writes[1].complete();
+        await tester.pump();
+        expect(prefs.stored, first);
+        expect(prefs.cache, retry);
+        expect(prefs.writes, hasLength(4));
+        await cancel();
+        prefs.writes[3].complete();
+        prefs.writes[2].complete();
+        await tester.pumpAndSettle();
+        expect(prefs.stored, retry);
+        expect(find.text('已取消同步'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets(
     'a local edit invalidates confirmation and a localized retry gets a fresh preview',
