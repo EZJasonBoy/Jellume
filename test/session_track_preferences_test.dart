@@ -197,6 +197,30 @@ void main() {
   });
 
   test(
+    'reopened TV playback switches audio before the old write returns',
+    () async {
+      await season.saveSubtitle(null);
+      await session.open();
+      final generation = session.mediaGeneration;
+      final old = session.selectAudio(session.audioTracks[1]);
+      await player.switchingAudio.future;
+
+      await session.open();
+      final reopened = session.mediaGeneration;
+      expect(reopened, greaterThan(generation));
+      await session
+          .selectAudio(session.audioTracks.last)
+          .timeout(const Duration(seconds: 3));
+      expectAudio('3', 4, 'chi');
+
+      player.releaseAudio.complete();
+      await old;
+      expect(session.mediaGeneration, reopened);
+      expectAudio('3', 4, 'chi');
+    },
+  );
+
+  test(
     'season off takes priority without overwriting the saved source ID',
     () async {
       await app.preferences.setString(_key, 'server:8');
