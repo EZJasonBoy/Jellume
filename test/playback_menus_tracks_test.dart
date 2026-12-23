@@ -174,6 +174,26 @@ void main() {
     },
   );
 
+  testWidgets('audio and speed ignore stale results and actions', (
+    tester,
+  ) async {
+    await open(tester, audio: true);
+    await tester.tap(find.text('Disable audio'));
+    session.mediaGeneration++;
+    session.selection.completeError(const FormatException('Old source'));
+    await tester.pumpAndSettle();
+    expect(session.choices, ['no']);
+    expect(find.byType(SnackBar), findsNothing);
+
+    menus.speeds();
+    await tester.pumpAndSettle();
+    session.app.active = Server.fromJson({'id': 'second'});
+    await tester.tap(find.text('1.25×'));
+    await tester.pumpAndSettle();
+    expect(find.text('1.25×'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets(
     'subtitle rows deduplicate server tracks and keep selection distinct',
     (tester) async {
@@ -199,6 +219,29 @@ void main() {
       expect(row(tester, 'Search subtitles').onTap, isNotNull);
     },
   );
+
+  testWidgets('subtitle selection waits for readiness and recovers in place', (
+    tester,
+  ) async {
+    await open(tester);
+    final select = row(tester, 'Disable subtitles').onTap!;
+    select();
+    session.ready = false;
+    session.selection.complete();
+    await tester.pumpAndSettle();
+    expect(row(tester, 'Disable subtitles').onTap, isNull);
+    expect(row(tester, 'Server 7').onTap, isNull);
+    select();
+    expect(session.choices, ['no']);
+    session.ready = true;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(row(tester, 'Disable subtitles').onTap, isNotNull);
+    row(tester, 'Server 7').onTap!();
+    await tester.pumpAndSettle();
+    expect(session.choices, ['no', 'Server 7']);
+    expect(find.byType(ListTile), findsNothing);
+  });
 
   testWidgets('a failed selection stays in the sheet and can be retried', (
     tester,

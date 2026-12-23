@@ -55,13 +55,17 @@ class PlaybackMenus {
     _ => name ?? context.tr(audio ? '音轨 {0}' : '字幕 {0}', [id]),
   };
 
-  void _selectAndClose(Future<void> selection) {
-    selection.catchError((Object error) {
-      if (context.mounted && isCurrent()) {
-        toast(context, readableError(error, context.strings));
-      }
-    });
-    Navigator.pop(context);
+  VoidCallback _selectAndClose(Future<void> Function() select) {
+    final current = _mediaGuard(session);
+    return () {
+      if (!current()) return;
+      Future<void>.sync(select).catchError((Object error) {
+        if (context.mounted && current()) {
+          toast(context, readableError(error, context.strings));
+        }
+      });
+      Navigator.pop(context);
+    };
   }
 
   void speeds([BuildContext? trigger]) => menu(context.tr('播放速度'), [
@@ -69,7 +73,7 @@ class PlaybackMenus {
       _choice(
         '$rate×',
         selected: session.player.state.rate == rate,
-        onTap: () => _selectAndClose(session.selectRate(rate)),
+        onTap: _selectAndClose(() => session.selectRate(rate)),
       ),
   ], trigger);
 
@@ -84,7 +88,7 @@ class PlaybackMenus {
         ),
         subtitle: track.language,
         selected: session.audioTrackId == track.id,
-        onTap: () => _selectAndClose(session.selectAudio(track)),
+        onTap: _selectAndClose(() => session.selectAudio(track)),
       ),
   ], trigger);
 
@@ -109,7 +113,7 @@ class PlaybackMenus {
     final s = session;
     final captions = s.captions;
     final translation = sheet.tr('AI 字幕翻译');
-    final ready = !subtitleLoading && s.ready;
+    final ready = !subtitleLoading && s.ready && !s.closed;
     return Column(
       children: [
         ListTile(
@@ -151,7 +155,7 @@ class PlaybackMenus {
               ),
             ),
           ),
-        ..._subtitleTracks(sheet, update),
+        ..._subtitleTracks(sheet, update, ready: ready),
         if (s.appleTvPlayer == null)
           ListTile(
             title: Text(sheet.tr('导入字幕文件')),
@@ -164,14 +168,15 @@ class PlaybackMenus {
 
   Iterable<Widget> _subtitleTracks(
     BuildContext sheet,
-    StateSetter update,
-  ) sync* {
+    StateSetter update, {
+    required bool ready,
+  }) sync* {
     final s = session;
     final state = s.player.state;
     final nativeId = s.captions == null ? state.track.subtitle.id : null;
     final serverIndex = s.selectedServerSubtitle;
     VoidCallback? choose(Future<void> Function() select) =>
-        subtitleLoading ? null : () => chooseSubtitle(sheet, update, s, select);
+        ready ? () => chooseSubtitle(sheet, update, s, select) : null;
 
     for (final track in state.tracks.subtitle) {
       if (s.serverSubtitleIndices.containsKey(track.id)) continue;
@@ -312,7 +317,7 @@ class PlaybackMenus {
     Future<void> Function() select,
   ) async {
     if (subtitleLoading || !sheetContext.mounted) return;
-    final current = _mediaGuard(s);
+    final current = _mediaGuard(s, requireReady: true);
     // Search and file selection can return after this sheet has been covered
     // or dismissed. Only the original route may start or finish the choice.
     final route = ModalRoute.of(sheetContext);
