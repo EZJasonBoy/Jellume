@@ -26,6 +26,18 @@ final class _StateStorage {
   String? _pendingRollback;
   bool get hasPendingRollback => _pendingRollback != null;
 
+  // SharedPreferences can outlive AppState. Track failed writes on that
+  // cache until a reload or an acknowledged write confirms the key.
+  static final _unconfirmedByCache = Expando<Set<String>>();
+  late final _unconfirmed = _unconfirmedByCache[preferences] ??= <String>{};
+  bool _matchesPreference(String key, String? value) =>
+      !_unconfirmed.contains(key) && preferences.get(key) == value;
+
+  Future<void> _reloadPreferences() async {
+    await preferences.reload();
+    _unconfirmed.clear();
+  }
+
   Object? _decode(Object? raw) {
     if (raw is! String) return null;
     try {
@@ -98,13 +110,17 @@ final class _StateStorage {
       final ok = value == null
           ? await preferences.remove(key)
           : await preferences.setString(key, value);
-      if (ok) return;
+      if (ok) {
+        _unconfirmed.remove(key);
+        return;
+      }
     } catch (_) {
       // A thrown write and a negative acknowledgement both require a reload.
     }
     try {
-      await preferences.reload();
+      await _reloadPreferences();
     } catch (_) {
+      _unconfirmed.add(key);
       if (!reportReloadFailure) rethrow;
       throw PersistenceError('设置保存失败，无法重新读取本机设置');
     }
@@ -115,7 +131,7 @@ final class _StateStorage {
       _writePreference('settings', () => jsonEncode(next));
 
   Future<void> writeSelection(String? id) async {
-    if (preferences.get('activeServer') == id) return;
+    if (_matchesPreference('activeServer', id)) return;
     await _writePreference('activeServer', () => id);
   }
 
@@ -125,19 +141,21 @@ final class _StateStorage {
 
   String? get aiTarget => preferences.get(_aiTargetKey) as String?;
   Future<void> writeAiTarget(String? target) async {
-    if (aiTarget == target) return;
+    if (_matchesPreference(_aiTargetKey, target)) return;
     await _writeAiPreference(_aiTargetKey, target);
   }
 
   // Permission stays local. Revoke old handles even if writing the new grant
   // fails or a subsequent backup rollback restores the previous services.
   RequestScope aiScope = RequestScope();
-  late String? aiConsent = preferences.get(_aiConsentKey) as String?;
+  late String? aiConsent = _unconfirmed.contains(_aiConsentKey)
+      ? null
+      : preferences.get(_aiConsentKey) as String?;
   Future<void> writeAiConsent(String? value) async {
     aiScope.cancel();
     aiScope = RequestScope();
     aiConsent = null;
-    if (value == null && preferences.get(_aiConsentKey) == null) return;
+    if (value == null && _matchesPreference(_aiConsentKey, null)) return;
     await _writeAiPreference(_aiConsentKey, value);
     aiConsent = value;
   }
@@ -194,6 +212,9 @@ final class _StateStorage {
     ({String? previous, String? next})? selection,
     RequestScope? scope,
   }) async {
+    if (ai != null && _unconfirmed.contains(_aiTargetKey)) {
+      await _reloadPreferences();
+    }
     // Only secure storage may hold the previous account credentials.
     final undo = jsonEncode({
       'servers': _encodeServers(previousServers),

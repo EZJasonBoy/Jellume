@@ -13,7 +13,8 @@ import 'support/fixture_api.dart';
 
 // Match SharedPreferences' optimistic cache even when the platform rejects a write.
 class _Preferences extends Fake implements SharedPreferences {
-  final saved = <String, String>{};
+  _Preferences([Map<String, String>? disk]) : saved = disk ?? {};
+  final Map<String, String> saved;
   final _cache = <String, String>{};
   bool Function(String key)? accept;
   bool failReload = false;
@@ -64,14 +65,27 @@ void main() {
   late Map<String, String> secure;
   late AppState app;
 
+  AppState create(_Preferences values) {
+    final state = AppState(values, supportsNetworkProxy: true);
+    addTearDown(state.dispose);
+    return state;
+  }
+
   setUp(() {
     prefs = _Preferences();
     secure = {};
     FlutterSecureStorage.setMockInitialValues(secure);
-    app = AppState(prefs, supportsNetworkProxy: true);
-    addTearDown(app.dispose);
+    app = create(prefs);
     addTearDown(() => AppNetwork.configure(NetworkProxy.off));
   });
+
+  Future<AppState> restart() async {
+    final fresh = _Preferences(prefs.saved);
+    await fresh.reload();
+    final restarted = create(fresh);
+    await restarted.load();
+    return restarted;
+  }
 
   test(
     'startup normalizes legacy settings once without publishing edits',
@@ -238,6 +252,144 @@ void main() {
     expect(app.settingsRevision, 0);
     expect(notifications, 0);
   });
+
+  test('a failed grant cannot authorize a new state from cache', () async {
+    prefs.accept = (_) => false;
+    prefs.failReload = true;
+    await expectLater(
+      app.changeAiConsent(app.aiScope, 'fixture'),
+      throwsStateError,
+    );
+    expect(prefs.get('subtitle.ai.consent.v1'), isNotNull);
+    expect(prefs.saved, isEmpty);
+    expect(create(prefs).aiConsent, isNull);
+  });
+
+  for (final replaceServices in [false, true]) {
+    test(
+      'retry failed consent removal (replace services=$replaceServices)',
+      () async {
+        const key = 'subtitle.ai.consent.v1';
+        await app.changeAiConsent(app.aiScope, 'fixture');
+        final grant = app.aiConsent!;
+        prefs.accept = (_) => false;
+        prefs.failReload = true;
+        await expectLater(
+          app.changeAiConsent(app.aiScope, null),
+          throwsStateError,
+        );
+        expect(prefs.get(key), isNull);
+        expect(prefs.saved[key], grant);
+
+        prefs.accept = null;
+        if (replaceServices) {
+          await create(prefs).saveAiServices('[]');
+        } else {
+          await app.changeAiConsent(app.aiScope, null);
+        }
+        expect(prefs.saved, isNot(contains(key)));
+        expect((await restart()).aiConsent, isNull);
+      },
+    );
+  }
+
+  test(
+    'selection and target retries each reach disk after failed reloads',
+    () async {
+      await app.saveServers([fixtureServer, other]);
+      prefs.accept = (_) => false;
+      prefs.failReload = true;
+      await expectLater(app.select(other), throwsA(isA<PersistenceError>()));
+      expect(await app.saveAiTarget('English'), isFalse);
+      expect(prefs.saved, isEmpty);
+
+      prefs.accept = null;
+      await app.select(other);
+      expect(await app.saveAiTarget('English'), isTrue);
+      expect(prefs.saved, {
+        'activeServer': other.id,
+        'subtitle.ai.target': 'English',
+      });
+      // Acknowledged values should once again take the no-write path.
+      prefs.accept = (_) => false;
+      await app.select(other);
+      expect(await app.saveAiTarget('English'), isTrue);
+    },
+  );
+
+  test('an unconfirmed AI target cannot become the rollback value', () async {
+    await app.saveAiTarget('English');
+    prefs.accept = (_) => false;
+    prefs.failReload = true;
+    expect(await app.saveAiTarget('Deutsch'), isFalse);
+    const next = (services: '[]', target: '日本語');
+    await expectLater(
+      app.restoreBackup([], nextAi: next),
+      throwsA(isA<PersistenceError>()),
+    );
+    expect(secure, isEmpty);
+    final scope = RequestScope();
+    prefs.failReload = false;
+    prefs.accept = (key) {
+      if (key == 'subtitle.ai.target') scope.cancel();
+      return true;
+    };
+    await expectLater(
+      app.restoreBackup([], nextAi: next, scope: scope),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(prefs.saved['subtitle.ai.target'], 'English');
+  });
+
+  for (final key in ['activeServer', 'subtitle.ai.target']) {
+    for (final restartPending in [false, true]) {
+      test(
+        'retry $key rollback (restart while pending=$restartPending)',
+        () async {
+          final selection = key == 'activeServer';
+          await app.saveServers([fixtureServer, other]);
+          if (selection) await app.select(fixtureServer);
+          final previous = prefs.saved[key];
+          final scope = RequestScope();
+          prefs.failReload = true;
+          prefs.accept = (name) {
+            if (name != key) return true;
+            if (scope.cancelled) return false;
+            scope.cancel();
+            return true;
+          };
+          final failed = throwsA(isA<PersistenceError>());
+          await expectLater(
+            app.restoreBackup(
+              app.servers,
+              selection: selection
+                  ? (previous: fixtureServer.id, next: other.id)
+                  : null,
+              nextAi: selection ? null : (services: '[]', target: 'English'),
+              scope: scope,
+            ),
+            failed,
+          );
+          expect(prefs.get(key), previous);
+          expect(prefs.saved[key], selection ? other.id : 'English');
+          await expectLater(app.readAiServices(), failed);
+          final reopened = create(prefs);
+          await reopened.load();
+          expect(secure, contains('backupRollback'));
+
+          if (!restartPending) {
+            prefs.accept = null;
+            await reopened.readAiServices();
+            expect(secure, isNot(contains('backupRollback')));
+          }
+          final restarted = await restart();
+          expect(prefs.saved[key], previous);
+          expect(restarted.preferences.get(key), previous);
+          expect(secure, isNot(contains('backupRollback')));
+        },
+      );
+    }
+  }
 
   test('only cancellable or multi-store saves need an undo record', () async {
     final pending = <bool>[];
