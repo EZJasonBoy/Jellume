@@ -155,6 +155,11 @@ void main() {
     expect(find.text('PNG'), findsOneWidget);
     await press(down);
     expect(focused(row('拆分方式')), isTrue);
+    await press(select);
+    final keyboard = tester.widget<TvKeyboardTarget>(
+      find.byType(TvKeyboardTarget),
+    );
+    await press(select);
     await press(down);
     await press(down);
     expect(focused(find.widgetWithText(FilledButton, '开始导出')), isTrue);
@@ -175,9 +180,13 @@ void main() {
     await press(down);
     if (focused(row('分享'))) await press(LogicalKeyboardKey.arrowRight);
     expect(focused(row('保存图片')), isTrue);
-    await press(select);
+    await tester.sendKeyEvent(select, platform: 'android');
+    keyboard.controller.text = '99';
+    keyboard.onSubmitted!('99');
+    await tester.pumpAndSettle();
     expect(saveCall?.method, 'save');
     expect(saveCall?.arguments['path'], file.path);
+    expect(keyboard.controller.text, '18');
     save.complete(true);
     await tester.pumpAndSettle();
     expect(focused(row('保存图片')), isTrue);

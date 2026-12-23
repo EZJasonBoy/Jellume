@@ -4,7 +4,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart' show MethodCall, MethodChannel;
+import 'package:flutter/services.dart'
+    show MethodCall, MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -599,6 +600,80 @@ void main() {
 
   const share = MethodChannel('dev.fluttercommunity.plus/share');
   const save = MethodChannel('app.altriayu.jellume/poster_export');
+  for (final (label, method, failure) in [
+    ('分享全部', 'share', '无法打开分享，请尝试保存图片'),
+    ('保存图片', 'save', '保存失败，请检查剩余存储空间后重试'),
+  ]) {
+    testWidgets('stale edits cannot unlock a pending $method before rebuild', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 1200);
+      addTearDown(tester.view.reset);
+      final (app, result) = await _pumpExportPage(tester);
+      final response = Completer<Object?>();
+      final calls = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      for (final channel in [share, save]) {
+        messenger.setMockMethodCallHandler(channel, (call) {
+          calls.add(call.method);
+          return response.future;
+        });
+      }
+      final count = find.byKey(const ValueKey('poster-count'));
+      await tester.enterText(count, '60');
+      await tester.pump();
+      await tester.tap(find.text('开始导出'));
+      await tester.pumpAndSettle();
+      GlassOptionButton option(String text) => tester.widget<GlassOptionButton>(
+        find.widgetWithText(GlassOptionButton, text),
+      );
+      final png = option('PNG（较大）').onPressed!;
+      final preset = option('30 部').onPressed!;
+      final whole = option('整库一张').onPressed!;
+      final field = tester.widget<TextField>(count);
+      final regenerate = tester
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      final queries = app.fixture.calls.length;
+
+      await tester.tap(find.text(label));
+      // The enabled callbacks still belong to the previous frame.
+      png();
+      preset();
+      whole();
+      field.controller!.text = '99';
+      field.onChanged!('99');
+      regenerate();
+      await tester.tap(find.text(method == 'share' ? '保存图片' : '分享全部'));
+      await tester.pump();
+      expect(calls, [method]);
+      expect(app.fixture.calls, hasLength(queries));
+      expect(field.controller!.text, '60');
+      expect(option('JPEG（推荐）').selected, isTrue);
+      expect(option('60 部').selected, isTrue);
+      expect(option('30 部').onPressed, isNull);
+      expect(find.text('导出结果'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+
+      response.completeError(PlatformException(code: 'failed'));
+      await tester.pumpAndSettle();
+      expect(find.text(failure), findsOneWidget);
+      expect(find.text('重新生成'), findsOneWidget);
+      expect(result.files.single.file.existsSync(), isTrue);
+      expect(tester.widget<TextField>(count).enabled, isTrue);
+      expect(option('30 部').onPressed, isNotNull);
+      await tester.tap(find.text('30 部'));
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, '30');
+      expect(find.text('导出结果'), findsNothing);
+      await _waitForFiles(tester, () => !result.directory.existsSync());
+    });
+  }
+
   for (final dismissed in [true, false]) {
     testWidgets(
       'closing during share ${dismissed ? 'deletes dismissed' : 'retains handed-off'} files',

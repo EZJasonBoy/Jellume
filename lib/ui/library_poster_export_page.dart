@@ -42,14 +42,14 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   AppState? _app;
   bool _busy = false, _validAccount = true;
   bool _reading = false, _countKnown = false;
-  final _count = TextEditingController(
-    text: '${PosterRenderer.defaultItemsPerFile}',
-  );
+  String _countText = '${PosterRenderer.defaultItemsPerFile}';
+  late final _countController = TextEditingController(text: _countText);
   bool _allInOne = false;
   PosterExportFormat _format = PosterExportFormat.jpeg;
-  bool get _canEdit => !_busy && _validAccount && _files?.inUse != true;
+  bool get _canEdit =>
+      mounted && !_busy && _validAccount && _files?.inUse != true;
   int get _itemsPerFile =>
-      _allInOne ? (_total > 0 ? _total : 1) : (int.tryParse(_count.text) ?? 0);
+      _allInOne ? (_total > 0 ? _total : 1) : (int.tryParse(_countText) ?? 0);
   int _loaded = 0, _completed = 0, _total = 0, _missing = 0;
   String? _error;
   bool _cancelled = false;
@@ -96,6 +96,27 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   void _discardResult() {
     unawaited(_files?.discard());
     _files = null;
+  }
+
+  void _editOptions(VoidCallback change) {
+    // An enabled control can still fire before the next frame disables it.
+    if (!_canEdit) return;
+    setState(() {
+      change();
+      _discardResult();
+    });
+  }
+
+  void _setCount(String value, {bool preset = false}) {
+    if (!mounted) return;
+    if (preset || !_allInOne) {
+      _editOptions(() {
+        _allInOne = false;
+        _countText = value;
+      });
+    }
+    // Both keyboards write to the controller before notifying this page.
+    if (_countController.text != _countText) _countController.text = _countText;
   }
 
   Future<void> _export({bool countOnly = false}) async {
@@ -270,7 +291,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
     _scope?.cancel();
     _scroll.dispose();
     _shareAllFocus.dispose();
-    _count.dispose();
+    _countController.dispose();
     _app?.removeListener(_accountChanged);
     _discardResult();
     super.dispose();
@@ -373,12 +394,9 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
                 format == PosterExportFormat.jpeg ? 'JPEG（推荐）' : 'PNG（较大）',
               ),
               selected: _format == format,
-              onPressed: !_canEdit
-                  ? null
-                  : () => setState(() {
-                      _format = format;
-                      _discardResult();
-                    }),
+              onPressed: _canEdit
+                  ? () => _editOptions(() => _format = format)
+                  : null,
             ),
         ],
       ),
@@ -391,7 +409,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
     final formatters = [FilteringTextInputFormatter.digitsOnly];
     final field = TextField(
       key: const ValueKey('poster-count'),
-      controller: _count,
+      controller: _countController,
       enabled: enabled,
       keyboardType: TextInputType.number,
       textInputAction: TextInputAction.done,
@@ -402,16 +420,16 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
         suffixText: context.tr('部'),
         errorText: _itemsPerFile <= 0 ? context.tr('请输入大于 0 的整数') : null,
       ),
-      onChanged: (_) => setState(_discardResult),
+      onChanged: _setCount,
     );
     if (!TvMode.of(context)) return field;
     return TvKeyboardTarget(
       label: label,
-      controller: _count,
+      controller: _countController,
       enabled: enabled,
       keyboardType: TextInputType.number,
       inputFormatters: formatters,
-      onSubmitted: (_) => setState(_discardResult),
+      onSubmitted: _setCount,
       child: field,
     );
   }
@@ -419,9 +437,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   Widget _splitGroup() => _ExportGroup(
     title: context.tr('拆分方式'),
     tvDisclosure: true,
-    summary: _allInOne
-        ? context.tr('整库一张')
-        : context.tr('{0} 部', [_count.text]),
+    summary: _allInOne ? context.tr('整库一张') : context.tr('{0} 部', [_countText]),
     children: [
       _countField(),
       Wrap(
@@ -432,23 +448,16 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
             GlassOptionButton(
               context.tr('{0} 部', [count]),
               selected: !_allInOne && _itemsPerFile == count,
-              onPressed: !_canEdit
-                  ? null
-                  : () => setState(() {
-                      _allInOne = false;
-                      _count.text = '$count';
-                      _discardResult();
-                    }),
+              onPressed: _canEdit
+                  ? () => _setCount('$count', preset: true)
+                  : null,
             ),
           GlassOptionButton(
             context.tr('整库一张'),
             selected: _allInOne,
-            onPressed: !_canEdit
-                ? null
-                : () => setState(() {
-                    _allInOne = !_allInOne;
-                    _discardResult();
-                  }),
+            onPressed: _canEdit
+                ? () => _editOptions(() => _allInOne = !_allInOne)
+                : null,
           ),
         ],
       ),
