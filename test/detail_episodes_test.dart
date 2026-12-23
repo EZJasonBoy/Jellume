@@ -148,33 +148,82 @@ void main() {
     expect(episodes.queueFor(target), [target]);
   });
 
-  test(
-    'a covered empty shelf resumes filling at the interrupted offset',
-    () async {
-      final first = api.page = Completer<MediaPage>();
-      episodes.load();
-      final stale = api.page = Completer<MediaPage>();
-      first.complete(MediaPage([], 3, rawCount: 1));
-      await drain();
-      final target = api.catalog.first;
-      expect(episodes.target, same(target));
-      episodes.pause();
-      stale.complete(MediaPage([_episode(9, 1)], 3));
-      await drain();
-      expect(episodes.pager!.items, isEmpty);
+  test('a restarted index can publish before a resumed refill', () async {
+    final oldIndex = api.index = Completer<MediaPage>();
+    final first = api.page = Completer<MediaPage>();
+    episodes.load();
+    final interrupted = episodes.pending;
+    final oldPage = api.page = Completer<MediaPage>();
+    first.complete(MediaPage([], 2, rawCount: 1));
+    await drain();
+    episodes.pause();
+    expect(api.lookups.single.cancelled, isTrue);
+    api.index = null;
+    final refill = api.page = Completer<MediaPage>();
+    episodes.resume();
+    await drain();
+    expect(api.pages, [('s1', 0), ('s1', 1), ('s1', 1)]);
+    expect(episodes.pager!.loading, isTrue);
+    expect(episodes.target, same(api.catalog.first));
+    expect(episodes.pending, isNull);
 
-      final resumed = api.page = Completer<MediaPage>();
-      episodes.resume();
-      final last = api.page = Completer<MediaPage>();
-      resumed.complete(MediaPage([], 3, rawCount: 1));
-      await drain();
-      expect(api.pages, [('s1', 0), ('s1', 1), ('s1', 1), ('s1', 2)]);
-      last.complete(MediaPage([target], 3));
-      await drain();
-      expect(episodes.pager!.items, [target]);
-      expect(api.lookups, hasLength(1));
-    },
-  );
+    oldIndex.complete(MediaPage([api.catalog.last], 1));
+    oldPage.completeError(TimeoutException('stale'));
+    expect(await interrupted, isFalse);
+    refill.complete(MediaPage([api.catalog.first], 2));
+    await drain();
+    expect(episodes.season.id, 's1');
+    expect(episodes.pager!.error, isNull);
+    expect(episodes.pager!.items, [api.catalog.first]);
+  });
+
+  for (final (smart, indexed) in [
+    (true, true),
+    (true, false),
+    (false, false),
+  ]) {
+    test(
+      'an empty shelf resumes at its offset (smart=$smart, indexed=$indexed)',
+      () async {
+        app.settings['smartContinuation'] = smart;
+        final season = smart ? 's1' : 's0';
+        final target = _episode(smart ? 1 : 0, 3);
+        api.catalog
+          ..clear()
+          ..addAll([if (indexed) target]);
+        final first = api.page = Completer<MediaPage>();
+        episodes.load();
+        final pager = episodes.pager!;
+        final stale = api.page = Completer<MediaPage>();
+        first.complete(MediaPage([], 3, rawCount: 1));
+        await drain();
+        expect(episodes.target, indexed ? same(target) : isNull);
+        final interrupted = episodes.pending;
+        episodes.pause();
+        final resumed = api.page = Completer<MediaPage>();
+        episodes.resume();
+        stale.complete(MediaPage([_episode(9, 1)], 3));
+        await drain();
+        expect(api.pages, [(season, 0), (season, 1), (season, 1)]);
+        expect(episodes.pager, same(pager));
+        expect(pager.items, isEmpty);
+        if (!indexed) expect(await interrupted, isFalse);
+
+        final last = api.page = Completer<MediaPage>();
+        resumed.complete(MediaPage([], 3, rawCount: 1));
+        await drain();
+        expect(api.pages.last, (season, 2));
+        final refresh = episodes.pending;
+        expect(refresh, indexed ? isNull : isNotNull);
+        last.complete(MediaPage([target], 3));
+        await drain();
+        if (!indexed) expect(await refresh, isTrue);
+        expect(pager.items, [target]);
+        expect(episodes.target, same(target));
+        expect(api.lookups, hasLength(smart ? 1 : 0));
+      },
+    );
+  }
 
   test('returning to a season finds a number-only continuation', () async {
     final resume = _episode(1, 25, {
@@ -196,6 +245,54 @@ void main() {
     expect(episodes.target, same(resume));
     expect(api.lookups, hasLength(1));
   });
+
+  test('manual selection never guesses over a conflicting season id', () async {
+    final other = _episode(1, 25, {'SeasonId': 'unlisted'});
+    final byParent = _episode(1, 26, {'ParentId': 's2'});
+    api.catalog
+      ..clear()
+      ..addAll([other, byParent]);
+    episodes.load();
+    await episodes.pending;
+    episodes.selectSeason('s2');
+    await episodes.pending;
+    expect(episodes.target, same(byParent));
+    episodes.selectSeason('s1');
+    await episodes.pending;
+    expect(episodes.target, same(episodes.pager!.items.single));
+    expect(episodes.target!.id, 's1-1');
+  });
+
+  test(
+    'manual selection needs an id for ambiguous or absent numbers',
+    () async {
+      final model = DetailEpisodes(app, fixtureServer, 'show', [
+        MediaItem({'Id': 's1', 'IndexNumber': 1}),
+        MediaItem({'Id': 's2', 'IndexNumber': 1}),
+        MediaItem({'Id': 's3'}),
+      ]);
+      addTearDown(model.dispose);
+      final numbered = _episode(1, 25);
+      final exact = _episode(1, 26, {'SeasonId': 's2'});
+      final unnumbered = _episode(1, 27, {'SeasonId': 's3'});
+      api.catalog
+        ..clear()
+        ..addAll([numbered, exact, unnumbered]);
+      model.load();
+      await model.pending;
+      expect(model.target, same(numbered));
+      expect(model.season.id, 's1');
+      model.selectSeason('s2');
+      await model.pending;
+      expect(model.target, same(exact));
+      model.selectSeason('s3');
+      await model.pending;
+      expect(model.target, same(unnumbered));
+      model.selectSeason('s1');
+      await model.pending;
+      expect(model.target, same(model.pager!.items.single));
+    },
+  );
 
   test(
     'explicit season identifiers take precedence over a conflicting number',
