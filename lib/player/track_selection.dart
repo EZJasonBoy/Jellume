@@ -159,8 +159,8 @@ class TrackSelection {
 
     // Wait for mpv to enumerate tracks unless the stored ID or setting can
     // be handled without a native track list.
-    if (saved?.startsWith('server:') != true &&
-        saved != 'no' &&
+    if (remembered?.startsWith('server:') != true &&
+        remembered != 'no' &&
         language != 'off' &&
         _subtitles.isEmpty) {
       return UnchangedSubtitle.wait;

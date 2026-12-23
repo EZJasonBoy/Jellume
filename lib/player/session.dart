@@ -212,6 +212,7 @@ class PlaybackSession extends ChangeNotifier {
   RequestScope? _tvScope;
   Future<Json?>? _tvCapabilities;
   int? _tvAudioIndex;
+  Future<bool>? _tvAudioWrite;
   Duration _lastDuration = Duration.zero;
   SubtitleTrack? _tvSubtitle;
   ServerSubtitle? _tvPendingSubtitle;
@@ -873,26 +874,40 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<bool> _switchTvAudio(int index, int revision) async {
-    final option = _tvAudioOption(index);
-    if (option != null) {
-      final generation = _generation;
-      bool current() =>
-          generation == _generation &&
-          revision == _audioChoiceRevision &&
-          _sameAccount;
+    // An unconfirmed write can still change the decoder, even when the user
+    // has already switched back to the last confirmed index.
+    final previous = _tvAudioWrite;
+    if (previous == null && _tvAudioIndex == index) return true;
+    final generation = _generation;
+    bool current() =>
+        generation == _generation &&
+        revision == _audioChoiceRevision &&
+        _sameAccount;
+
+    Future<bool> write() async {
+      await previous;
+      if (!current()) return false;
       try {
+        final option = _tvAudioOption(index);
+        if (option == null) return false;
         await player.setAudioTrack(option);
-        if (!current()) return false;
-        _tvAudioIndex = index;
-        reportProgress();
+        return true;
       } catch (_) {
-        if (!current()) return false;
+        return false;
       }
     }
-    if (_tvAudioIndex != index) {
-      _diagnostic = PlaybackDiagnostics();
-      await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
+
+    final pending = _tvAudioWrite = write();
+    final applied = await pending;
+    if (identical(_tvAudioWrite, pending)) _tvAudioWrite = null;
+    if (!current()) return false;
+    if (applied) {
+      _tvAudioIndex = index;
+      reportProgress();
+      return true;
     }
+    _diagnostic = PlaybackDiagnostics();
+    await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
     return !closed && ready && _tvAudioIndex == index;
   }
 
@@ -906,9 +921,7 @@ class PlaybackSession extends ChangeNotifier {
         _sameAccount;
     if (appleTvPlayer != null && track.id.startsWith('server:')) {
       final index = int.parse(track.id.substring(7));
-      if (_tvAudioIndex != index && !await _switchTvAudio(index, revision)) {
-        return;
-      }
+      if (!await _switchTvAudio(index, revision)) return;
     } else {
       error = null;
       _diagnostic.missingAudio = false;

@@ -130,6 +130,19 @@ void main() {
     }
   });
 
+  for (final saved in ['no', 'server:8']) {
+    test('disabled subtitle memory ignores $saved while waiting for mpv', () {
+      SubtitleChoice choose(List<SubtitleTrack> native) => _subtitle(
+        _tracks(native: native, server: [_server(8)]),
+        saved: saved,
+        remember: false,
+        language: 'eng',
+      );
+      expect(choose([]), UnchangedSubtitle.wait);
+      expect((choose([english]) as NativeSubtitleChoice).track, english);
+    });
+  }
+
   test(
     'STRM sidecars prefer the source default, then marked, then first text',
     () {

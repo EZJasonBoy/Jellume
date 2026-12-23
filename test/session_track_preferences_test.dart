@@ -57,6 +57,8 @@ class _Player extends AppleTvPlayer {
   final selected = <String>[];
   final switchingAudio = Completer<void>();
   final releaseAudio = Completer<void>();
+  final audioWrites = <String>[];
+  String? failAudioOnce;
 
   @override
   Future<Json?> capabilities() async => null;
@@ -73,11 +75,16 @@ class _Player extends AppleTvPlayer {
 
   @override
   Future<void> setAudioTrack(AudioTrack track) async {
-    state = state.copyWith(track: state.track.copyWith(audio: track));
-    if (track.id == '2') {
+    audioWrites.add(track.id);
+    if (track.id == '2' && !switchingAudio.isCompleted) {
       switchingAudio.complete();
       await releaseAudio.future;
     }
+    if (track.id == failAudioOnce) {
+      failAudioOnce = null;
+      throw const FormatException('Audio switch failed');
+    }
+    state = state.copyWith(track: state.track.copyWith(audio: track));
   }
 
   void publishSubtitle() {
@@ -138,23 +145,56 @@ void main() {
     app.dispose();
   });
 
-  test(
-    'late audio confirmation preserves the newer report and preference',
-    () async {
+  void expectAudio(String nativeId, int index, String language) {
+    expect(player.state.track.audio.id, nativeId);
+    expect(session.audioTrackId, 'server:$index');
+    expect(session.reportBody()['AudioStreamIndex'], index);
+    expect(app.preferences.getString('audio/fixture/disc'), 'server:$index');
+    expect(season.audio?.fields['language'], language);
+  }
+
+  for (final (sequence, target, failure) in [
+    ('A → B → A', 0, null),
+    ('A → B → C', 2, null),
+    ('A → B → A with a failed return to A', 0, '1'),
+    ('A → B → C with a failed switch to B', 2, '2'),
+  ]) {
+    test('TV audio follows the final choice in $sequence', () async {
       await season.saveSubtitle(null);
       await session.open();
       expect(session.audioTrackId, 'server:1');
+      final generation = session.mediaGeneration;
+      player.failAudioOnce = failure;
       final first = session.selectAudio(session.audioTracks[1]);
       await player.switchingAudio.future;
-      await session.selectAudio(session.audioTracks[2]);
+      final latest = session.selectAudio(session.audioTracks[target]);
+      await drain();
+      expect(player.audioWrites, ['1', '2']);
       player.releaseAudio.complete();
-      await first;
-      expect(session.audioTrackId, 'server:4');
-      expect(session.reportBody()['AudioStreamIndex'], 4);
-      expect(app.preferences.getString('audio/fixture/disc'), 'server:4');
-      expect(season.audio?.fields['language'], 'chi');
-    },
-  );
+      await Future.wait([first, latest]);
+      expect(session.error, isNull);
+      if (target == 0) {
+        expectAudio('1', 1, 'eng');
+      } else {
+        expectAudio('3', 4, 'chi');
+      }
+      expect(session.mediaGeneration, generation + (failure == '1' ? 1 : 0));
+    });
+  }
+
+  test('stop discards queued TV audio and a late native failure', () async {
+    await season.saveSubtitle(null);
+    await session.open();
+    await session.selectAudio(session.audioTracks.first);
+    final first = session.selectAudio(session.audioTracks[1]);
+    await player.switchingAudio.future;
+    final latest = session.selectAudio(session.audioTracks.last);
+    await session.stop();
+    player.releaseAudio.completeError(const Cancelled());
+    await Future.wait([first, latest]);
+    expect(player.audioWrites, ['1', '2']);
+    expectAudio('1', 1, 'eng');
+  });
 
   test(
     'season off takes priority without overwriting the saved source ID',
