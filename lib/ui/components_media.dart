@@ -209,6 +209,9 @@ class MediaCard extends StatelessWidget {
     this.showEpisodeSeason = false,
     this.tvLongPress = false,
   });
+
+  static const _radius = 18.0;
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.select(
@@ -220,211 +223,228 @@ class MediaCard extends StatelessWidget {
       ),
     )!;
     final media = app.current(server, item);
-    final previews = previewUrls(app.api(server), media, app, landscape);
-    final metadata = listMetadata(media, app, context.strings);
-    final historyProgress = media.localizedWatchHistoryProgress(
-      context.strings,
-    );
-    final captionStyle = TextStyle(
-      fontSize: 13,
-      color: secondaryText(context),
-      height: 1.4,
-    );
-    final caption = [
-      if (media.isEpisode)
-        media.localizedEpisodeSummary(
-          context.strings,
-          includeSeason: showEpisodeSeason,
-        )
-      else if (media.year > 0)
-        '${media.year}',
-      ...metadata,
-    ].where((part) => part.isNotEmpty).join(' · ');
-    final hdr = app.flag('showHdrBadge') ? hdrLabel(videoStream(media)) : '';
-    final isNew = app.flag('showNewBadge') && isNewMedia(media);
-    final showBadgesBelow = horizontal || badgesBelowArtwork;
-    final image = AspectRatio(
-      aspectRatio: landscape
-          ? 16 / 9
-          : horizontal && media.type == 'MusicAlbum'
-          ? 1
-          : 2 / 3,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x14516a8b),
-              blurRadius: 12,
-              offset: Offset(0, 5),
-            ),
-          ],
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            MediaArtworkFrame(
-              radius: 18,
-              child: Artwork(
-                url: previews.primary,
-                fallback: previews.fallback == null
-                    ? null
-                    : Artwork(url: previews.fallback),
-                fit: app.flag('thumbnailFill') ? BoxFit.cover : BoxFit.contain,
-              ),
-            ),
-            if (!showBadgesBelow && media.favorite)
-              const Positioned(
-                left: 7,
-                top: 7,
-                child: _Badge(icon: CupertinoIcons.star_fill),
-              ),
-            if (!showBadgesBelow && media.played)
-              const Positioned(
-                right: 7,
-                bottom: 7,
-                child: _Badge(icon: CupertinoIcons.checkmark),
-              ),
-            if (!showBadgesBelow && isNew)
-              Positioned(
-                left: media.favorite ? 36 : 7,
-                top: 7,
-                child: _Badge(text: context.tr('新')),
-              ),
-            if (!showBadgesBelow && hdr.isNotEmpty)
-              Positioned(left: 7, bottom: 7, child: _Badge(text: hdr)),
-            if (app.flag('showPlayProgress') && media.progress > 0)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: LinearProgressIndicator(
-                  value: media.progress,
-                  minHeight: 3,
-                  backgroundColor: Colors.white30,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-    final label = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          landscape && !horizontal && media.seriesName.isNotEmpty
-              ? media.seriesName
-              : media.localizedName(context.strings),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
-            height: 1.35,
-          ),
-        ),
-        if (caption.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              caption,
-              maxLines: media.isEpisode && showEpisodeSeason ? null : 2,
-              overflow: TextOverflow.ellipsis,
-              style: captionStyle,
-            ),
-          ),
-        if (historyProgress.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: DefaultTextStyle(
-              style: DefaultTextStyle.of(context).style.merge(captionStyle),
-              child: Text(historyProgress),
-            ),
-          ),
-        if (showBadgesBelow &&
-            (hdr.isNotEmpty || media.favorite || media.played || isNew))
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: IconTheme(
-              data: IconThemeData(size: 15, color: secondaryText(context)),
-              child: DefaultTextStyle(
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: secondaryText(context),
-                ),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (hdr.isNotEmpty) Text(hdr),
-                    if (media.favorite)
-                      Icon(
-                        CupertinoIcons.star_fill,
-                        semanticLabel: context.tr('收藏'),
-                      ),
-                    if (media.played)
-                      Icon(
-                        CupertinoIcons.checkmark_circle,
-                        semanticLabel: context.tr('已观看'),
-                      ),
-                    if (isNew) Text(context.tr('新')),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
+    final strings = context.strings;
     return Semantics(
       button: true,
-      label: media.localizedDisplayTitle(context.strings),
+      label: media.localizedDisplayTitle(strings),
       child: PressableCard(
         onTap: onTap,
         onLongPress: onLongPress,
         showTvFocus: horizontal,
         tvLongPress: tvLongPress,
-        child: horizontal
-            ? LayoutBuilder(
-                builder: (context, constraints) {
-                  final artworkWidth = (constraints.maxWidth * .30).clamp(
-                    0.0,
-                    112.0,
-                  );
-                  return Row(
-                    children: [
-                      SizedBox(
-                        width: artworkWidth,
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: artworkWidth * 1.25,
-                            ),
-                            child: image,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(child: label),
-                    ],
-                  );
-                },
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TvFocusArtwork(radius: 18, child: image),
-                  const SizedBox(height: 9),
-                  label,
-                ],
-              ),
+        child: _content(context, app, media, strings),
       ),
     );
   }
+
+  Widget _content(
+    BuildContext context,
+    AppState app,
+    MediaItem media,
+    AppStrings strings,
+  ) {
+    final badgesInLabel = horizontal || badgesBelowArtwork;
+    final hdr = app.flag('showHdrBadge') ? hdrLabel(videoStream(media)) : '';
+    final newLabel = app.flag('showNewBadge') && isNewMedia(media)
+        ? strings.text('新')
+        : null;
+    final favorite = media.favorite;
+    final played = media.played;
+    final progress = app.flag('showPlayProgress') ? media.progress : 0.0;
+
+    final image = _artwork(media, [
+      _preview(app, media),
+      if (!badgesInLabel) ...[
+        if (favorite)
+          const Positioned(
+            left: 7,
+            top: 7,
+            child: _Badge(icon: CupertinoIcons.star_fill),
+          ),
+        if (played)
+          const Positioned(
+            right: 7,
+            bottom: 7,
+            child: _Badge(icon: CupertinoIcons.checkmark),
+          ),
+        if (newLabel != null)
+          Positioned(
+            left: favorite ? 36 : 7,
+            top: 7,
+            child: _Badge(text: newLabel),
+          ),
+        if (hdr.isNotEmpty)
+          Positioned(left: 7, bottom: 7, child: _Badge(text: hdr)),
+      ],
+      if (progress > 0)
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 3,
+            backgroundColor: Colors.white30,
+          ),
+        ),
+    ]);
+    final badges = badgesInLabel
+        ? <Widget>[
+            if (hdr.isNotEmpty) Text(hdr),
+            if (favorite)
+              Icon(CupertinoIcons.star_fill, semanticLabel: strings.text('收藏')),
+            if (played)
+              Icon(
+                CupertinoIcons.checkmark_circle,
+                semanticLabel: strings.text('已观看'),
+              ),
+            if (newLabel != null) Text(newLabel),
+          ]
+        : const <Widget>[];
+    final label = _label(context, app, media, strings, badges);
+    return horizontal
+        ? _horizontalLayout(image, label)
+        : _column([
+            TvFocusArtwork(radius: _radius, child: image),
+            const SizedBox(height: 9),
+            label,
+          ]);
+  }
+
+  Widget _preview(AppState app, MediaItem media) {
+    final previews = previewUrls(app.api(server), media, app, landscape);
+    return MediaArtworkFrame(
+      radius: _radius,
+      child: Artwork(
+        url: previews.primary,
+        fallback: previews.fallback == null
+            ? null
+            : Artwork(url: previews.fallback),
+        fit: app.flag('thumbnailFill') ? BoxFit.cover : BoxFit.contain,
+      ),
+    );
+  }
+
+  Widget _artwork(MediaItem media, List<Widget> layers) => AspectRatio(
+    aspectRatio: landscape
+        ? 16 / 9
+        : horizontal && media.type == 'MusicAlbum'
+        ? 1
+        : 2 / 3,
+    child: Container(
+      decoration: const BoxDecoration(
+        borderRadius: BorderRadius.all(Radius.circular(_radius)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x14516a8b),
+            blurRadius: 12,
+            offset: Offset(0, 5),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(fit: StackFit.expand, children: layers),
+    ),
+  );
+
+  Widget _label(
+    BuildContext context,
+    AppState app,
+    MediaItem media,
+    AppStrings strings,
+    List<Widget> badges,
+  ) {
+    final color = secondaryText(context);
+    final caption = [
+      if (media.isEpisode)
+        media.localizedEpisodeSummary(strings, includeSeason: showEpisodeSeason)
+      else if (media.year > 0)
+        '${media.year}',
+      ...listMetadata(media, app, strings),
+    ].where((part) => part.isNotEmpty).join(' · ');
+    final historyProgress = media.localizedWatchHistoryProgress(strings);
+    final style = TextStyle(fontSize: 13, color: color, height: 1.4);
+    return _column([
+      Text(
+        landscape && !horizontal && media.seriesName.isNotEmpty
+            ? media.seriesName
+            : media.localizedName(strings),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          height: 1.35,
+        ),
+      ),
+      if (caption.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            caption,
+            maxLines: media.isEpisode && showEpisodeSeason ? null : 2,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+      if (historyProgress.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: DefaultTextStyle(
+            style: DefaultTextStyle.of(context).style.merge(style),
+            child: Text(historyProgress),
+          ),
+        ),
+      if (badges.isNotEmpty) _badgeRow(badges, color),
+    ]);
+  }
+
+  Widget _badgeRow(List<Widget> badges, Color color) => Padding(
+    padding: const EdgeInsets.only(top: 5),
+    child: IconTheme(
+      data: IconThemeData(size: 15, color: color),
+      child: DefaultTextStyle(
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: badges,
+        ),
+      ),
+    ),
+  );
+
+  Widget _column(List<Widget> children) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: children,
+  );
+
+  Widget _horizontalLayout(Widget image, Widget label) => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = (constraints.maxWidth * .30).clamp(0.0, 112.0);
+      return Row(
+        children: [
+          SizedBox(
+            width: width,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: width * 1.25),
+                child: image,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(child: label),
+        ],
+      );
+    },
+  );
 }
 
 class _Badge extends StatelessWidget {
