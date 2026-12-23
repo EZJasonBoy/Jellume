@@ -13,6 +13,7 @@ class GlassConfirmation extends StatelessWidget {
   });
 
   /// Standard confirmation for settings changes. Dismissal leaves them intact.
+  /// Pass catalog keys so the open dialog follows locale changes.
   static Future<bool> ask(
     BuildContext context, {
     required String title,
@@ -24,8 +25,8 @@ class GlassConfirmation extends StatelessWidget {
       context: context,
       animationStyle: TvMode.animationStyleOf(context),
       builder: (dialog) => GlassConfirmation(
-        title: Text(title),
-        content: Text(message),
+        title: Text(dialog.tr(title)),
+        content: Text(dialog.tr(message)),
         actions: [
           TextButton(
             autofocus: tv,
@@ -34,7 +35,7 @@ class GlassConfirmation extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: Text(confirmLabel ?? dialog.tr('确认')),
+            child: Text(dialog.tr(confirmLabel ?? '确认')),
           ),
         ],
       ),

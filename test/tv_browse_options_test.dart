@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/models.dart';
@@ -12,6 +14,7 @@ import 'support/fixture_api.dart';
 Future<FixtureApp> _openLibrary(
   WidgetTester tester, {
   FixtureApi? fixture,
+  bool appleTv = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(960, 540);
@@ -27,8 +30,15 @@ Future<FixtureApp> _openLibrary(
       state: app,
       child: TvMode(
         enabled: true,
+        appleTv: appleTv,
+        lightweightRendering: !appleTv,
         child: MaterialApp(
-          theme: tvTheme(ThemeData()),
+          theme: tvTheme(
+            ThemeData(
+              platform: appleTv ? TargetPlatform.iOS : TargetPlatform.android,
+            ),
+            lightweightRendering: !appleTv,
+          ),
           scrollBehavior: const TvScrollBehavior(),
           home: BrowsePage(
             server: fixtureServer,
@@ -213,6 +223,61 @@ void main() {
       );
     },
   );
+
+  for (final appleTv in [false, true]) {
+    final platform = appleTv ? 'Apple TV' : 'Android TV';
+    final keymap = appleTv ? 'ios' : 'android';
+    final activate = appleTv ? LogicalKeyboardKey.enter : select;
+    testWidgets(
+      '$platform restores filter retry focus without overriding navigation',
+      (tester) async {
+        const error = FormatException('Fixture');
+        final fixture = FixtureApi()..onFilters = (_) async => throw error;
+        await _openLibrary(tester, fixture: fixture, appleTv: appleTv);
+        await _openFrom(tester, _filterTrigger);
+        final retry = find.widgetWithText(FilledButton, '重试');
+        final apply = find.widgetWithText(FilledButton, '应用筛选');
+        expect(_focused(find.byType(TvKeyboardTarget)), isTrue);
+        await _key(tester, down);
+
+        Future<Completer<Json>> startRetry() async {
+          expect(_focused(retry), isTrue);
+          final pending = Completer<Json>();
+          fixture.onFilters = (_) => pending.future;
+          await tester.sendKeyEvent(activate, platform: keymap);
+          await tester.pump();
+          expect(retry, findsNothing);
+          expect(find.byType(CircularProgressIndicator), findsOneWidget);
+          return pending;
+        }
+
+        final first = await startRetry();
+        await tester.sendKeyEvent(activate, platform: keymap);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(fixture.calls.where((c) => c.kind == 'filters'), hasLength(2));
+        first.completeError(error);
+        await tester.pumpAndSettle();
+        final second = await startRetry();
+        await tester.sendKeyEvent(down, platform: keymap);
+        await tester.pump();
+        expect(_focused(apply), isTrue);
+        second.completeError(error);
+        await tester.pumpAndSettle();
+        expect(retry, findsOneWidget);
+        expect(_focused(apply), isTrue);
+
+        await _key(tester, LogicalKeyboardKey.arrowUp);
+        final third = await startRetry();
+        third.complete({});
+        await tester.pumpAndSettle();
+        expect(_focused(find.widgetWithText(CheckboxListTile, '仅看收藏')), isTrue);
+        expect(fixture.calls.where((c) => c.kind == 'filters'), hasLength(4));
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_focused(_filterTrigger), isTrue);
+      },
+    );
+  }
 
   testWidgets(
     'TV filter category scrolls to offscreen choices with directional keys',

@@ -461,12 +461,10 @@ class _SettingsDetailState extends State<SettingsDetail> {
   Future<void> _confirmReset(AppState app) async {
     final confirm = await GlassConfirmation.ask(
       context,
-      title: context.tr('恢复默认设置'),
-      message: context.tr(
-        app.networkProxy.matches(NetworkProxy.off)
-            ? '将恢复显示、播放和弹幕等设置。'
-            : '恢复默认设置并清除代理？',
-      ),
+      title: '恢复默认设置',
+      message: app.networkProxy.matches(NetworkProxy.off)
+          ? '将恢复显示、播放和弹幕等设置。'
+          : '恢复默认设置并清除代理？',
     );
     if (confirm && mounted) await _persist(app.resetSettings);
   }

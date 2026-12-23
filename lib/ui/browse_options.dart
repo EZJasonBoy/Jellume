@@ -312,6 +312,19 @@ class _FilterSheetState extends State<FilterSheet> {
   Future<_FilterOptions> _load() =>
       _fetchFilters(context, widget.server, widget.container, scope);
 
+  void _focusFirstOption(FocusNode region) {
+    if (!region.hasPrimaryFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !region.hasPrimaryFocus ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      final first = region.traversalDescendants.firstOrNull;
+      if (first != null) tvRequestFocus(first);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -389,13 +402,19 @@ class _FilterSheetState extends State<FilterSheet> {
     BuildContext context,
     AsyncSnapshot<_FilterOptions> snapshot,
   ) {
+    final tv = TvMode.of(context);
     // FutureBuilder retains the old error while a retry is in flight.
     if (snapshot.connectionState != ConnectionState.done) {
-      return const Padding(
+      const loading = Padding(
         padding: EdgeInsets.all(40),
         child: CircularProgressIndicator(),
       );
+      return tv ? const TvFocusHighlight(radius: 16, child: loading) : loading;
     }
+    // Directional navigation can also return to the loading region after
+    // the request completes. Follow its focus as well as the snapshot.
+    final region = tv ? Focus.of(context) : null;
+    if (region != null) _focusFirstOption(region);
     if (snapshot.hasError) {
       final failed = future;
       return FeedbackPane(
@@ -403,13 +422,14 @@ class _FilterSheetState extends State<FilterSheet> {
         message: readableError(snapshot.error!, context.strings),
         retry: () {
           if (!mounted || !identical(future, failed)) return;
+          // Keep focus on the region while the button is replaced.
+          if (region != null && region.hasFocus) region.requestFocus();
           setState(() {
             future = _load();
           });
         },
       );
     }
-    final tv = TvMode.of(context);
     final query = search.text;
     final options = snapshot.requireData;
     final values = {
@@ -476,8 +496,9 @@ class _FilterSheetState extends State<FilterSheet> {
       label: context.tr('搜索选项'),
       onChanged: (_) => setState(() {}),
     );
-    final options = Flexible(
-      child: FutureBuilder<_FilterOptions>(future: future, builder: _options),
+    final options = FutureBuilder<_FilterOptions>(
+      future: future,
+      builder: _options,
     );
     final clear = TextButton(
       onPressed: () => setState(() {
@@ -505,7 +526,7 @@ class _FilterSheetState extends State<FilterSheet> {
           spacing: 8,
           children: [
             Focus(focusNode: _searchRegion, child: searchField),
-            options,
+            Flexible(child: Focus(skipTraversal: true, child: options)),
             Wrap(spacing: 12, children: [apply, clear, _cancelButton(context)]),
           ],
         ),
@@ -519,7 +540,7 @@ class _FilterSheetState extends State<FilterSheet> {
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: searchField,
         ),
-        options,
+        Flexible(child: options),
         Padding(
           padding: const EdgeInsets.all(20),
           child: OverflowBar(

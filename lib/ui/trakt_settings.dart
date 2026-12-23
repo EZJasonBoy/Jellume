@@ -143,9 +143,9 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
     if (_saving) return;
     final confirm = await GlassConfirmation.ask(
       context,
-      title: context.tr('断开 Trakt 连接'),
-      message: context.tr('将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。'),
-      confirmLabel: context.tr('断开连接'),
+      title: '断开 Trakt 连接',
+      message: '将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。',
+      confirmLabel: '断开连接',
     );
     if (!mounted) return;
     if (!confirm) {
