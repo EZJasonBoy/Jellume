@@ -191,6 +191,14 @@ void main() {
     expectHero('A', 0);
     await refresh(['X', 'A', 'B']);
     expectHero('A', 1);
+    api.onViews = (_) async => throw const FormatException('unavailable');
+    await refresh(['X', 'A', 'B']);
+    expect(find.byType(FeedbackPane), findsOneWidget);
+    expectHero('A', 1);
+    api.onViews = null;
+    await refresh(['X', 'A', 'B']);
+    expect(find.byType(FeedbackPane), findsNothing);
+    expectHero('A', 1);
     await refresh(['X', 'B']);
     expectHero('X', 0);
     await refresh(['A', 'X', 'B']);

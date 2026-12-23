@@ -171,6 +171,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
               ),
             if (heroes.isNotEmpty)
               SliverToBoxAdapter(
+                key: ObjectKey(data),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                   child: HeroCarousel(
