@@ -235,6 +235,7 @@ extension _TvPlayback on PlaybackSession {
     bitrate = request.maxBitrate;
     _tvAudioIndex = plan.audioIndex;
     _tvSubtitle = request.subtitle;
+    _tvPendingSubtitle = request.pendingSubtitle;
     selectedServerSubtitle = request.subtitleIndex;
     serverSubtitleIndices.clear();
     lastPosition = request.resume;

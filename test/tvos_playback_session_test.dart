@@ -112,9 +112,11 @@ class _Api extends FixtureApi {
   }
 
   int subtitleRequests = 0;
+  Completer<void>? subtitleDownload;
   @override
   Future<Uint8List> subtitleBytes(Uri address, RequestScope scope) async {
     subtitleRequests++;
+    if (subtitleDownload case final download?) await download.future;
     return Uint8List.fromList(
       '1\n00:00:00,000 --> 00:00:02,000\nTest\n'.codeUnits,
     );
@@ -357,6 +359,31 @@ void main() {
       expect(api.subtitleRequests, 0);
     });
   }
+
+  test('a pending subtitle is scoped to its source', () async {
+    api.source['IsRemote'] = true;
+    app.settings['rememberSubtitle'] = true;
+    await app.preferences.setString('subtitle/fixture/other', 'no');
+    final download = api.subtitleDownload = Completer<void>();
+    addTearDown(() {
+      if (!download.isCompleted) download.complete();
+    });
+    await session.open();
+    expect(api.subtitleRequests, 1);
+
+    // Both sources publish a subtitle at the same index.
+    api.source['Id'] = 'other';
+    await session.selectSource('other', Duration.zero);
+    expect(session.error, isNull);
+    expect(session.source?['Id'], 'other');
+    download.complete();
+    await drain();
+    await session.open();
+    expect(session.error, isNull);
+    expect(api.subtitleRequests, 1);
+    expect(session.selectedServerSubtitle, isNull);
+    expect(app.preferences.getString('subtitle/fixture/other'), 'no');
+  });
 
   Future<void> episode(String id) async {
     await session.stop();
