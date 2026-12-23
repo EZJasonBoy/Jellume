@@ -23,7 +23,7 @@ class _DelayedPreferences extends Fake implements SharedPreferences {
   final writes = <Completer<void>>[];
 
   @override
-  String? getString(String key) =>
+  String? get(String key) =>
       key == 'cloudBackup/provider' ? BackupProvider.webDav.name : cache[key];
 
   @override
@@ -250,6 +250,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
       expect(find.text('已取消同步'), findsNothing);
+    },
+  );
+
+  test(
+    'a failed WebDAV write is redacted and releases the next save',
+    () async {
+      final prefs = _DelayedPreferences();
+      final first = prefs.saveBackupLocation(
+        webDav: (directory: 'https://dav.invalid/first', user: 'first'),
+      );
+      final error = expectLater(
+        first,
+        throwsA(
+          isA<PersistenceError>().having((e) => e.message, 'message', '设置保存失败'),
+        ),
+      );
+      final retry = prefs.saveBackupLocation(provider: BackupProvider.iCloud);
+      await pumpEventQueue();
+      prefs.writes[0].completeError(StateError('https://dav.invalid/first'));
+      await pumpEventQueue();
+      expect(prefs.writes, hasLength(2));
+      prefs.writes[1].complete();
+      await error;
+      await pumpEventQueue();
+      prefs.writes[2].complete();
+      await retry;
+      expect(prefs.stored['cloudBackup/provider'], 'iCloud');
     },
   );
 

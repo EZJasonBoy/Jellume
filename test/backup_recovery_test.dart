@@ -250,6 +250,36 @@ void main() {
   const service = AiService('Example', 'https://example.test/v1', key, 'model');
   const secret = 'synthetic-passphrase';
 
+  test('the TV and native page share only the WebDAV location and account', () async {
+    final app = create(television: true);
+    final backup = RemoteBackup(
+      app,
+      (_, _) async => true,
+      appleTv: true,
+      openStore: (_, _) => _Store(null),
+    );
+    addTearDown(backup.cancel);
+    await prefs.saveBackupLocation(provider: BackupProvider.googleDrive);
+    expect(backup.options['provider'], 'iCloud');
+    await backup.start({
+      'provider': 'webDav',
+      'upload': true,
+      'directory': ' https://dav.invalid/test ',
+      'user': 'fixture',
+      'password': 'synthetic-password',
+      'secret': secret,
+    });
+    final saved = prefs.backupLocation(BackupProvider.values);
+    expect(saved.provider, BackupProvider.webDav);
+    expect(saved.directory, 'https://dav.invalid/test');
+    expect(saved.user, 'fixture');
+    expect(backup.options['directory'], saved.directory);
+    expect(backup.options['user'], saved.user);
+    final values = prefs.base.getKeys().map(prefs.base.get);
+    expect(values, isNot(contains('synthetic-password')));
+    expect(values, isNot(contains(secret)));
+  });
+
   test(
     'remote restore needs separate TV approval before enabling a proxy',
     () async {

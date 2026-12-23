@@ -72,9 +72,6 @@ class SyncPage extends StatefulWidget {
 }
 
 class _SyncPageState extends State<SyncPage> {
-  // A retry can share preferences with a page that has already been closed.
-  static final _webDavWrites = Expando<Future<void>>();
-
   final _titleScroll = ScrollController();
   final directory = TextEditingController(),
       user = TextEditingController(),
@@ -100,13 +97,10 @@ class _SyncPageState extends State<SyncPage> {
       web: kIsWeb,
       appleTv: TvMode.isAppleTv(context),
     );
-    final prefs = AppScope.read(context).preferences;
-    final saved = prefs.getString('cloudBackup/provider');
-    provider =
-        providers.where((item) => item.name == saved).firstOrNull ??
-        providers.first;
-    directory.text = prefs.getString('webdav/directory') ?? '';
-    user.text = prefs.getString('webdav/user') ?? '';
+    final saved = AppScope.read(context).preferences.backupLocation(providers);
+    provider = saved.provider;
+    directory.text = saved.directory;
+    user.text = saved.user;
     if (providers.contains(BackupProvider.iCloud) &&
         providers.contains(BackupProvider.googleDrive)) {
       checkDriveConfiguration();
@@ -195,19 +189,10 @@ class _SyncPageState extends State<SyncPage> {
     if (store.address.scheme == 'http') {
       await checkHttp(app, store.address.origin, warning: davHttpWarning);
     }
-    final prefs = app.preferences;
-    final previous = _webDavWrites[prefs] ?? Future<void>.value();
-    final write = previous.then((_) async {
-      // Cancel only before the pair starts. Both setters update the cache now.
-      store.check();
-      await Future.wait([
-        prefs.setString('webdav/directory', path),
-        prefs.setString('webdav/user', store.user),
-      ]);
-    });
-    // Report errors to this operation without blocking subsequent retries.
-    _webDavWrites[prefs] = write.catchError((Object _) {});
-    await write;
+    await app.preferences.saveBackupLocation(
+      webDav: (directory: path, user: store.user),
+      check: store.check,
+    );
   }
 
   void showProgress(_SyncOperation work, String key) {
@@ -423,8 +408,14 @@ class _SyncPageState extends State<SyncPage> {
       provider = item;
       status = null;
     });
-    await AppScope.read(context).preferences
-        .setString('cloudBackup/provider', item.name);
+    try {
+      await AppScope.read(context).preferences
+          .saveBackupLocation(provider: item);
+    } on PersistenceError catch (error) {
+      if (mounted && !busy && provider == item) {
+        setState(() => status = _SyncFeedback(StatusKind.error, error.message));
+      }
+    }
   }
 
   List<Widget> locationControls() => [
