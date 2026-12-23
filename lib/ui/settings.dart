@@ -64,10 +64,9 @@ class _SettingField extends StatefulWidget {
   final String value;
   final String? Function(String) normalize;
   final String? invalidMessage;
-  final void Function(String) onCommit;
+  final Future<bool> Function(String) onCommit;
   final InputDecoration decoration;
   final TextInputType? keyboardType;
-  final int revision;
   const _SettingField({
     required this.value,
     required this.normalize,
@@ -75,7 +74,6 @@ class _SettingField extends StatefulWidget {
     required this.decoration,
     this.invalidMessage,
     this.keyboardType,
-    this.revision = 0,
   });
   @override
   State<_SettingField> createState() => _SettingFieldState();
@@ -95,7 +93,7 @@ class _SettingFieldState extends State<_SettingField> {
     if (!focus.hasFocus) commit();
   }
 
-  void commit() {
+  Future<void> commit() async {
     final next = widget.normalize(controller.text);
     if (next == null) return;
     controller.value = TextEditingValue(
@@ -104,15 +102,17 @@ class _SettingFieldState extends State<_SettingField> {
     );
     if (next == committed) return;
     committed = next;
-    widget.onCommit(next);
+    final saved = await widget.onCommit(next);
+    if (saved || !mounted || committed != next) return;
+    // Allow a retry without overwriting a newer edit.
+    committed = widget.value;
+    if (!focus.hasFocus && controller.text == next) controller.text = committed;
   }
 
   @override
   void didUpdateWidget(_SettingField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((widget.value != oldWidget.value ||
-            widget.revision != oldWidget.revision) &&
-        !focus.hasFocus) {
+    if (widget.value != oldWidget.value && !focus.hasFocus) {
       committed = widget.value;
       controller.text = widget.value;
     }
@@ -379,7 +379,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
   late final _appInfo = _device.invokeMapMethod<String, String>('appInfo');
   late final _supportsPip = PlaybackWindow.supportsPictureInPicture();
   late final _isDuo = PlaybackFullscreen.isDuoDevice();
-  int _proxyFieldRevision = 0;
 
   Widget _infoRow(String label, String key) => FutureBuilder(
     future: _appInfo,
@@ -471,22 +470,28 @@ class _SettingsDetailState extends State<SettingsDetail> {
         ],
       ),
     );
-    if (confirm == true) await app.resetSettings();
+    if (confirm == true) await _persist(app.resetSettings);
   }
 
-  Future<void> _saveProxy(
+  Future<bool> _persist(Future<void> Function() write) async {
+    try {
+      await write();
+      return true;
+    } on PersistenceError {
+      // AppState reports the failure. Only the edited field needs to roll back.
+      return false;
+    }
+  }
+
+  Future<bool> _saveSetting(AppState app, String key, Object value) =>
+      _persist(() => app.setSetting(key, value));
+
+  Future<bool> _saveProxy(
     AppState app,
     String url, {
     ProxyType? type,
     bool? enabled,
-  }) async {
-    try {
-      await app.saveNetworkProxy(url, type: type, enabled: enabled);
-    } on PersistenceError {
-      // The application reports storage failures without showing the URL.
-      if (mounted) setState(() => _proxyFieldRevision++);
-    }
-  }
+  }) => _persist(() => app.saveNetworkProxy(url, type: type, enabled: enabled));
 
   TextStyle? get rowStyle => Theme.of(context).textTheme.bodyLarge;
   TextStyle? get descriptionStyle =>
@@ -511,7 +516,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
     return _switchRow(
       title,
       app.flag(key),
-      (next) => app.setSetting(key, next),
+      (next) => _saveSetting(app, key, next),
       subtitle,
     );
   }
@@ -575,7 +580,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
       title: context.tr(title),
       value: options.containsKey(preferred) ? preferred : options.keys.first,
       options: options,
-      onChanged: (next) => app.setSetting(key, next),
+      onChanged: (next) => _saveSetting(app, key, next),
     );
   }
 
@@ -628,7 +633,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
                   onChanged: (v) => local(() => pending = v),
                   onChangeEnd: (v) {
                     local(() => pending = null);
-                    app.setSetting(key, v);
+                    _saveSetting(app, key, v);
                   },
                 ),
               ),

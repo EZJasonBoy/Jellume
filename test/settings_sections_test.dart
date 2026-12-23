@@ -1,12 +1,35 @@
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/l10n/strings.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FailingPreferences implements SharedPreferences {
+  _FailingPreferences(this.base);
+  final SharedPreferences base;
+  bool failNextWrite = false;
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    if (key == 'settings' && failNextWrite) {
+      failNextWrite = false;
+      return false;
+    }
+    return base.setString(key, value);
+  }
+
+  @override
+  Future<void> reload() => base.reload();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   Future<AppState> createApp() async {
@@ -31,6 +54,75 @@ void main() {
   }
 
   Finder picker(String key) => find.byKey(ValueKey('setting/$key'));
+
+  testWidgets('failed reset retains preferences and the saved proxy', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    final prefs = _FailingPreferences(await SharedPreferences.getInstance());
+    final app = AppState(prefs, supportsNetworkProxy: true);
+    addTearDown(app.dispose);
+    addTearDown(() => AppNetwork.configure(NetworkProxy.off));
+    await app.setSetting('themeMode', 'dark');
+    await app.saveNetworkProxy('https://proxy.invalid:8443', enabled: true);
+    final proxy = app.networkProxy;
+    await show(tester, app, 'general');
+    final reset = find.text('Reset settings');
+    await tester.scrollUntilVisible(
+      reset,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    Future<void> confirmReset() async {
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+    }
+
+    prefs.failNextWrite = true;
+    await confirmReset();
+    expect(tester.takeException(), isNull);
+    expect(app.settingsWriteError, isA<PersistenceError>());
+    expect(app.text('themeMode'), 'dark');
+    expect(app.networkProxy.matches(proxy), isTrue);
+    final restored = AppState(prefs.base, supportsNetworkProxy: true);
+    addTearDown(restored.dispose);
+    await restored.load();
+    expect(restored.text('themeMode'), 'dark');
+    expect(restored.networkProxy.matches(proxy), isTrue);
+
+    await confirmReset();
+    expect(app.settingsWriteError, isNull);
+    expect(app.text('themeMode'), AppState.defaults['themeMode']);
+    expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+  });
+
+  testWidgets('a failed field edit can be retried with the same value', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = _FailingPreferences(await SharedPreferences.getInstance());
+    final app = AppState(prefs);
+    addTearDown(app.dispose);
+    await show(tester, app, 'identity');
+    final field = find.byType(TextFormField).first;
+    Future<void> edit() async {
+      await tester.enterText(field, 'Example/1.0');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+    }
+
+    prefs.failNextWrite = true;
+    await edit();
+    expect(app.settingsWriteError, isA<PersistenceError>());
+    expect(tester.widget<TextFormField>(field).controller!.text, isEmpty);
+    await edit();
+    expect(app.settingsWriteError, isNull);
+    expect(app.clientIdentity.userAgent, 'Example/1.0');
+  });
 
   testWidgets('translated choices persist their original IDs and types', (
     tester,

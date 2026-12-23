@@ -14,7 +14,7 @@ extension _SettingsSections on _SettingsDetailState {
       }),
       _AccentColorSetting(
         selected: app.value('accentColor').toInt(),
-        onSelected: (color) => app.setSetting('accentColor', color),
+        onSelected: (color) => _saveSetting(app, 'accentColor', color),
       ),
       _choice(app, 'defaultModule', '默认打开', {
         0: context.tr('首页'),
@@ -62,7 +62,7 @@ extension _SettingsSections on _SettingsDetailState {
             floatingLabelBehavior: FloatingLabelBehavior.always,
             errorMaxLines: 4,
           ),
-          onCommit: (v) => app.setSetting(field.key, v),
+          onCommit: (v) => _saveSetting(app, field.key, v),
         ),
       _note(
         '用于自托管媒体服务器的兼容性配置与连接调试。各项可单独修改，留空使用默认值。设备 ID 保持不变。请遵守服务器管理员的访问策略及相关服务条款。',
@@ -123,7 +123,6 @@ extension _SettingsSections on _SettingsDetailState {
         },
       ),
       _SettingField(
-        revision: _proxyFieldRevision,
         value: saved.url,
         keyboardType: TextInputType.url,
         normalize: (text) =>
@@ -212,7 +211,7 @@ extension _SettingsSections on _SettingsDetailState {
     ),
     normalize: (v) =>
         '${(int.tryParse(v) ?? app.value(key).round()).clamp(1, 8192)}',
-    onCommit: (v) => app.setSetting(key, int.parse(v)),
+    onCommit: (v) => _saveSetting(app, key, int.parse(v)),
   );
 
   List<_SettingSection> _interfaceSections(AppState app) {
@@ -367,7 +366,7 @@ extension _SettingsSections on _SettingsDetailState {
           labelText: context.tr('弹弹play 兼容 API 地址'),
           errorMaxLines: 5,
         ),
-        onCommit: (v) => app.setSetting('danmakuApiUrl', v),
+        onCommit: (v) => _saveSetting(app, 'danmakuApiUrl', v),
       ),
     ]),
     _SettingSection(context.tr('显示与同步'), [
