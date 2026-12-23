@@ -46,13 +46,7 @@ extension _PlayerPageOptions on _PlayerPageState {
               ],
               FilledButton(
                 onPressed: () async {
-                  if (saving ||
-                      !mounted ||
-                      session != s ||
-                      s.closed ||
-                      s.app.active != s.server) {
-                    return;
-                  }
+                  if (saving || !_canUseMenu(s)) return;
                   saving = true;
                   try {
                     await s.app.setSetting(key, Map.of(seconds));
@@ -126,7 +120,8 @@ extension _PlayerPageOptions on _PlayerPageState {
     final route = ModalRoute.of(row);
     final current = session;
     final media = item;
-    if (route == null || !route.isCurrent || current == null) return;
+    if (route == null || !route.isCurrent || !_canUseMenu(current)) return;
+    final playerRoute = ModalRoute.of(context);
     Navigator.pop(row);
     if (parent != null) {
       if (!parent.isCurrent) return;
@@ -134,13 +129,10 @@ extension _PlayerPageOptions on _PlayerPageState {
       await parent.completed;
     }
     await route.completed;
-    if (!mounted ||
+    if (!_canUseMenu(current) ||
         menuOpen ||
-        !_canChangeMedia ||
-        session != current ||
         item != media ||
-        current.app.active != widget.server ||
-        ModalRoute.isCurrentOf(context) != true) {
+        playerRoute?.isCurrent != true) {
       return;
     }
     await action();
@@ -246,7 +238,7 @@ extension _PlayerPageOptions on _PlayerPageState {
       if (s.dolbyVisionMode case final mode? when !state.completed)
         _dolbyVisionOption(sheet, s, mode),
       if (s.app.flag('skipSegmentButton') &&
-          s.app.active == s.server &&
+          _canUseMenu(s) &&
           s.seasonKey != null)
         playbackSubmenu(
           CupertinoIcons.forward_end,

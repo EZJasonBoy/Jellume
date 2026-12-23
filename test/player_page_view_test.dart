@@ -12,6 +12,8 @@ import 'package:jellume/player/player_page.dart';
 import 'package:jellume/player/segment_button.dart';
 import 'package:jellume/player/session.dart';
 import 'package:jellume/player/status_overlay.dart';
+import 'package:jellume/player/subtitle_timing.dart';
+import 'package:jellume/player/translated_subtitles.dart';
 import 'package:jellume/player/transport_controls.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -35,6 +37,8 @@ class _ViewApi extends FixtureApi {
 
 final _transport = find.byType(PlaybackTransportControls);
 final _gestures = find.byType(PlaybackGestureSurface);
+final _speed = find.byKey(const ValueKey('playback-speed'));
+final _menus = find.byType(SheetHeader, skipOffstage: false);
 final _video = find.byWidgetPredicate(
   (w) => w is ExcludeFocus && w.key is ObjectKey,
 );
@@ -43,9 +47,10 @@ Future<PlaybackSession> _mount(
   WidgetTester tester, {
   bool tv = false,
   int episodeIndex = 0,
+  Size size = const Size(960, 540),
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(960, 540);
+  tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
   SharedPreferences.setMockInitialValues({});
   final app = FixtureApp(await SharedPreferences.getInstance(), _ViewApi());
@@ -124,31 +129,150 @@ Future<void> _back(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _replaceServer(
+  WidgetTester tester,
+  PlaybackSession session,
+  Json patch,
+) async {
+  final page = tester.element(find.byType(PlayerPage, skipOffstage: false));
+  final server = Server.fromJson({...session.server.toJson(), ...patch});
+  session.app.servers = [server];
+  await session.app.select(server);
+  await tester.pump(); // The account change schedules exit after layout.
+  // media_kit cancels its stream subscriptions on the platform event loop.
+  for (var i = 0; i < 12 && session.closed && page.mounted; i++) {
+    await tester.runAsync(drain);
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets(
     'renaming a server keeps the player, rotating the login closes it',
     (tester) async {
       final session = await _mount(tester, tv: true);
-      final app = session.app;
-      Future<void> replace(Json patch) async {
-        final server = Server.fromJson({...fixtureServer.toJson(), ...patch});
-        app.servers = [server];
-        await app.select(server);
-        await tester.pump(); // The account change schedules exit after layout.
-        await tester.pumpAndSettle();
-      }
-
-      await replace({'name': 'Renamed'});
+      await _replaceServer(tester, session, {'name': 'Renamed'});
       expect(session.closed, isFalse);
       expect(find.byType(PlayerPage), findsOneWidget);
-      await replace({'token': 'replacement'});
-      // media_kit cancels its stream subscriptions on the platform event loop.
-      await tester.runAsync(drain);
-      await tester.pumpAndSettle();
+      await _replaceServer(tester, session, {'token': 'replacement'});
       expect(session.closed, isTrue);
       expect(find.byType(PlayerPage), findsNothing);
     },
   );
+
+  for (final (size, covered) in [
+    (const Size(960, 540), false),
+    (const Size(390, 844), true),
+  ]) {
+    testWidgets(
+      'login change closes nested menus at $size (covered: $covered)',
+      (tester) async {
+        final session = await _mount(tester, size: size);
+        await tester.tap(find.byTooltip('更多播放设置'));
+        await tester.pumpAndSettle();
+        await tester.tap(_speed);
+        await tester.pumpAndSettle();
+        expect(find.text('1.5×'), findsOneWidget);
+        expect(_menus, findsNWidgets(2));
+        if (covered) {
+          unawaited(
+            showDialog<void>(
+              context: tester.element(find.text('1.5×')),
+              builder: (_) => const AlertDialog(title: Text('Unrelated')),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        await _replaceServer(tester, session, {'token': 'replacement'});
+        expect(session.closed, isTrue);
+        expect(_menus, findsNothing);
+        expect(find.byType(PlayerPage, skipOffstage: false), findsNothing);
+        if (covered) {
+          expect(find.text('Unrelated').hitTestable(), findsOneWidget);
+          await _back(tester);
+        }
+        expect(
+          tester.state<NavigatorState>(find.byType(Navigator)).canPop(),
+          isFalse,
+        );
+      },
+    );
+  }
+
+  testWidgets('external removal also closes a menu before its first frame', (
+    tester,
+  ) async {
+    final session = await _mount(tester);
+    final player = ModalRoute.of(tester.element(find.byType(PlayerPage)))!;
+    await tester.tap(find.byTooltip('更多播放设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(_speed);
+    player.navigator!.removeRoute(player);
+    await tester.pumpAndSettle();
+    await tester.runAsync(drain);
+    await tester.pumpAndSettle();
+    expect(session.closed, isTrue);
+    expect(_menus, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a rename keeps the open season settings usable', (tester) async {
+    final session = await _mount(tester);
+    await session.app.setSetting('skipSegmentButton', true);
+    await tester.tap(find.byTooltip('更多播放设置'));
+    await tester.pumpAndSettle();
+    final season = find.text('本季片头片尾时长');
+    expect(season, findsOneWidget);
+    await _replaceServer(tester, session, {'name': 'Renamed'});
+    expect(season, findsOneWidget);
+    await tester.ensureVisible(season);
+    await tester.tap(season);
+    await tester.pumpAndSettle();
+    tester.widget<Slider>(find.byType(Slider).first).onChanged!(42);
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(session.app.settings[session.seasonKey]['intro'], 42);
+    expect(find.text('播放设置'), findsOneWidget);
+    expect(session.closed, isFalse);
+  });
+
+  testWidgets('login change dismisses subtitle timing and pending sync', (
+    tester,
+  ) async {
+    final session = await _mount(tester);
+    final release = Completer<void>();
+    late RequestScope request;
+    session.captionChoices = [(source: 0, target: null)];
+    session.captions = CaptionTranslation([
+      CaptionTrack([const CaptionLine(0, 1000, 'Subtitle')], null),
+    ], () => 0);
+    session.subtitleMatcher = (s, t, i, work, {required allowAudio}) async {
+      request = work;
+      await release.future;
+      return null;
+    };
+    await tester.tap(find.byTooltip('字幕'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('字幕时间轴校准'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('subtitle-sync-start')));
+    await tester.pump();
+    expect(find.text('正在匹配字幕时间轴'), findsOneWidget);
+    expect(request.cancelled, isFalse);
+
+    await _replaceServer(tester, session, {'userId': 'another-user'});
+    expect(request.cancelled, isTrue);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(SubtitleTimingPanel, skipOffstage: false), findsNothing);
+    expect(_menus, findsNothing);
+    expect(find.byType(PlayerPage), findsNothing);
+    release.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('a buffering decoder does not obscure the retry action', (
     tester,
@@ -276,6 +400,13 @@ void main() {
     expect(tester.widget<PlaybackGestureSurface>(_gestures).seekEnabled, false);
     await gestures.seek!(const Duration(seconds: 45));
     expect(session.lastPosition, const Duration(seconds: 15));
+    await tester.tap(_speed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.5×'));
+    await tester.pumpAndSettle();
+    expect(session.player.state.rate, 1.5);
+    expect(find.text('播放设置'), findsOneWidget);
+    expect(tester.widget<PlaybackGestureSurface>(_gestures).seekEnabled, false);
     await _back(tester);
     expect(tester.widget<PlaybackGestureSurface>(_gestures).seekEnabled, true);
   });

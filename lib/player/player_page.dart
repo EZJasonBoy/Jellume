@@ -90,7 +90,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackBattery battery;
   late final PlaybackWindow playbackWindow;
   late final PlaybackFullscreen _fullscreen;
-  int openMenus = 0;
+  late final _menuRoutes = PlaybackMenuRoutes(ModalRoute.of(context));
   bool switching = false, gestureDragging = false;
   Timer? hide;
   final _segmentFocus = FocusNode(debugLabel: 'Skip segment');
@@ -510,12 +510,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> exit() async {
-    if (exiting) return;
+    if (!mounted || exiting) return;
     final owner = session;
     final report = owner != null && _canPrompt(owner)
         ? owner.takeReport(leaving: true)
         : null;
     exiting = true;
+    _menuRoutes.close();
     _danmaku.stop();
     if (casting != null) await _castKey.currentState?.finish();
     if (!mounted) return;
@@ -600,30 +601,40 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     trigger,
   );
 
+  bool _canUseMenu(PlaybackSession? owner) =>
+      mounted &&
+      owner != null &&
+      identical(session, owner) &&
+      _canChangeMedia &&
+      owner.server.sameLogin(owner.app.active);
+
   Future<void> _presentMenu(
     String title,
     Widget options,
     BuildContext? trigger, {
     double bottomSpacing = 16,
   }) async {
-    unawaited(releaseRate());
-    setState(() {
-      openMenus++;
-      menuOpen = true;
-      controls = true;
-    });
-    hide?.cancel();
+    if (!_canUseMenu(session)) return;
+    if (!menuOpen) {
+      unawaited(releaseRate());
+      setState(() {
+        menuOpen = true;
+        controls = true;
+      });
+      hide?.cancel();
+    }
     try {
       await showPlaybackMenuSheet(
         context,
+        owner: _menuRoutes,
         title: title,
         options: options,
         trigger: trigger,
         bottomSpacing: bottomSpacing,
       );
     } finally {
-      if (mounted) {
-        setState(() => menuOpen = --openMenus > 0);
+      if (mounted && !exiting && !_menuRoutes.hasOpenRoutes) {
+        setState(() => menuOpen = false);
         armHide();
       }
     }
@@ -638,14 +649,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         context,
         current,
         menu,
-        () => mounted && !exiting && !switching && identical(session, current),
+        () => _canUseMenu(current),
         (trigger) async {
-          if (!mounted || session != current || _timingSession != null) return;
+          if (!_canUseMenu(current) || _timingSession != null) return;
           setState(() => _timingSession = current);
           try {
             await showSubtitleTiming(trigger, current);
           } finally {
-            if (mounted) setState(() => _timingSession = null);
+            if (mounted && !exiting) setState(() => _timingSession = null);
           }
         },
       );
