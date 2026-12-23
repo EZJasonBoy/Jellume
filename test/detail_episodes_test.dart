@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/player/queue.dart';
 import 'package:jellume/ui/detail_episodes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -177,20 +178,88 @@ void main() {
     expect(episodes.pager!.items, [api.catalog.first]);
   });
 
+  Future<void> failRefill(int total) async {
+    final first = api.page = Completer<MediaPage>();
+    episodes.load();
+    final second = api.page = Completer<MediaPage>();
+    first.complete(MediaPage([], total, rawCount: 24));
+    await drain();
+    second.completeError(TimeoutException('refill'));
+    await drain();
+  }
+
+  test(
+    'a slow index waits for the retried refill without restarting',
+    () async {
+      final index = api.index = Completer<MediaPage>();
+      await failRefill(49);
+      final pending = episodes.pending;
+      final retry = api.page = Completer<MediaPage>();
+      episodes.retry();
+      episodes.retry(); // A second tap before the error action disappears.
+      index.complete(MediaPage([], 0));
+      await drain();
+      expect(api.lookups, hasLength(1));
+      expect(episodes.pending, same(pending));
+
+      final last = api.page = Completer<MediaPage>();
+      retry.complete(MediaPage([], 49, rawCount: 24));
+      await drain();
+      expect(api.pages.map((page) => page.$2), [0, 24, 24, 48]);
+      expect(episodes.pending, same(pending));
+      final target = _episode(1, 49);
+      last.complete(MediaPage([target], 49));
+      expect(await pending, isTrue);
+      expect(episodes.target, same(target));
+    },
+  );
+
   for (final (smart, indexed) in [
     (true, true),
     (true, false),
     (false, false),
   ]) {
+    final season = smart ? 's1' : 's0';
+    MediaItem prepareTarget(int number) {
+      app.settings['smartContinuation'] = smart;
+      final target = _episode(smart ? 1 : 0, number);
+      api.catalog
+        ..clear()
+        ..addAll([if (indexed) target]);
+      return target;
+    }
+
+    test(
+      'retry keeps the filtered offset (smart=$smart, indexed=$indexed)',
+      () async {
+        final target = prepareTarget(25);
+        await failRefill(25);
+        final pager = episodes.pager!;
+        expect(pager.items, isEmpty);
+        expect(pager.error, isA<TimeoutException>());
+
+        final retry = api.page = Completer<MediaPage>();
+        episodes.retry();
+        expect(api.pages, [(season, 0), (season, 24), (season, 24)]);
+        expect(episodes.pager, same(pager));
+        expect(episodes.target, indexed ? same(target) : isNull);
+        final refresh = episodes.pending;
+        expect(refresh, indexed ? isNull : isNotNull);
+        retry.complete(MediaPage([target], 25));
+        if (!indexed) expect(await refresh, isTrue);
+        await drain();
+        expect(pager.error, isNull);
+        expect(pager.offset, 25);
+        expect(pager.items, [target]);
+        expect(episodes.target, same(target));
+        expect(api.lookups, hasLength(smart ? 1 : 0));
+      },
+    );
+
     test(
       'an empty shelf resumes at its offset (smart=$smart, indexed=$indexed)',
       () async {
-        app.settings['smartContinuation'] = smart;
-        final season = smart ? 's1' : 's0';
-        final target = _episode(smart ? 1 : 0, 3);
-        api.catalog
-          ..clear()
-          ..addAll([if (indexed) target]);
+        final target = prepareTarget(3);
         final first = api.page = Completer<MediaPage>();
         episodes.load();
         final pager = episodes.pager!;
@@ -264,6 +333,31 @@ void main() {
   });
 
   test(
+    'manual selection and playback distinguish a season parent from the series',
+    () async {
+      final unlisted = _episode(2, 25, {'ParentId': 'other-season'});
+      final byNumber = _episode(2, 26, {'ParentId': 'show'});
+      final exact = _episode(2, 27, {'SeasonId': 's2', 'ParentId': 's1'});
+      api.catalog
+        ..clear()
+        ..addAll([unlisted, byNumber, exact]);
+      episodes.load();
+      await episodes.pending;
+      // Automatic navigation still falls back to the first numbered season.
+      expect(episodes.season.id, 's2');
+      expect(episodes.target, same(unlisted));
+
+      episodes.selectSeason('s2');
+      await episodes.pending;
+      expect(episodes.target, same(byNumber));
+      final queue = PlaybackQueue(api, exact, episodes.queueFor(exact));
+      addTearDown(queue.dispose);
+      expect(queue.seasonEpisodes(exact), [byNumber, exact]);
+      expect(queue.items, [unlisted, byNumber, exact]);
+    },
+  );
+
+  test(
     'manual selection needs an id for ambiguous or absent numbers',
     () async {
       final model = DetailEpisodes(app, fixtureServer, 'show', [
@@ -297,8 +391,12 @@ void main() {
   test(
     'explicit season identifiers take precedence over a conflicting number',
     () async {
-      for (final key in ['SeasonId', 'ParentId']) {
-        final target = _episode(1, 40, {key: 's2'});
+      for (final fields in [
+        {'SeasonId': 's2', 'ParentId': 's1'},
+        {'ParentId': 's2'},
+        {'SeasonId': 'unlisted', 'ParentId': 's2'},
+      ]) {
+        final target = _episode(1, 40, fields);
         api.catalog
           ..clear()
           ..add(target);
@@ -385,4 +483,61 @@ void main() {
       expect(api.pages, [('s1', 0)]);
     },
   );
+
+  test(
+    'full-season pages keep the selection but check the login on each request',
+    () async {
+      final fetch = episodes.seasonPages;
+      episodes.selectSeason('s2');
+      await episodes.pending;
+      episodes.pause();
+      app.servers = [
+        Server.fromJson({...fixtureServer.toJson(), 'name': 'renamed'}),
+      ];
+      final scope = RequestScope();
+      expect((await fetch(0, scope)).items.single.id, 's0-1');
+      app.servers = [
+        Server.fromJson({...fixtureServer.toJson(), 'userId': 'other'}),
+      ];
+      await expectLater(fetch(24, scope), throwsA(isA<Cancelled>()));
+      expect(api.pages, [('s2', 0), ('s0', 0)]);
+    },
+  );
+
+  test('cancelling the full-season request leaves the shelf active', () async {
+    episodes.load();
+    await episodes.pending;
+    final fetch = episodes.seasonPages;
+    final page = api.page = Completer<MediaPage>();
+    final scope = RequestScope();
+    final result = fetch(24, scope);
+    scope.cancel();
+    page.complete(MediaPage([_episode(1, 25)], 25));
+    await expectLater(result, throwsA(isA<Cancelled>()));
+    await expectLater(fetch(48, scope), throwsA(isA<Cancelled>()));
+    expect(api.pages, [('s1', 0), ('s1', 24)]);
+    expect(episodes.pager!.active, isTrue);
+  });
+
+  for (final fail in [false, true]) {
+    test(
+      'full-season pages discard a stale ${fail ? 'error' : 'response'}',
+      () async {
+        final fetch = episodes.seasonPages;
+        episodes.pause();
+        final page = api.page = Completer<MediaPage>();
+        final result = fetch(24, RequestScope());
+        expect(api.pages, [('s0', 24)]);
+        app.servers = [
+          Server.fromJson({...fixtureServer.toJson(), 'token': 'new'}),
+        ];
+        if (fail) {
+          page.completeError(TimeoutException('stale'));
+        } else {
+          page.complete(MediaPage([_episode(0, 25)], 25));
+        }
+        await expectLater(result, throwsA(isA<Cancelled>()));
+      },
+    );
+  }
 }

@@ -260,6 +260,14 @@ class MediaItem {
   String get seriesId => string(data['SeriesId']);
   String get seriesName => string(data['SeriesName']);
   String get parentId => string(data['ParentId']);
+  String get seasonId {
+    final season = string(data['SeasonId']);
+    if (season.isNotEmpty) return season;
+    // An episode may sit directly under the series.
+    final parent = parentId;
+    return parent == seriesId ? '' : parent;
+  }
+
   int get year => number(data['ProductionYear']).toInt();
   double get rating => number(data['CommunityRating']);
   int get ticks {

@@ -27,7 +27,7 @@ class PlaybackQueue extends ChangeNotifier {
     final current = indexed == null || identical(playing, indexed)
         ? playing
         : MediaItem({...indexed.data, ...playing.data});
-    final season = _seasonId(current);
+    final season = current.seasonId;
     final number = current.seasonNumber;
     final episodes = <String, MediaItem>{};
     for (final item in items) {
@@ -41,7 +41,7 @@ class PlaybackQueue extends ChangeNotifier {
           item.seriesId != current.seriesId) {
         continue;
       }
-      final id = _seasonId(item);
+      final id = item.seasonId;
       final matches = season.isNotEmpty && id.isNotEmpty
           ? season == id
           : current.seriesId.isNotEmpty &&
@@ -52,12 +52,6 @@ class PlaybackQueue extends ChangeNotifier {
     }
     episodes[current.id] = current;
     return episodes.values.toList(growable: false);
-  }
-
-  static String _seasonId(MediaItem item) {
-    final season = string(item.data['SeasonId']);
-    if (season.isNotEmpty) return season;
-    return item.parentId == item.seriesId ? '' : item.parentId;
   }
 
   MediaItem? adjacent(int direction) {

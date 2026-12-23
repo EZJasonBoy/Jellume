@@ -6,8 +6,6 @@ import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/state.dart';
 
-typedef _SeasonLoad = ({Future<void>? firstPage, Future<void>? shelf});
-
 /// Selection and playback for one series. The shelf listens to the pager
 /// separately so appending a page doesn't rebuild the detail header.
 class DetailEpisodes extends ChangeNotifier {
@@ -35,6 +33,7 @@ class DetailEpisodes extends ChangeNotifier {
   bool _automatic = true;
   bool _browsing = false;
   Future<bool>? _pending;
+  Future<void>? _shelfReady;
 
   bool get _smart => _app.flag('smartContinuation');
   bool get _locate => _automatic && _smart;
@@ -52,11 +51,25 @@ class DetailEpisodes extends ChangeNotifier {
   MediaItem? get scrollTarget =>
       _active && _smart && !_browsing ? _target : null;
 
-  // The full-season route owns a separate pager for this exact selection.
+  // The full-season route owns its scope and keeps the selection it opened
+  // with, even while the detail shelf is paused.
   PageFetcher get seasonPages {
-    final api = _app.api(server);
     final seasonId = _season.id;
-    return (offset, scope) => api.episodes(_seriesId, seasonId, offset, scope);
+    return (offset, scope) async {
+      final api = _app.api(_checkLogin(scope));
+      try {
+        return await api.episodes(_seriesId, seasonId, offset, scope);
+      } finally {
+        _checkLogin(scope);
+      }
+    };
+  }
+
+  Server _checkLogin(RequestScope scope) {
+    scope.check();
+    final active = _app.active;
+    if (active == null || !server.sameLogin(active)) throw const Cancelled();
+    return active;
   }
 
   /// True only if this specific refresh finishes without being superseded.
@@ -76,8 +89,8 @@ class DetailEpisodes extends ChangeNotifier {
       return;
     }
     _scope = RequestScope();
-    final pages = _seasonLoad(pager, pager.resume());
-    if (_pending != null) _pending = _resolve(_scope, pages);
+    final firstPage = _trackShelf(pager, pager.resume());
+    if (_pending != null) _pending = _resolve(_scope, firstPage);
   }
 
   void selectSeason(String id) {
@@ -97,11 +110,14 @@ class DetailEpisodes extends ChangeNotifier {
 
   void retry() {
     final pager = _pager;
-    if (!_active || pager == null) return;
-    if (pager.items.isEmpty) {
+    if (!_active || pager == null || pager.loading) return;
+    if (pager.offset == 0) {
       load();
-    } else {
-      pager.load();
+      return;
+    }
+    final firstPage = _trackShelf(pager, pager.load());
+    if (_target == null && _pending == null) {
+      _pending = _resolve(_scope, firstPage);
     }
   }
 
@@ -123,7 +139,7 @@ class DetailEpisodes extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> _resolve(RequestScope work, _SeasonLoad pages) async {
+  Future<bool> _resolve(RequestScope work, Future<void>? firstPage) async {
     // A completed lookup (even an empty one) survives a paused shelf refill.
     if (_locate && _series == null) {
       final index = await _index(work);
@@ -132,14 +148,15 @@ class DetailEpisodes extends ChangeNotifier {
     }
     final preferred = _indexedTarget();
     if (_automatic && !_browsing && preferred != null) {
-      final season = _seasonFor(preferred);
+      final season = _automaticSeason(preferred);
       if (season != null && season.id != _season.id) {
-        pages = _startSeason(season);
+        firstPage = _startSeason(season);
         notifyListeners();
       }
     }
     // An indexed episode is playable even if the strip still needs more pages.
-    await (preferred == null ? pages.shelf : pages.firstPage);
+    // A retry may have replaced the failed refill while the index was loading.
+    await (preferred == null ? _shelfReady : firstPage);
     if (!_isCurrent(work)) return false;
     final items = _pager!.items;
     _target = switch (preferred) {
@@ -166,7 +183,7 @@ class DetailEpisodes extends ChangeNotifier {
     }
   }
 
-  _SeasonLoad _startSeason(MediaItem season) {
+  Future<void>? _startSeason(MediaItem season) {
     _pager?.dispose();
     _season = season;
     final fetch = seasonPages;
@@ -178,14 +195,14 @@ class DetailEpisodes extends ChangeNotifier {
         if (!scope.cancelled && _app.active != server) pause();
       }
     }, batchSize: MediaApi.episodePageSize);
-    return _seasonLoad(pager, pager.load());
+    return _trackShelf(pager, pager.load());
   }
 
   // A filtered page can advance the server offset without filling the shelf.
-  _SeasonLoad _seasonLoad(MediaPager pager, Future<void> request) => (
-    firstPage: pager.offset == 0 ? request : null,
-    shelf: pager.items.isEmpty ? _fillShelf(pager, request) : null,
-  );
+  Future<void>? _trackShelf(MediaPager pager, Future<void> request) {
+    _shelfReady = pager.items.isEmpty ? _fillShelf(pager, request) : null;
+    return pager.offset == 0 ? request : null;
+  }
 
   Future<void> _fillShelf(MediaPager pager, Future<void> request) async {
     final work = _scope;
@@ -202,19 +219,21 @@ class DetailEpisodes extends ChangeNotifier {
   MediaItem? _indexedTarget() {
     final series = _series;
     if (!_smart || series == null) return null;
-    if (_automatic) return _choose(series);
-    return _choose(series.where((e) => _seasonFor(e)?.id == _season.id));
+    return _choose(_automatic ? series : series.where(_inSelectedSeason));
   }
 
-  MediaItem? _seasonFor(MediaItem episode) {
-    final id = string(episode.data['SeasonId']);
-    final match = _seasonsById[id] ?? _seasonsById[episode.parentId];
-    if (match != null) return match;
-    final numbered = _seasonsByNumber[episode.seasonNumber];
-    // Automatic navigation keeps the first match. Manual selection requires
-    // an unambiguous number and no conflicting season id.
-    if (_automatic) return numbered?.first;
-    return id.isEmpty ? numbered?.singleOrNull : null;
+  // Automatic navigation can still locate a known parent or the first season
+  // with that number when the server omits a season from its list.
+  MediaItem? _automaticSeason(MediaItem episode) =>
+      _seasonsById[episode.seasonId] ??
+      _seasonsById[episode.parentId] ??
+      _seasonsByNumber[episode.seasonNumber]?.first;
+
+  bool _inSelectedSeason(MediaItem episode) {
+    final id = episode.seasonId;
+    if (id.isNotEmpty) return id == _season.id;
+    return _seasonsByNumber[episode.seasonNumber]?.singleOrNull?.id ==
+        _season.id;
   }
 
   // Compare projected progress, but pass the raw server record to playback.
