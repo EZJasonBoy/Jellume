@@ -641,6 +641,63 @@ void main() {
     );
   }
 
+  for (final (action, updated) in [('收藏', '取消收藏'), ('标记为已观看', '标记为未观看')]) {
+    testWidgets('an open sheet follows a previous $action reply', (
+      tester,
+    ) async {
+      await open(tester, _similar);
+      await respond(tester, []);
+      await openMenu(tester);
+      final reply = api.saving = Completer<void>();
+      await tester.tap(find.text(action));
+      navigator.pop();
+      await tester.pumpAndSettle();
+      await openMenu(tester);
+      final old = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, action),
+      );
+      reply.complete();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, updated), findsOneWidget);
+      old.onTap!();
+      await tester.pumpAndSettle();
+      expect(api.calls, hasLength(1));
+      expect(navigator.canPop(), isTrue);
+      await tester.tap(find.text(updated));
+      await tester.pumpAndSettle();
+      expect(api.calls.last.params['value'], isFalse);
+    });
+  }
+
+  testWidgets('a failed retry cannot vouch for an interrupted write', (
+    tester,
+  ) async {
+    await open(tester, _similar);
+    await respond(tester, []);
+    final item = MediaItem(_series);
+    app.updateUserData(fixtureServer, item, {
+      'IsFavorite': true,
+      'Played': true,
+    });
+    await tester.pumpAndSettle();
+    await openMenu(tester);
+    final first = api.saving = Completer<void>();
+    await tester.tap(find.text('取消收藏'));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    await openMenu(tester);
+    final retry = api.saving = Completer<void>();
+    await tester.tap(find.text('取消收藏'));
+    await tester.pump();
+    retry.completeError(const ApiException(403));
+    await tester.pumpAndSettle();
+    first.complete();
+    await tester.pumpAndSettle();
+    final fresh = item.withUserData({'IsFavorite': false});
+    expect(app.current(fixtureServer, fresh).favorite, isFalse);
+    expect(app.itemPatch(fixtureServer, item), {'Played': true});
+  });
+
   for (final switchAccount in [false, true]) {
     testWidgets(
       'a closed menu cannot overwrite a newer status (switch=$switchAccount)',

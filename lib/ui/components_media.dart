@@ -576,9 +576,12 @@ class _MediaActionsState extends State<_MediaActions> {
     super.dispose();
   }
 
-  Future<void> save(bool favorite) async {
+  Future<void> save(bool favorite, bool displayed) async {
     final server = _actionLogin;
     if (server == null) return;
+    // A reply may arrive between painting the action and handling the tap.
+    final current = _app.current(server, widget.item);
+    if ((favorite ? current.favorite : current.played) != displayed) return;
     setState(() {
       busy = true;
       error = null;
@@ -603,7 +606,10 @@ class _MediaActionsState extends State<_MediaActions> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.app.current(_login ?? widget.server, widget.item);
+    final server = _login ?? _server;
+    final media = widget.item;
+    AppScope.select(context, (s) => s.itemPatch(server, media));
+    final item = _app.current(server, media);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -633,7 +639,7 @@ class _MediaActionsState extends State<_MediaActions> {
                         : context.tr('取消收藏'))
                   : context.tr('收藏'),
             ),
-            onTap: () => save(true),
+            onTap: () => save(true, item.favorite),
           ),
         ListTile(
           enabled: !busy,
@@ -641,7 +647,7 @@ class _MediaActionsState extends State<_MediaActions> {
           title: Text(
             item.played ? context.tr('标记为未观看') : context.tr('标记为已观看'),
           ),
-          onTap: () => save(false),
+          onTap: () => save(false, item.played),
         ),
         if (busy) const LinearProgressIndicator(),
         if (error != null)

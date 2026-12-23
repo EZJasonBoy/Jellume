@@ -694,7 +694,8 @@ class AppState extends ChangeNotifier {
     final next = favorite ? !item.favorite : !item.played;
     final key = _userDataKey(server, item.id);
     final status = (key, field);
-    _pendingStatuses.remove(status)?.cancel();
+    final previous = _pendingStatuses.remove(status);
+    previous?.cancel();
     final work = _pendingStatuses[status] = RequestScope.linked([scope]);
     try {
       final response = favorite
@@ -706,7 +707,9 @@ class AppState extends ChangeNotifier {
       if (work.cancelled) return;
     } catch (error) {
       if (_pendingStatuses[status] != work) return;
-      if (scope.cancelled || error is Cancelled) {
+      // A rejected retry tells us nothing about an earlier write that
+      // might already have reached the server.
+      if (previous != null || scope.cancelled || error is Cancelled) {
         _discardStatus(server, key, field);
       }
       rethrow;
