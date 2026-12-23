@@ -3,6 +3,39 @@ part of 'session.dart';
 Json? _findPlaybackSource(Iterable<Json> sources, String? id) =>
     sources.where((s) => id == null || s['Id'] == id).firstOrNull;
 
+// A fixed-bitrate POST can allocate an encoder before the client gets its ID.
+// Cancel other work immediately, but give that response a bounded chance to
+// arrive so even a superseded open can release the encoder.
+final class _PlaybackScope extends RequestScope {
+  RequestScope? _negotiation;
+  Timer? _deadline;
+
+  Future<T> playbackInfo<T>(
+    int? bitrate,
+    Future<T> Function(RequestScope) request,
+  ) async {
+    check();
+    if (bitrate == null) return request(this);
+    final work = _negotiation = RequestScope();
+    try {
+      return await request(work);
+    } finally {
+      _deadline?.cancel();
+      _negotiation = null;
+      work.cancel();
+    }
+  }
+
+  @override
+  void cancel() {
+    if (cancelled) return;
+    super.cancel();
+    if (_negotiation case final pending?) {
+      _deadline = Timer(const Duration(seconds: 1), pending.cancel);
+    }
+  }
+}
+
 // Both backends serialize route changes with subtitle writes. Each backend
 // snapshots its own state before stopping the player and retiring the report.
 extension _PlaybackOpening on PlaybackSession {
@@ -10,18 +43,24 @@ extension _PlaybackOpening on PlaybackSession {
       generation == _generation && _sameAccount;
 
   int _invalidatePlayback() {
+    if (ready) {
+      _retiredCompletion = _playedToEnd;
+      if (_tvPlan case final plan?) {
+        _tvRequest = (
+          sourceId: plan.source['Id'] as String? ?? _tvRequest?.sourceId,
+          bitrate: bitrate,
+          position: lastPosition,
+          play: appleTvPlayer!.playbackRequested,
+        );
+      }
+    }
     _generation++;
     _audioChoiceRevision++;
     _reporter?.pauseTimer();
     _errorTimer?.cancel();
     _cancelSubtitleSelection();
-    // Fixed-bitrate negotiation must still return an ID for encoder cleanup.
-    if (appleTvPlayer case final tv?) {
-      if (_tvRequest?.bitrate == null || _tvPlan != null) _tvScope?.cancel();
-      tv.cancelOpening();
-    } else if (bitrate == null || playSessionId != null) {
-      _mobileScope.cancel();
-    }
+    _openScope.cancel();
+    appleTvPlayer?.cancelOpening();
     return _generation;
   }
 
@@ -82,7 +121,7 @@ extension _PlaybackOpening on PlaybackSession {
   }
 
   Future<void> _discardPlaybackInfo(String sessionId, bool encoded) async {
-    if (encoded && sessionId.isNotEmpty) {
+    if (encoded && sessionId.trim().isNotEmpty) {
       await _finishReport({'PlaySessionId': sessionId}, true);
     }
   }

@@ -78,14 +78,6 @@ class PlaybackSession extends ChangeNotifier {
   void _checkPlayingAccount() {
     if (closed || _sameAccount) return;
     app.removeListener(_checkPlayingAccount);
-    if (appleTvPlayer case final tv?) {
-      _tvRequest = (
-        sourceId: (source?['Id'] as String?) ?? _tvRequest?.sourceId,
-        bitrate: bitrate,
-        position: lastPosition,
-        play: tv.playbackRequested,
-      );
-    }
     final generation = _invalidatePlayback();
     _opening = _opening.then((_) => _retireChangedAccount(generation));
   }
@@ -141,7 +133,7 @@ class PlaybackSession extends ChangeNotifier {
   AndroidTvSurface? get tvSurface => _tvSurface;
   late final AppleTvPlayer? appleTvPlayer;
   final RequestScope scope = RequestScope();
-  RequestScope _mobileScope = RequestScope();
+  _PlaybackScope _openScope = _PlaybackScope();
   bool _mobileOpened = false;
   Future<int?>? _presetBitrate;
   ({int? bitrate, String? sourceId, Duration? position, bool usePreset})
@@ -228,7 +220,6 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
-  RequestScope? _tvScope;
   Future<Json?>? _tvCapabilities;
   int? _tvAudioIndex;
   ({int generation, Future<bool> pending})? _tvAudioWrite;
@@ -238,6 +229,7 @@ class PlaybackSession extends ChangeNotifier {
   ({String? sourceId, int? bitrate, Duration? position, bool play})? _tvRequest;
   Duration lastPosition = Duration.zero;
   bool hasValidPosition = false;
+  bool? _retiredCompletion;
   bool? _remotePaused;
   Future<void>? _stopJob;
   RequestScope? _subtitleScope;
@@ -591,6 +583,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _reportStarted() {
+    _retiredCompletion = null;
     _reporter = PlaybackReporter(
       app.api(server),
       recovery: ProgressRecovery(app),
@@ -620,8 +613,8 @@ class PlaybackSession extends ChangeNotifier {
     return _scheduleTvOpen(
       sourceId: request?.sourceId,
       maxBitrate: request?.bitrate,
-      position: source == null ? request?.position : null,
-      play: source == null ? request?.play : null,
+      position: _tvPlan == null ? request?.position : null,
+      play: _tvPlan == null ? request?.play : null,
     );
   }
 
@@ -1141,9 +1134,29 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> stop() => _stopJob ??= _stop();
 
+  bool get _playedToEnd =>
+      ready && _remotePaused == null && player.state.completed && error == null;
+
+  void _finishHistory() {
+    final completed = _retiredCompletion ?? _playedToEnd;
+    _trakt?.finish(lastPosition, _traktDuration, completed: completed);
+    final hadPlayback =
+        ready || _retiredCompletion != null || appleTvPlayer != null;
+    if (!completed && !(hasValidPosition && hadPlayback)) return;
+    final duration = player.state.duration;
+    app.updateUserData(server, item, {
+      ...playbackHistoryPatch(
+        position: lastPosition,
+        duration: duration > Duration.zero ? duration : _lastDuration,
+        completed: completed,
+        watchedAt: DateTime.now(),
+      ),
+      if (traktPlan?.server.watched == true) 'Played': true,
+    });
+  }
+
   Future<void> _stop() async {
     if (closed) return;
-    final wasReady = ready;
     final body = reportBody();
     closed = true;
     app.removeListener(_checkPlayingAccount);
@@ -1152,33 +1165,12 @@ class PlaybackSession extends ChangeNotifier {
     _originalRelay?.close();
     _cancelSubtitleSelection();
     _generation++;
-    _mobileScope.cancel();
+    _openScope.cancel();
     _videoRecoveryTimer?.cancel();
     appleTvPlayer?.cancelOpening();
-    _tvScope?.cancel();
     _reporter?.pauseTimer();
     _errorTimer?.cancel();
-    final completed =
-        wasReady &&
-        _remotePaused == null &&
-        player.state.completed &&
-        error == null;
-    _trakt?.finish(lastPosition, _traktDuration, completed: completed);
-    if (completed ||
-        (hasValidPosition && (wasReady || appleTvPlayer != null))) {
-      final duration = player.state.duration > Duration.zero
-          ? player.state.duration
-          : _lastDuration;
-      app.updateUserData(server, item, {
-        ...playbackHistoryPatch(
-          position: lastPosition,
-          duration: duration,
-          completed: completed,
-          watchedAt: DateTime.now(),
-        ),
-        if (traktPlan?.server.watched == true) 'Played': true,
-      });
-    }
+    _finishHistory();
     try {
       await _decoderLogs?.cancel();
       for (final subscription in subscriptions) {

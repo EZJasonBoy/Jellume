@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,11 +23,12 @@ class _App extends FixtureApp {
 
   bool get listening => hasListeners;
   final connections = <Server>{};
+  MediaApi? transport;
 
   @override
   MediaApi api(Server server) {
     connections.add(server);
-    return super.api(server);
+    return transport ?? super.api(server);
   }
 }
 
@@ -45,10 +47,11 @@ Json _source(String id, int index) => {
 };
 
 class _Api extends FixtureApi {
-  _Api(String protocol)
+  _Api(String protocol, String? address)
     : connection = Server.fromJson({
         ...fixtureServer.toJson(),
         'protocol': protocol,
+        'address': ?address,
       });
 
   final Server connection;
@@ -195,9 +198,13 @@ void main() {
   late _App app;
   late PlaybackSession session;
 
-  Future<void> setup({bool tv = false, String protocol = 'jellyfin'}) async {
+  Future<void> setup({
+    bool tv = false,
+    String protocol = 'jellyfin',
+    String? address,
+  }) async {
     SharedPreferences.setMockInitialValues({});
-    api = _Api(protocol);
+    api = _Api(protocol, address);
     app = _App(await SharedPreferences.getInstance(), api)
       ..servers = [api.server];
     final item = MediaItem({
@@ -374,6 +381,9 @@ void main() {
       expect((session.error as FormatException).message, '服务器无法提供所选码率，请检查转码权限');
       expect(player.starts, isEmpty);
       expect(api.reports, isEmpty);
+      expect(api.events.where((e) => e.startsWith('DELETE')), [
+        'DELETE /Videos/ActiveEncodings s2',
+      ]);
       selected['TranscodingUrl'] = url;
       await session.retry();
       expect(session.ready, isTrue);
@@ -553,6 +563,8 @@ void main() {
     test('$route retires active playback when the account changes', () async {
       await setup(tv: tv);
       await session.open(sourceId: 'first', maxBitrate: 5000000);
+      player.emitPosition(33);
+      await pumpEventQueue();
       final generation = session.mediaGeneration;
       final retired = Completer<void>();
       session.addListener(() {
@@ -568,8 +580,92 @@ void main() {
       expect(player.state.playing, isFalse);
       expect(api.events.where((e) => e == 'stop'), hasLength(1));
       await session.stop();
+      expect(app.historyRevision(api.server), 1);
+      expect(
+        app.itemPatch(api.server, session.item)?['PlaybackPositionTicks'],
+        330000000,
+      );
       expect(api.events.where((e) => e.endsWith('Stopped s1')), hasLength(1));
       expect(api.events.where((e) => e.endsWith('Encodings s1')), hasLength(1));
+    });
+
+    test(
+      '$route keeps completion on the original login after retirement',
+      () async {
+        await setup(tv: tv);
+        await session.open();
+        player.emitPosition(33);
+        await pumpEventQueue();
+        player.state = player.state.copyWith(completed: true);
+        await switchAccount();
+        await pumpEventQueue();
+        expectRetired();
+        await session.stop();
+        expect(app.historyRevision(app.active!), 0);
+        expect(app.itemPatch(api.server, session.item)?['Played'], isTrue);
+      },
+    );
+
+    test(
+      '$route releases a late encoder over HTTP even if the page exits',
+      () async {
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = previous);
+        final host = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => host.close(force: true));
+        await setup(tv: tv, address: 'http://127.0.0.1:${host.port}/proxy');
+        final transport = app.transport = MediaApi(api.server);
+        addTearDown(transport.close);
+        final pending = Completer<HttpResponse>();
+        final deletes = <String?>[];
+        host.listen((request) async {
+          await request.drain<void>();
+          if (request.method == 'POST' &&
+              request.uri.path.endsWith('/PlaybackInfo')) {
+            pending.complete(request.response);
+            return;
+          }
+          if (request.method == 'DELETE' &&
+              request.uri.path == '/proxy/Videos/ActiveEncodings') {
+            deletes.add(request.uri.queryParameters['PlaySessionId']);
+          }
+          request.response.statusCode = HttpStatus.noContent;
+          await request.response.close();
+        });
+        final opening = session.open(maxBitrate: 5000000, sourceId: 'first');
+        await Future.any([pending.future, opening])
+            .timeout(const Duration(seconds: 3));
+        expect(pending.isCompleted, isTrue, reason: '${session.error}');
+        await switchAccount();
+        final stopping = session.stop();
+        await pumpEventQueue();
+        final response = await pending.future;
+        response.write(
+          jsonEncode({'PlaySessionId': 'late', 'MediaSources': api.sources}),
+        );
+        await response.close();
+        await Future.wait([opening, stopping]);
+        expect(deletes, ['late']);
+        expect(player.starts, isEmpty);
+      },
+    );
+
+    test('$route bounds the wait for a stalled encoder negotiation', () async {
+      await setup(tv: tv);
+      final started = Completer<RequestScope>();
+      api.onRequest = () {
+        final work = api.requests.last.scope;
+        started.complete(work);
+        return work.delay(const Duration(minutes: 1));
+      };
+      final opening = session.open(maxBitrate: 5000000);
+      final work = await started.future;
+      await switchAccount();
+      await Future.wait([opening, session.stop()])
+          .timeout(const Duration(seconds: 3));
+      expect(work.cancelled, isTrue);
+      expect(player.starts, isEmpty);
     });
 
     test(
@@ -736,25 +832,51 @@ void main() {
     );
 
     if (tv) {
-      test(
-        'TV retries the current paused position after a login change',
-        () async {
-          await setup(tv: true);
-          await session.open(sourceId: 'second');
-          player.emitPosition(33);
-          await pumpEventQueue();
-          await player.pause();
-          await switchAccount();
-          await app.select(api.server);
-          await pumpEventQueue();
-          expectRetired();
-          await session.retry();
-          expect(session.ready, isTrue);
-          expect(player.starts.last.start, const Duration(seconds: 33));
-          expect(player.playbackRequested, isFalse);
-          expect(session.source?['Id'], 'second');
-        },
-      );
+      for (final restoring in [false, true]) {
+        test(
+          'TV retries the current paused position after a login change (restoring=$restoring)',
+          () async {
+            await setup(tv: true);
+            if (restoring) await rememberSubtitle();
+            final opening = session.open(sourceId: 'second');
+            if (restoring) {
+              await pendingSubtitle(opening);
+            } else {
+              await opening;
+            }
+            player.emitPosition(33);
+            await pumpEventQueue();
+            await player.pause();
+            await switchAccount();
+            await app.select(api.server);
+            await opening;
+            await pumpEventQueue();
+            expectRetired();
+            await app.preferences.remove('subtitle/fixture/second');
+            await session.retry();
+            expect(session.ready, isTrue);
+            expect(player.starts.last.start, const Duration(seconds: 33));
+            expect(player.playbackRequested, isFalse);
+            expect(session.source?['Id'], 'second');
+          },
+        );
+      }
+
+      test('TV retries the latest version after a failed negotiation and login change', () async {
+        await setup(tv: true);
+        await session.open(sourceId: 'first', maxBitrate: 5000000);
+        api.onRequest = () async => throw const FormatException('unavailable');
+        await session.open(sourceId: 'second');
+        expect(session.error, isA<FormatException>());
+        await switchAccount();
+        await app.select(api.server);
+        await pumpEventQueue();
+        api.onRequest = null;
+        await session.retry();
+        expect(session.ready, isTrue);
+        expect(session.source?['Id'], 'second');
+        expect(session.transcode, isFalse);
+      });
 
       test(
         'TV retry retains a paused checkpoint without a signed source',
@@ -878,6 +1000,7 @@ void main() {
       expect(api.reports.last, containsPair('PlayMethod', 'Transcode'));
       await session.retry();
       expect(session.ready, isTrue);
+      expect(player.playbackRequested, isTrue);
       expect(api.events, [
         'request second',
         'open',

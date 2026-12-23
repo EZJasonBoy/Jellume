@@ -3,7 +3,7 @@ part of 'session.dart';
 // Keep the playback checkpoint fixed across decoder retries. Only the
 // negotiated source and audio selection are updated for the next attempt.
 typedef _TvOpen = ({
-  RequestScope scope,
+  _PlaybackScope scope,
   bool Function() current,
   int? maxBitrate,
   Duration resume,
@@ -78,8 +78,8 @@ extension _TvPlayback on PlaybackSession {
     importedCaptions.clear();
     final generation = ++_generation;
     appleTvPlayer?.cancelOpening();
-    _tvScope?.cancel();
-    final work = _tvScope = RequestScope();
+    _openScope.cancel();
+    final work = _openScope = _PlaybackScope();
     final target = sourceId ?? (source?['Id'] as String?) ?? requestedSource;
     final sameSource = source != null && target == source?['Id'];
     if (!sameSource) _syncSources.clear();
@@ -149,18 +149,22 @@ extension _TvPlayback on PlaybackSession {
       final capabilities = await (_tvCapabilities ??= appleTvPlayer!
           .capabilities());
       while (stage != null && current()) {
-        final plan = await negotiateTvPlayback(
-          api: app.api(server),
-          itemId: item.id,
-          scope: request.scope,
-          sourceId: selection.id,
-          knownSource: selection.source,
-          capabilities: capabilities,
-          maxBitrate: request.maxBitrate,
-          preferredAudioIndex: selection.audioIndex,
-          preferredAudioLanguage: app.text('preferredAudioLanguage'),
-          minimumStage: stage,
-          onDiscardEncoding: (id) => _discardPlaybackInfo(id, true),
+        final minimum = stage;
+        final plan = await request.scope.playbackInfo(
+          request.maxBitrate,
+          (work) => negotiateTvPlayback(
+            api: app.api(server),
+            itemId: item.id,
+            scope: work,
+            sourceId: selection.id,
+            knownSource: selection.source,
+            capabilities: capabilities,
+            maxBitrate: request.maxBitrate,
+            preferredAudioIndex: selection.audioIndex,
+            preferredAudioLanguage: app.text('preferredAudioLanguage'),
+            minimumStage: minimum,
+            onDiscardEncoding: (id) => _discardPlaybackInfo(id, true),
+          ),
         );
         if (!current()) {
           await _discardPlaybackInfo(

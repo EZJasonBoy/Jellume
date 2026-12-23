@@ -16,10 +16,10 @@ extension _MobilePlayback on PlaybackSession {
       usePreset: usePreset,
     );
     _videoRecoveryTimer?.cancel();
-    _mobileScope.cancel();
+    _openScope.cancel();
     // A remembered server subtitle can still be blocking the opening queue.
     _cancelSubtitleSelection();
-    final work = _mobileScope = RequestScope();
+    final work = _openScope = _PlaybackScope();
     resetCaptions();
     importedCaptions.clear();
     _syncSources.clear();
@@ -31,7 +31,7 @@ extension _MobilePlayback on PlaybackSession {
   }
 
   Future<void> _openMobile(
-    RequestScope scope,
+    _PlaybackScope scope,
     int generation, {
     required String? audioChoice,
     required bool play,
@@ -56,7 +56,11 @@ extension _MobilePlayback on PlaybackSession {
         if (!current()) return;
       }
       final result = object(
-        await _requestMobilePlaybackInfo(api, scope, selectedId, maxBitrate),
+        await scope.playbackInfo(
+          maxBitrate,
+          (work) =>
+              _requestMobilePlaybackInfo(api, work, selectedId, maxBitrate),
+        ),
       );
       if (!current()) {
         await _discardPlaybackInfo(
@@ -66,7 +70,13 @@ extension _MobilePlayback on PlaybackSession {
         return;
       }
       scope.check();
-      final media = _bindMobileSource(api, result, selectedId, maxBitrate);
+      final media = await _bindMobileSource(
+        api,
+        result,
+        selectedId,
+        maxBitrate,
+      );
+      if (!current()) return;
       final resume = request.position ?? _initialPosition(media.source);
       final url = await _prepareMobileMedia(
         scope,
@@ -184,23 +194,25 @@ extension _MobilePlayback on PlaybackSession {
     );
   }
 
-  ({Json source, Uri uri}) _bindMobileSource(
+  Future<({Json source, Uri uri})> _bindMobileSource(
     MediaApi api,
     Json result,
     String? selectedId,
     int? maxBitrate,
-  ) {
+  ) async {
     final selected = _findPlaybackSource(
       objects(result['MediaSources']),
       selectedId,
     );
-    if (selected == null) throw const FormatException('服务器没有返回可用的媒体版本');
     final sessionId = string(result['PlaySessionId']);
     final encoded = maxBitrate != null;
-    if (encoded &&
-        (selected['SupportsTranscoding'] != true ||
-            sessionId.isEmpty ||
-            string(selected['TranscodingUrl']).isEmpty)) {
+    if (selected == null ||
+        (encoded &&
+            (selected['SupportsTranscoding'] != true ||
+                sessionId.trim().isEmpty ||
+                string(selected['TranscodingUrl']).isEmpty))) {
+      await _discardPlaybackInfo(sessionId, encoded);
+      if (selected == null) throw const FormatException('服务器没有返回可用的媒体版本');
       throw const FormatException('服务器无法提供所选码率，请检查转码权限');
     }
     // Retain the encoder ID for cleanup even if resolving its URL fails.
