@@ -81,9 +81,11 @@ class _SettingField extends StatefulWidget {
 
 class _SettingFieldState extends State<_SettingField> {
   late final controller = TextEditingController(text: widget.value);
-  late String committed = widget.value;
-  Future<bool>? _pendingCommit;
   final focus = FocusNode();
+  late String _confirmed = widget.value;
+  ({String value, Future<bool> request})? _pending;
+  String get _submitted => _pending?.value ?? _confirmed;
+
   @override
   void initState() {
     super.initState();
@@ -94,34 +96,38 @@ class _SettingFieldState extends State<_SettingField> {
     if (!focus.hasFocus) commit();
   }
 
-  Future<void> commit() async {
-    final next = widget.normalize(controller.text);
+  Future<void> commit([String? dialogValue]) async {
+    final next = widget.normalize(dialogValue ?? controller.text);
     if (next == null) return;
     controller.value = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: next.length),
     );
-    if (next == committed) return;
-    committed = next;
-    // A later submission can have the same text as this one.
-    final request = _pendingCommit = widget.onCommit(next);
+    // A TV dialog value can supersede another control's queued edit. An
+    // unchanged empty field must never clear an unreadable setting.
+    if (next == _submitted && (dialogValue == null || next.isEmpty)) return;
+    final request = widget.onCommit(next);
+    _pending = (value: next, request: request);
     final saved = await request;
-    if (!mounted || !identical(_pendingCommit, request)) return;
-    _pendingCommit = null;
-    if (saved) return;
-    // Allow a retry without overwriting a newer edit.
-    committed = widget.value;
-    if (!focus.hasFocus && controller.text == next) controller.text = committed;
+    if (!mounted) return;
+    // AppState serializes writes. Each success counts even when another
+    // submission is pending, and may resolve a default such as the URL scheme.
+    if (saved) _confirmed = widget.normalize(next) ?? next;
+    if (!identical(_pending?.request, request)) return;
+    _pending = null;
+    if (_confirmed != next && !focus.hasFocus && controller.text == next) {
+      controller.text = _confirmed;
+    }
   }
 
   @override
   void didUpdateWidget(_SettingField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value &&
-        _pendingCommit == null &&
-        !focus.hasFocus) {
-      committed = widget.value;
-      controller.text = widget.value;
+    if (widget.value == oldWidget.value) return;
+    final editing = focus.hasFocus && controller.text != _confirmed;
+    _confirmed = widget.value;
+    if (_pending == null && !editing && controller.text != _confirmed) {
+      controller.text = _confirmed;
     }
   }
 
@@ -130,7 +136,7 @@ class _SettingFieldState extends State<_SettingField> {
     final next = widget.normalize(controller.text), save = widget.onCommit;
     // A back gesture can remove the field before focus notifications run.
     // Save after this frame's unmounting, without notifying ancestors mid-build.
-    if (next != null && next != committed) scheduleMicrotask(() => save(next));
+    if (next != null && next != _submitted) scheduleMicrotask(() => save(next));
     focus.removeListener(changedFocus);
     focus.dispose();
     controller.dispose();
@@ -168,7 +174,7 @@ class _SettingFieldState extends State<_SettingField> {
               controller: controller,
               keyboardType: widget.keyboardType,
               validator: validate,
-              onSubmitted: (_) => commit(),
+              onSubmitted: commit,
               child: field,
             )
           : field,

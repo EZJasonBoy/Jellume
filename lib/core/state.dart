@@ -51,6 +51,14 @@ class AppState extends ChangeNotifier {
 
   Future<void>? _pendingProxyWrite;
 
+  String? normalizeProxyAddress(String text) {
+    final next = NetworkProxy.tryParse(text, type: _proxy.type, enabled: false);
+    // A queued type change or pasted URL can still change the default scheme.
+    return _pendingProxyWrite != null && !text.contains('://')
+        ? next?.authority
+        : next?.url;
+  }
+
   Future<void> saveNetworkProxy(String url, {bool? enabled, ProxyType? type}) =>
       _saveProxy(url: url, enabled: enabled, type: type);
 

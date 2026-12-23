@@ -115,8 +115,7 @@ extension _SettingsSections on _SettingsDetailState {
       _SettingField(
         value: saved.url,
         keyboardType: TextInputType.url,
-        normalize: (text) =>
-            NetworkProxy.tryParse(text, type: saved.type, enabled: false)?.url,
+        normalize: app.normalizeProxyAddress,
         invalidMessage: context.tr(NetworkProxy.invalidMessage),
         decoration: InputDecoration(
           labelText: context.tr('代理地址'),

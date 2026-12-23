@@ -33,6 +33,7 @@ class _FailingPreferences implements SharedPreferences {
   _FailingPreferences(this.base);
   final SharedPreferences base;
   bool failNextWrite = false;
+  Future<void>? writeGate;
 
   @override
   Future<bool> setString(String key, String value) async {
@@ -40,6 +41,7 @@ class _FailingPreferences implements SharedPreferences {
       failNextWrite = false;
       return false;
     }
+    if (writeGate != null) await writeGate;
     return base.setString(key, value);
   }
 
@@ -106,6 +108,10 @@ void main() {
     field.onSubmitted!(url);
   }
 
+  void selectProxyType(WidgetTester tester, ProxyType type) {
+    tester.widget<GlassPicker<ProxyType>>(picker('proxyType')).onChanged(type);
+  }
+
   testWidgets('a late failure preserves the final B in B-C-B', (tester) async {
     final (app, storage) = await showProxy(tester);
     final first = storage.holdWrite();
@@ -134,15 +140,90 @@ void main() {
     final (app, storage) = await showProxy(tester);
     final write = storage.holdWrite();
     submitProxy(tester, proxyB);
-    tester
-        .widget<GlassPicker<ProxyType>>(picker('proxyType'))
-        .onChanged(ProxyType.socks5);
+    selectProxyType(tester, ProxyType.socks5);
     await tester.tap(find.text('Use proxy'));
     write.complete();
     await tester.pumpAndSettle();
     expect(app.networkProxy.url, 'socks5://b.invalid');
     expect(app.networkProxy.enabled, isTrue);
   });
+
+  for (final (input, expected) in [
+    ('B.invalid:8443', 'https://b.invalid:8443'),
+    ('HTTP://B.invalid:8443/', 'http://b.invalid:8443'),
+    (proxyA, proxyA),
+  ]) {
+    testWidgets('submitting $input after selecting HTTPS saves $expected', (
+      tester,
+    ) async {
+      final (app, storage) = await showProxy(tester);
+      final type = storage.holdWrite();
+      selectProxyType(tester, ProxyType.https);
+      submitProxy(tester, input);
+      await tester.pump();
+      expect(app.networkProxy.url, proxyA);
+      type.complete();
+      await tester.pumpAndSettle();
+      expect(app.networkProxy.url, expected);
+      expect(find.text(expected), findsOneWidget);
+    });
+  }
+
+  testWidgets('TV rejects invalid input and restores the saved proxy URL', (
+    tester,
+  ) async {
+    final (app, _) = await showProxy(tester);
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    await press(LogicalKeyboardKey.arrowDown);
+    await press(LogicalKeyboardKey.arrowDown);
+    final trigger = FocusManager.instance.primaryFocus;
+    await press(LogicalKeyboardKey.select);
+    final editor = find.byType(TextField).last;
+    Future<void> confirm(String value) async {
+      await tester.enterText(editor, value);
+      await press(LogicalKeyboardKey.arrowDown);
+      await press(LogicalKeyboardKey.select);
+    }
+
+    await confirm('https://b.invalid/path');
+    expect(
+      find.text(
+        'Enter a valid proxy URL without credentials, a path or parameters.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextField>(editor).focusNode!.hasFocus, isTrue);
+    expect(app.networkProxy.url, proxyA);
+    await confirm(' a.invalid:8000 ');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(FocusManager.instance.primaryFocus, same(trigger));
+    expect(app.networkProxy.url, proxyA);
+    expect(find.text(proxyA), findsOneWidget);
+  });
+
+  testWidgets(
+    'a failed type change leaves the last confirmed type for a bare address',
+    (tester) async {
+      final (app, storage) = await showProxy(tester);
+      final type = storage.holdWrite();
+      final address = storage.holdWrite();
+      selectProxyType(tester, ProxyType.https);
+      submitProxy(tester, 'b.invalid:8443');
+      await tester.pump();
+      type.completeError(StateError('failed'));
+      await tester.pumpAndSettle();
+      expect(app.settingsWriteError?.message, '设置保存失败');
+      expect(app.networkProxy.url, proxyA);
+      address.complete();
+      await tester.pumpAndSettle();
+      expect(app.networkProxy.url, 'http://b.invalid:8443');
+      expect(app.settingsWriteError, isNull);
+    },
+  );
 
   testWidgets('failed or cleared edits cancel queued enable', (tester) async {
     final (app, storage) = await showProxy(tester);
@@ -163,6 +244,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
     expect(app.settingsWriteError, isNull);
+  });
+
+  testWidgets('confirming an empty field leaves an unreadable proxy blocked', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({'network.proxy.v1': 'invalid'});
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    SharedPreferences.setMockInitialValues({});
+    final app = AppState(
+      await SharedPreferences.getInstance(),
+      supportsNetworkProxy: true,
+    );
+    addTearDown(app.dispose);
+    addTearDown(() => AppNetwork.configure(NetworkProxy.off));
+    await app.load();
+    await show(tester, app, 'network', tv: true);
+    expect(app.networkProxy.blocked, isTrue);
+    submitProxy(tester, ' ');
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.blocked, isTrue);
+    expect(app.settingsWriteError, isA<PersistenceError>());
   });
 
   testWidgets('TV reset starts on cancel and returns to the trigger', (
@@ -238,28 +340,77 @@ void main() {
     expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
   });
 
-  testWidgets('a failed field edit can be retried with the same value', (
-    tester,
+  Future<(AppState, _FailingPreferences)> showIdentity(
+    WidgetTester tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = _FailingPreferences(await SharedPreferences.getInstance());
     final app = AppState(prefs);
     addTearDown(app.dispose);
     await show(tester, app, 'identity');
-    final field = find.byType(TextFormField).first;
-    Future<void> edit() async {
-      await tester.enterText(field, 'Example/1.0');
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pumpAndSettle();
-    }
+    return (app, prefs);
+  }
 
+  final userAgent = find.byType(TextFormField).first;
+  Future<void> submitUserAgent(WidgetTester tester, String value) async {
+    await tester.enterText(userAgent, value);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a failed field edit can be retried with the same value', (
+    tester,
+  ) async {
+    final (app, prefs) = await showIdentity(tester);
     prefs.failNextWrite = true;
-    await edit();
+    await submitUserAgent(tester, 'Example/1.0');
     expect(app.settingsWriteError, isA<PersistenceError>());
-    expect(tester.widget<TextFormField>(field).controller!.text, isEmpty);
-    await edit();
+    expect(tester.widget<TextFormField>(userAgent).controller!.text, isEmpty);
+    await submitUserAgent(tester, 'Example/1.0');
     expect(app.settingsWriteError, isNull);
     expect(app.clientIdentity.userAgent, 'Example/1.0');
+  });
+
+  testWidgets('a focused edit can undo a save after a same-frame failure', (
+    tester,
+  ) async {
+    final (app, prefs) = await showIdentity(tester);
+    await submitUserAgent(tester, 'A');
+    final first = Completer<void>();
+    prefs.writeGate = first.future;
+    await submitUserAgent(tester, 'B');
+    prefs.failNextWrite = true;
+    await submitUserAgent(tester, 'C');
+    await tester.showKeyboard(userAgent);
+    expect(app.clientIdentity.userAgent, 'A');
+
+    // Finish both writes and submit the original value before another frame.
+    first.complete();
+    await tester.idle();
+    expect(app.clientIdentity.userAgent, 'B');
+    expect(app.settingsWriteError, isA<PersistenceError>());
+    final input = tester.widget<TextField>(find.byType(TextField).first);
+    expect(input.focusNode!.hasFocus, isTrue);
+    expect(input.controller!.text, 'C');
+    tester.testTextInput.enterText('A');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(app.clientIdentity.userAgent, 'A');
+    expect(app.settingsWriteError, isNull);
+  });
+
+  testWidgets('an untouched focused field does not undo an external reset', (
+    tester,
+  ) async {
+    final (app, _) = await showIdentity(tester);
+    await submitUserAgent(tester, 'Example/1.0');
+    await tester.showKeyboard(userAgent);
+    await app.resetSettings();
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(userAgent).controller!.text, isEmpty);
+    expect(app.clientIdentity.userAgent, isNot('Example/1.0'));
   });
 
   testWidgets('translated choices persist their original IDs and types', (
