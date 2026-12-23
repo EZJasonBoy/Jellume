@@ -593,12 +593,19 @@ class MediaRelay {
   }) async {
     final client = connection.client(
       allowAddress: direct
-          ? (uri, address) =>
-                StrmPlayback.allowedAddress(api.base, uri, address)
+          ? (uri, address) => StrmPlayback.allowedAddress(
+              api.base,
+              uri,
+              address,
+              resolved: true,
+            )
           : null,
     );
     for (var hop = 0; ; hop++) {
-      checkHttpPolicy(target);
+      if (!direct &&
+          (_hls != null || hop == 0 || target.origin == api.base.origin)) {
+        checkHttpPolicy(target);
+      }
       final request = await client.openUrl(method, target);
       request.followRedirects = false;
       if (direct) {

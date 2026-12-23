@@ -135,11 +135,32 @@ class MediaApi {
       final split = part.indexOf('=');
       if (split < 0) return true;
       final value = part.substring(split + 1);
-      return Uri.decodeQueryComponent(value) != token &&
-          Uri.decodeComponent(value) != token;
+      return value != token &&
+          _tryDecodeQuery(value) != token &&
+          _tryDecodeComponent(value) != token;
     }).toList();
     if (kept.length == parts.length) return next;
     return next.replace(query: kept.join('&'));
+  }
+
+  static String? _tryDecodeQuery(String value) {
+    try {
+      return Uri.decodeQueryComponent(value);
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  static String? _tryDecodeComponent(String value) {
+    try {
+      return Uri.decodeComponent(value);
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
   }
 
   Map<String, String> resourceHeaders(Uri target) =>
