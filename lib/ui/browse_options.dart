@@ -517,7 +517,13 @@ class _FilterSheetState extends State<FilterSheet> {
         options,
         Padding(
           padding: const EdgeInsets.all(20),
-          child: Row(children: [clear, const Spacer(), apply]),
+          child: OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.end,
+            spacing: 8,
+            overflowSpacing: 8,
+            children: [clear, apply],
+          ),
         ),
       ],
     );

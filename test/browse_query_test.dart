@@ -43,6 +43,31 @@ Future<void> _selectView(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('large filter actions wrap within a narrow sheet', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 900);
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 3.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _open(tester, FixtureApi());
+    await tester.tap(find.text('筛选'));
+    await tester.pumpAndSettle();
+
+    final clear = find.widgetWithText(TextButton, '清空').hitTestable();
+    final apply = find.widgetWithText(FilledButton, '应用筛选').hitTestable();
+    expect(
+      tester.getBottomLeft(clear).dy,
+      lessThanOrEqualTo(tester.getTopLeft(apply).dy),
+    );
+    await tester.tap(clear);
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(find.text('应用筛选'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('filters override route defaults but keep a favorites route', (
     tester,
   ) async {
