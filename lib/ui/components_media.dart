@@ -526,6 +526,8 @@ class _MediaActionsState extends State<_MediaActions> {
   final scope = RequestScope();
   late final _app = widget.app;
   late final _server = widget.server;
+  final _favoriteFocus = FocusNode();
+  final _playedFocus = FocusNode();
 
   Server? get _login {
     final active = _app.active;
@@ -573,6 +575,8 @@ class _MediaActionsState extends State<_MediaActions> {
     // Dismissing a sheet does not undo an already submitted write. Keep
     // watching the account until the reply, even after the sheet is gone.
     if (!busy) _release();
+    _favoriteFocus.dispose();
+    _playedFocus.dispose();
     super.dispose();
   }
 
@@ -627,6 +631,9 @@ class _MediaActionsState extends State<_MediaActions> {
           ),
         if (widget.showFavorite)
           ListTile(
+            // A changed action must not receive the end of an old tap.
+            key: ValueKey(('favorite', item.favorite)),
+            focusNode: _favoriteFocus,
             enabled: !busy,
             leading: Icon(
               item.favorite ? CupertinoIcons.star_slash : CupertinoIcons.star,
@@ -642,6 +649,8 @@ class _MediaActionsState extends State<_MediaActions> {
             onTap: () => save(true, item.favorite),
           ),
         ListTile(
+          key: ValueKey(('played', item.played)),
+          focusNode: _playedFocus,
           enabled: !busy,
           leading: const Icon(CupertinoIcons.checkmark_circle),
           title: Text(

@@ -656,9 +656,17 @@ void main() {
       final old = tester.widget<ListTile>(
         find.widgetWithText(ListTile, action),
       );
+      final finger = await tester.startGesture(
+        tester.getCenter(find.text(action)),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
       reply.complete();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
       expect(find.widgetWithText(ListTile, updated), findsOneWidget);
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(api.calls, hasLength(1));
       old.onTap!();
       await tester.pumpAndSettle();
       expect(api.calls, hasLength(1));
@@ -668,6 +676,25 @@ void main() {
       expect(api.calls.last.params['value'], isFalse);
     });
   }
+
+  testWidgets('updating an open TV action preserves remote focus', (
+    tester,
+  ) async {
+    await open(tester, _similar, tv: true);
+    await respond(tester, []);
+    await openMenu(tester);
+    FocusNode action(String title) =>
+        Focus.of(tester.element(find.text(title)));
+    action('标记为已观看').requestFocus();
+    await tester.pumpAndSettle();
+    expect(action('标记为已观看').hasFocus, isTrue);
+    app.updateUserData(fixtureServer, MediaItem(_series), {'Played': true});
+    await tester.pumpAndSettle();
+    expect(action('标记为未观看').hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(api.calls.single.params['value'], isFalse);
+  });
 
   testWidgets('a failed retry cannot vouch for an interrupted write', (
     tester,
