@@ -202,7 +202,7 @@ class MediaRelay {
 
   void addResponseHeaders(HttpRequest incoming) {}
 
-  _RelayRequest? _admit(HttpRequest incoming) {
+  _RelayRequest? _admit(HttpRequest incoming, int? dolbyRevision) {
     late final child = _hls?[incoming.uri.path];
     if (_closed ||
         incoming.connectionInfo?.remoteAddress.address != _peer ||
@@ -227,6 +227,7 @@ class MediaRelay {
       incoming,
       child?.uri,
       playlist: _hls != null && (child?.playlist ?? true),
+      dolbyRevision: dolbyRevision,
     );
   }
 
@@ -235,7 +236,7 @@ class MediaRelay {
     final revision = _dolby?.revision;
     _RelayRequest? request;
     try {
-      request = _admit(incoming);
+      request = _admit(incoming, revision);
       if (request == null) return;
       final client = request.client;
       _clients.add(client);
@@ -251,7 +252,7 @@ class MediaRelay {
           await _serveCached(request, _cache)) {
         return;
       }
-      await _serveUpstream(request, revision);
+      await _serveUpstream(request);
     } catch (error) {
       // A seek or decoder teardown also cancels the upstream socket.
       if (!_closed &&
@@ -296,16 +297,20 @@ class MediaRelay {
       final suffix = '${served.cursor}-${served.stop - 1}';
       final rest = await _openMedia(request, 'bytes=$suffix');
       final bounds = rest.headers.value('content-range') ?? '';
-      if (rest.statusCode != 206 || !bounds.startsWith('bytes $suffix/')) {
+      if (rest.statusCode != 206 ||
+          !bounds.startsWith('bytes $suffix/') ||
+          hasPlaylistMime(rest.headers)) {
         throw const HttpException('Invalid continuation');
       }
-      await request.out.addStream(rest.timeout(const Duration(seconds: 30)));
+      await request.out.addStream(
+        rejectNestedPlaylist(rest.timeout(const Duration(seconds: 30))),
+      );
     }
     if (!firstRead.isCompleted) firstRead.complete();
     return true;
   }
 
-  Future<void> _serveUpstream(_RelayRequest request, int? revision) async {
+  Future<void> _serveUpstream(_RelayRequest request) async {
     final sampling = _sampling;
     final header =
         request.incoming.headers.value('range') ??
@@ -348,9 +353,7 @@ class MediaRelay {
 
     final limit = _writeHeaders(request, response, readAhead);
     if (request.isGet) {
-      await out.addStream(
-        _mediaBody(request, response, revision: revision, limit: limit),
-      );
+      await out.addStream(_mediaBody(request, response, limit: limit));
     }
   }
 
@@ -376,7 +379,9 @@ class MediaRelay {
     final status = response.statusCode;
     return switch (status) {
       401 || 403 => status,
-      200 || 206 || 416 when !_isPlaylist(response) && !playlist => status,
+      200 ||
+      206 ||
+      416 when !playlist && !hasPlaylistMime(response.headers) => status,
       _ => HttpStatus.badGateway,
     };
   }
@@ -413,7 +418,6 @@ class MediaRelay {
   Stream<List<int>> _mediaBody(
     _RelayRequest request,
     MediaResponse response, {
-    required int? revision,
     required int? limit,
   }) {
     // Sampling needs a direct subscription so a seek cancels the HTTP read.
@@ -427,7 +431,7 @@ class MediaRelay {
     final inspect = offset == null ? null : _inspectRange?.call(offset);
     var stream = rejectNestedPlaylist(bytes);
     if (dolby != null) {
-      if (dolby.revision != revision ||
+      if (dolby.revision != request.dolbyRevision ||
           (offset == null && dolby.mode != DolbyVisionMode.original)) {
         throw const HttpException('Stale or invalid media range');
       }
@@ -497,7 +501,7 @@ class MediaRelay {
           (response.contentLength >= 0 &&
               response.contentLength != end - cursor + 1) ||
           (etag != null && response.headers.value('etag') != etag) ||
-          _isPlaylist(response)) {
+          hasPlaylistMime(response.headers)) {
         throw const FormatException('Invalid media continuation');
       }
       try {
@@ -543,11 +547,6 @@ class MediaRelay {
     }
   }
 
-  static bool _isPlaylist(MediaResponse response) {
-    final type = response.headers.contentType?.mimeType ?? '';
-    return type.contains('mpegurl') || type == 'application/dash+xml';
-  }
-
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
   Future<MediaResponse> _openMedia(
@@ -567,7 +566,12 @@ class MediaRelay {
     );
     final response =
         await (_strm?.open(connection, method, range, fetch) ?? fetch(null));
-    if (_closed || connection.closed) throw const Cancelled();
+    // A retry still belongs to the mode that admitted the player's request.
+    if (_closed ||
+        connection.closed ||
+        request.dolbyRevision != _dolby?.revision) {
+      throw const Cancelled();
+    }
     _transportError = null;
     _httpStatus = response.statusCode;
     return response;
@@ -643,11 +647,17 @@ class MediaRelay {
 
 // Resolve the session-local route once, including for retries and cache fills.
 class _RelayRequest {
-  _RelayRequest(this.incoming, this.child, {required this.playlist});
+  _RelayRequest(
+    this.incoming,
+    this.child, {
+    required this.playlist,
+    required this.dolbyRevision,
+  });
 
   final HttpRequest incoming;
   final Uri? child;
   final bool playlist;
+  final int? dolbyRevision;
   final client = MediaConnection();
 
   HttpResponse get out => incoming.response;

@@ -54,7 +54,7 @@ class TvDiskCache {
   RandomAccessFile? _writer;
   Future<void>? _pending;
   int _start = 0, _end = 0, _length = 0, _cursor = 0;
-  bool _closed = false, _failed = false;
+  bool _closed = false, _failed = false, _invalidContent = false;
   int _generation = 0;
 
   static const _blockSize = 256 * 1024;
@@ -104,7 +104,11 @@ class TvDiskCache {
     final bounds = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
         .firstMatch(source.headers.value('content-range') ?? '');
     final size = int.tryParse(bounds?[3] ?? '') ?? 0;
-    final mime = source.headers.contentType?.mimeType ?? '';
+    if ((source.statusCode == 200 || source.statusCode == 206) &&
+        hasPlaylistMime(source.headers)) {
+      _disconnect();
+      throw const FormatException();
+    }
     final encoding = source.headers.value('content-encoding');
     if (source.statusCode != 206 ||
         size <= position ||
@@ -112,9 +116,7 @@ class TvDiskCache {
         bounds?[2] != '${size - 1}' ||
         (source.contentLength >= 0 &&
             source.contentLength != size - position) ||
-        (encoding != null && encoding != 'identity') ||
-        mime.contains('mpegurl') ||
-        mime == 'application/dash+xml') {
+        (encoding != null && encoding != 'identity')) {
       if (source.statusCode == 200) _failed = true;
       _disconnect();
       return false;
@@ -157,8 +159,11 @@ class TvDiskCache {
       }
       _end += bytes.length;
       if (_end == _length) _disconnect();
-    } on Exception {
+    } on Exception catch (error) {
       if (input == _input && !_closed) {
+        // A prefetch may finish without an active reader. Report invalid
+        // content to the reader instead of retrying it as a disk failure.
+        _invalidContent = error is FormatException;
         _failed = true;
         _disconnect();
       }
@@ -204,20 +209,26 @@ class TvDiskCache {
       reader = await _file.open();
       if (!current()) throw const Cancelled();
       final out = request.response;
-      out.headers.set('content-type', mime);
-      out.headers.set('accept-ranges', 'bytes');
-      out.contentLength = stop - cursor;
-      if (range != null) {
-        out.statusCode = 206;
-        out.headers.set('content-range', 'bytes $cursor-${stop - 1}/$_length');
-      }
-      headersSet = true;
       while (cursor < stop && current()) {
         if (cursor == _end && !_failed) {
           _pump(demand: true);
           await _pending;
         }
         if (!current()) throw const Cancelled();
+        if (_invalidContent) throw const FormatException();
+        if (!headersSet) {
+          out.headers.set('content-type', mime);
+          out.headers.set('accept-ranges', 'bytes');
+          out.contentLength = stop - cursor;
+          if (range != null) {
+            out.statusCode = 206;
+            out.headers.set(
+              'content-range',
+              'bytes $cursor-${stop - 1}/$_length',
+            );
+          }
+          headersSet = true;
+        }
         if (!_contains(cursor)) return (cursor: cursor, stop: stop);
         final offset = cursor % _capacity;
         final count = math.min(

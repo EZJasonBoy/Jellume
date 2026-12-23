@@ -7,6 +7,7 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/matroska_dolby_vision.dart';
 import 'package:jellume/player/media_relay.dart';
+import 'package:jellume/player/player_cache.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 
 class _ConvertingTrack extends MatroskaDolbyVision {
@@ -22,6 +23,9 @@ class _ConvertingTrack extends MatroskaDolbyVision {
 }
 
 class _EvictedCache extends Fake implements TvDiskCache {
+  _EvictedCache([this.remaining = 2]);
+  final int remaining;
+
   @override
   Future<({int cursor, int stop})?> serve(
     HttpRequest request,
@@ -29,9 +33,11 @@ class _EvictedCache extends Fake implements TvDiskCache {
     String mime,
   ) async {
     request.response
-      ..contentLength = 4
+      ..bufferOutput = false
+      ..contentLength = 2 + remaining
       ..add([1, 2]);
-    return (cursor: 2, stop: 4);
+    await request.response.flush();
+    return (cursor: 2, stop: 2 + remaining);
   }
 
   @override
@@ -328,10 +334,134 @@ void main() {
       addTearDown(relay.close);
       final result = await http.get(await relay.open());
       expect(result.statusCode, 502);
-      expect(relay.upstreamStatus, 'HTTP-200');
+      expect(relay.upstreamStatus, 'none');
       expect(relay.firstRead.isCompleted, isFalse);
     },
   );
+
+  for (final lateStatus in [403, 500]) {
+    test('a late Dolby $lateStatus cannot replace newer diagnostics', () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      respond = (request) async {
+        if (requests.length == 1) {
+          started.complete();
+          await release.future;
+          request.response.statusCode = lateStatus;
+        } else {
+          request.response.write('media');
+        }
+      };
+      final track = MatroskaDolbyVision();
+      final relay = MediaRelay.local(
+        api,
+        source,
+        {},
+        dolbyVision: track,
+        inspectRange: lateStatus == 500
+            ? (_) => throw const FormatException()
+            : null,
+      );
+      addTearDown(relay.close);
+      final url = await relay.open();
+      final old = http.get(url);
+      try {
+        await started.future;
+        track.select(DolbyVisionMode.original);
+        final current = await http.get(url);
+        expect(current.statusCode, lateStatus == 403 ? 200 : 502);
+      } finally {
+        release.complete();
+      }
+      final stale = await old;
+      expect(
+        relay.upstreamStatus,
+        lateStatus == 403 ? 'HTTP-200' : 'stream-error',
+      );
+      expect(stale.statusCode, 502);
+    });
+  }
+
+  test('invalid cache input never triggers a second, unchecked GET', () async {
+    final root = await Directory.systemTemp.createTemp('relay-cache');
+    addTearDown(() => root.delete(recursive: true));
+    final storage = PlayerCacheStorage(
+      rootDirectory: () async => root,
+      availableBytes: (_) async => 2 << 30,
+    );
+    final cache = (await TvDiskCache.prepare(193, 64, store: storage))!;
+    final relay = MediaRelay.local(api, source, {}, cache: cache);
+    addTearDown(relay.close);
+    addTearDown(cache.close);
+    respond = (request) {
+      const body = '#EXTM3U\nfile.ts\n';
+      request.response.statusCode = 206;
+      request.response.headers.set('content-range', 'bytes 0-15/16');
+      request.response.headers.contentType = ContentType.binary;
+      request.response.add(body.codeUnits);
+    };
+    final result = await http.get(
+      await relay.open(),
+      headers: {'Range': 'bytes=0-15'},
+    );
+    expect(requests, ['GET /video bytes=0-']);
+    expect(result.statusCode, 502);
+    expect(result.bodyBytes, isEmpty);
+    expect(relay.firstRead.isCompleted, isFalse);
+  });
+
+  const binary = 'application/octet-stream';
+  for (final (name, type, body) in [
+    ('HLS MIME', 'application/vnd.apple.mpegurl', 'manifest'),
+    ('DASH MIME', 'application/dash+xml', 'manifest'),
+    ('HLS bytes', binary, '#EXTM3U\nfile.ts\n'),
+    ('DASH bytes', binary, '<MPD></MPD>'),
+    ('DASH with XML declaration', binary, '<?xml version="1.0"?>\n<MPD/>'),
+  ]) {
+    test('cache continuation rejects $name', () async {
+      final stop = 2 + body.length;
+      respond = (request) {
+        request.response.statusCode = 206;
+        request.response.headers.set('content-type', type);
+        request.response.headers.set(
+          'content-range',
+          'bytes 2-${stop - 1}/$stop',
+        );
+        request.response.add(body.codeUnits);
+      };
+      final relay = MediaRelay.local(
+        api,
+        source,
+        {},
+        cache: _EvictedCache(body.length),
+      );
+      addTearDown(relay.close);
+      final client = http.Client();
+      addTearDown(client.close);
+      final result = await client.send(http.Request('GET', await relay.open()));
+      final received = <int>[];
+      await expectLater(
+        result.stream.forEach(received.addAll),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(received, [1, 2]);
+      expect(relay.firstRead.isCompleted, isFalse);
+    });
+  }
+
+  test('XML subtitle segments pass the DASH check intact', () async {
+    final text = '<?xml version="1.0"?>\n<tt>${'x' * 512}</tt>';
+    respond = (request) {
+      request.response.write(
+        request.uri.path == '/video' ? '#EXTM3U\nsub.ttml' : text,
+      );
+    };
+    final relay = MediaRelay.local(api, source, {}, hls: true);
+    addTearDown(relay.close);
+    final url = await relay.open();
+    final path = (await http.read(url)).trim().split('\n').last;
+    expect(await http.read(url.resolve(path)), text);
+  });
 
   test('an evicted cache resumes only the unsent suffix of a GET', () async {
     respond = (request) {

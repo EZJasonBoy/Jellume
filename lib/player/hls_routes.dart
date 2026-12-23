@@ -96,19 +96,32 @@ class HlsRoutes {
   }
 }
 
+bool hasPlaylistMime(HttpHeaders headers) {
+  final type = headers.contentType?.mimeType ?? '';
+  return type.contains('mpegurl') || type == 'application/dash+xml';
+}
+
 /// Static files and HLS segments must not become a second, unchecked playlist
 /// when a server returns the wrong MIME type. Inspect across chunk boundaries.
 Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) async* {
   final prefix = <int>[];
+  var limit = 16;
   var checked = false;
   await for (final chunk in source) {
     if (checked) {
       yield chunk;
       continue;
     }
-    final count = (16 - prefix.length).clamp(0, chunk.length);
-    prefix.addAll(chunk.take(count));
-    if (prefix.length < 16) continue;
+    var count = 0;
+    while (count < chunk.length && prefix.length < limit) {
+      prefix.add(chunk[count++]);
+      // A DASH document can start with an XML declaration. Only extend the
+      // probe for XML so normal media ranges keep their original latency.
+      if (prefix.length == 16 && _prefixText(prefix).startsWith('<?xml')) {
+        limit = 512;
+      }
+    }
+    if (prefix.length < limit) continue;
     _checkPrefix(prefix);
     checked = true;
     yield prefix;
@@ -120,11 +133,14 @@ Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) async* {
   }
 }
 
+final _dashRoot = RegExp(r'^(?:<\?xml[^?]*\?>\s*)?<MPD[\s/>]');
+
+String _prefixText(List<int> bytes) =>
+    utf8.decode(bytes, allowMalformed: true).trimLeft();
+
 void _checkPrefix(List<int> bytes) {
-  if (utf8
-      .decode(bytes, allowMalformed: true)
-      .trimLeft()
-      .startsWith('#EXTM3U')) {
+  final text = _prefixText(bytes);
+  if (text.startsWith('#EXTM3U') || _dashRoot.hasMatch(text)) {
     throw const FormatException();
   }
 }
