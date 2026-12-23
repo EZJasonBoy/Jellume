@@ -109,7 +109,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
   final Map<T, String>? descriptions;
   final T? value;
   final ValueChanged<T> onChanged;
-  final bool showTitle;
+  final bool showTitle, notifyOnReselect;
   final int? valueMaxLines;
   const GlassPicker({
     super.key,
@@ -119,6 +119,7 @@ class GlassPicker<T extends Object> extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.showTitle = true,
+    this.notifyOnReselect = false,
     this.valueMaxLines,
   });
 
@@ -168,7 +169,8 @@ class GlassPicker<T extends Object> extends StatelessWidget {
       ),
       effect: GlassEffect.panel,
     );
-    if (context.mounted && result != null && result != value) onChanged(result);
+    if (!context.mounted || result == null) return;
+    if (result != value || notifyOnReselect) onChanged(result);
   }
 
   @override

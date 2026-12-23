@@ -68,15 +68,15 @@ void main() {
     String group, {
     bool tv = false,
   }) async {
-    final page = SettingsDetail(group: group);
+    final page = MaterialApp(
+      localizationsDelegates: const [AppStrings.delegate],
+      locale: const Locale('en'),
+      home: SettingsDetail(group: group),
+    );
     await tester.pumpWidget(
       AppScope(
         state: app,
-        child: MaterialApp(
-          localizationsDelegates: const [AppStrings.delegate],
-          locale: const Locale('en'),
-          home: tv ? TvMode(enabled: true, child: page) : page,
-        ),
+        child: tv ? TvMode(enabled: true, child: page) : page,
       ),
     );
     await tester.pumpAndSettle();
@@ -113,6 +113,63 @@ void main() {
   void selectProxyType(WidgetTester tester, ProxyType type) {
     tester.widget<GlassPicker<ProxyType>>(picker('proxyType')).onChanged(type);
   }
+
+  const down = LogicalKeyboardKey.arrowDown;
+  const select = LogicalKeyboardKey.select;
+  Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyEvent(key);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> chooseFocusedProxyType(
+    WidgetTester tester,
+    ProxyType type,
+  ) async {
+    final trigger = FocusManager.instance.primaryFocus;
+    await press(tester, select);
+    for (var i = 0; i < type.index; i++) {
+      await press(tester, down);
+    }
+    expect(
+      Focus.of(tester.element(find.text(type.label).last)).hasFocus,
+      isTrue,
+    );
+    await press(tester, select);
+    expect(FocusManager.instance.primaryFocus, same(trigger));
+  }
+
+  final proxyEditor = find.descendant(
+    of: find.byType(AlertDialog),
+    matching: find.byType(TextField),
+  );
+  Future<void> confirmProxyInput(WidgetTester tester, String input) async {
+    await tester.enterText(proxyEditor, input);
+    await press(tester, down);
+    await press(tester, select);
+  }
+
+  testWidgets('reselecting HTTPS overrides a pending HTTP write', (
+    tester,
+  ) async {
+    final (app, storage) = await showProxy(tester);
+    await press(tester, down);
+    await chooseFocusedProxyType(tester, ProxyType.https);
+    const https = 'https://a.invalid:8000';
+    expect(app.networkProxy.url, https);
+
+    final first = storage.holdWrite();
+    final last = storage.holdWrite();
+    await chooseFocusedProxyType(tester, ProxyType.http);
+    expect(find.text('HTTPS'), findsOneWidget);
+    await chooseFocusedProxyType(tester, ProxyType.https);
+    first.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, proxyA);
+    last.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, https);
+    expect(find.text(https), findsOneWidget);
+  });
 
   testWidgets('a late failure preserves the final B in B-C-B', (tester) async {
     final (app, storage) = await showProxy(tester);
@@ -229,32 +286,21 @@ void main() {
     tester,
   ) async {
     final (app, _) = await showProxy(tester);
-    Future<void> press(LogicalKeyboardKey key) async {
-      await tester.sendKeyEvent(key);
-      await tester.pumpAndSettle();
-    }
-
-    await press(LogicalKeyboardKey.arrowDown);
-    await press(LogicalKeyboardKey.arrowDown);
+    await press(tester, down);
+    await press(tester, down);
     final trigger = FocusManager.instance.primaryFocus;
-    await press(LogicalKeyboardKey.select);
-    final editor = find.byType(TextField).last;
-    Future<void> confirm(String value) async {
-      await tester.enterText(editor, value);
-      await press(LogicalKeyboardKey.arrowDown);
-      await press(LogicalKeyboardKey.select);
-    }
+    await press(tester, select);
 
-    await confirm('https://b.invalid/path');
+    await confirmProxyInput(tester, 'https://b.invalid/path');
     expect(
       find.text(
         'Enter a valid proxy URL without credentials, a path or parameters.',
       ),
       findsOneWidget,
     );
-    expect(tester.widget<TextField>(editor).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<TextField>(proxyEditor).focusNode!.hasFocus, isTrue);
     expect(app.networkProxy.url, proxyA);
-    await confirm(' a.invalid:8000 ');
+    await confirmProxyInput(tester, ' a.invalid:8000 ');
     expect(find.byType(AlertDialog), findsNothing);
     expect(FocusManager.instance.primaryFocus, same(trigger));
     expect(app.networkProxy.url, proxyA);
@@ -338,18 +384,48 @@ void main() {
     expect(app.settingsWriteError, isNull);
   });
 
+  for (final (type, input, expected) in [
+    (ProxyType.https, 'B.invalid:8443', 'https://b.invalid:8443'),
+    (ProxyType.socks5, 'b.invalid:1080', 'socks5://b.invalid:1080'),
+    (ProxyType.socks5, 'HTTPS://B.invalid/', proxyB),
+  ]) {
+    testWidgets('repairing a blocked proxy with ${type.label} and $input', (
+      tester,
+    ) async {
+      final app = await showUnreadableProxy(tester);
+      await press(tester, down);
+      await chooseFocusedProxyType(tester, type);
+      await press(tester, down);
+      final trigger = FocusManager.instance.primaryFocus;
+      await press(tester, select);
+      await confirmProxyInput(tester, input);
+      expect(FocusManager.instance.primaryFocus, same(trigger));
+      expect(app.networkProxy.url, expected);
+      expect(app.networkProxy.blocked, isFalse);
+      expect(app.networkProxy.enabled, isFalse);
+      expect(app.settingsWriteError, isNull);
+      final stored = await app.secure.read(key: 'network.proxy.v1');
+      expect(NetworkProxy.restore(stored).matches(app.networkProxy), isTrue);
+    });
+  }
+
   testWidgets('a type change cannot clear an unreadable proxy', (tester) async {
     final app = await showUnreadableProxy(tester);
-    selectProxyType(tester, ProxyType.https);
-    await tester.pumpAndSettle();
+    final revision = app.settingsRevision;
+    await press(tester, down);
+    await chooseFocusedProxyType(tester, ProxyType.https);
+    await press(tester, down);
+    await press(tester, select);
+    await confirmProxyInput(tester, ' ');
+    expect(find.text('HTTPS'), findsOneWidget);
     expect(app.networkProxy.blocked, isTrue);
     expect(AppNetwork.mediaClient, throwsA(isA<SocketException>()));
     expect(app.settingsWriteError, isA<PersistenceError>());
+    expect(app.settingsRevision, revision);
     expect(await app.secure.read(key: 'network.proxy.v1'), 'invalid');
-    Focus.of(tester.element(find.text('Clear'))).requestFocus();
-    await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
+    await press(tester, down);
+    expect(Focus.of(tester.element(find.text('Clear'))).hasFocus, isTrue);
+    await press(tester, select);
     expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
     expect(await app.secure.read(key: 'network.proxy.v1'), isNull);
     expect(app.settingsWriteError, isNull);
@@ -511,25 +587,26 @@ void main() {
     });
   }
 
+  Future<void> choose(WidgetTester tester, String key, String label) async {
+    await tester.ensureVisible(picker(key));
+    await tester.tap(picker(key));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, label));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('translated choices persist their original IDs and types', (
     tester,
   ) async {
-    Future<void> choose(String key, String label) async {
-      await tester.tap(picker(key));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(label).last);
-      await tester.pumpAndSettle();
-    }
-
     final app = await createApp();
     await show(tester, app, 'general');
     final languages = tester.widget<GlassPicker<Object>>(picker('language'));
     expect(languages.options['system'], 'Follow system');
     expect(languages.options['zh-Hans'], '简体中文');
-    await choose('defaultModule', 'Search');
+    await choose(tester, 'defaultModule', 'Search');
     await show(tester, app, 'subtitle');
-    await choose('preferredSubtitleLanguage', 'Simplified Chinese');
-    await choose('externalSubtitleRule', 'Same folder');
+    await choose(tester, 'preferredSubtitleLanguage', 'Simplified Chinese');
+    await choose(tester, 'externalSubtitleRule', 'Same folder');
     final saved = jsonDecode(app.preferences.getString('settings')!);
     expect(saved['defaultModule'], isA<int>());
     expect(saved['defaultModule'], 2);
@@ -550,6 +627,7 @@ void main() {
       expect(rate.value, AppState.defaults[key]);
       expect(rate.options.keys.first, side == 'Left' ? .25 : .5);
       expect(rate.options.keys, isNot(contains(app.settings[key])));
+      await choose(tester, key, rate.options[rate.value]!);
     }
     expect(app.preferences.containsKey('settings'), isFalse);
   });

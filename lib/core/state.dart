@@ -73,32 +73,24 @@ class AppState extends ChangeNotifier {
     final dependency = type != null ? _pendingProxyAuthority : _pendingProxyUrl;
     final write = _enqueue(() async {
       if (!supportsNetworkProxy) throw UnsupportedError('TV only');
-      var address = url;
-      if (address == null) {
-        if (enabled != false && dependency != null) await dependency;
-        final authority = _proxy.authority;
-        if (_proxy.blocked || (enabled != null && authority.isEmpty)) return;
-        address = type == null || authority.isEmpty
-            ? _proxy.url
-            : '${type.name}://$authority';
+      if (url == null && enabled != false && dependency != null) {
+        await dependency;
       }
-      final next = NetworkProxy.tryParse(
-        address,
-        enabled: enabled ?? (_proxy.enabled && address.trim().isNotEmpty),
-        type: type ?? _proxy.type,
-      );
-      if (next == null) {
-        throw const FormatException(NetworkProxy.invalidMessage);
-      }
+      final next = _proxy.edited(url: url, enabled: enabled, type: type);
       if (_proxy.matches(next)) return;
-      try {
-        await _storage.writeProxy(next);
-      } catch (_) {
-        throw PersistenceError('设置保存失败');
+      if (next.blocked) {
+        // Keep the selected type in memory until the address is replaced.
+        _proxy = next;
+      } else {
+        try {
+          await _storage.writeProxy(next);
+        } catch (_) {
+          throw PersistenceError('设置保存失败');
+        }
+        _applyProxy(next);
+        settingsWriteError = null;
+        settingsRevision++;
       }
-      _applyProxy(next);
-      settingsWriteError = null;
-      settingsRevision++;
       if (!_disposed) notifyListeners();
     });
     // A switch cannot replace a failed address or scheme in the queue.

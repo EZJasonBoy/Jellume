@@ -52,6 +52,25 @@ class NetworkProxy {
       enabled == other.enabled &&
       blocked == other.blocked;
 
+  NetworkProxy edited({String? url, bool? enabled, ProxyType? type}) {
+    final selected = type ?? this.type;
+    if (url == null) {
+      // A type or switch change cannot repair an unreadable address.
+      return NetworkProxy._(
+        selected,
+        authority,
+        authority.isNotEmpty && (enabled ?? this.enabled),
+        blocked: blocked,
+      );
+    }
+    final next = tryParse(
+      url,
+      enabled: enabled ?? (this.enabled && url.trim().isNotEmpty),
+      type: selected,
+    );
+    return next ?? (throw const FormatException(invalidMessage));
+  }
+
   static final _address = RegExp(
     r'^(?:([a-z0-9]+)://)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?/?$',
     caseSensitive: false,

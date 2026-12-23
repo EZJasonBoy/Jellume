@@ -110,6 +110,8 @@ extension _SettingsSections on _SettingsDetailState {
         title: context.tr('代理类型'),
         options: {for (final option in ProxyType.values) option: option.label},
         value: saved.type,
+        // The displayed type can still be replaced by a pending write.
+        notifyOnReselect: true,
         onChanged: (next) => _persist(() => app.setNetworkProxyType(next)),
       ),
       _SettingField(
