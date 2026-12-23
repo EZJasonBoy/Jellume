@@ -38,6 +38,7 @@ import 'player_cache.dart';
 import 'subtitle_sync/engine.dart';
 import 'subtitle_sync/matcher.dart';
 import 'subtitle_sync/rewriter.dart';
+import 'track_selection.dart';
 import 'translated_subtitles.dart';
 import 'tv_disk_cache.dart';
 
@@ -719,193 +720,68 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> applyTrackPreferences() async {
     if (!_sameAccount || (!_audioPending && !_subtitlePending)) return;
-    final generation = _generation;
-    final savedAudio = app.preferences.getString(
-      'audio/${server.id}/${source?['Id']}',
-    );
-    final savedSub = app.preferences.getString(
-      'subtitle/${server.id}/${source?['Id']}',
-    );
-    final audio = player.state.tracks.audio
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
-    final subs = player.state.tracks.subtitle;
-    final preferredAudio = app.text('preferredAudioLanguage');
-    final pinnedAudio =
-        _mobileAudioChoice ??
-        (app.flag('rememberAudioTrack') ? savedAudio : null);
-    final chosenAudio =
-        audio.where((t) => t.id == pinnedAudio).firstOrNull ??
-        _preferredAudio?.match(audio, _audioFeatures);
-    final languageAudio = audio
-        .where(
-          (t) => '${t.language} ${t.title}'.toLowerCase().contains(
-            preferredAudio.toLowerCase(),
-          ),
-        )
-        .firstOrNull;
-    if (_audioPending && audio.isNotEmpty) {
+    final current = _subtitleGuard();
+    final tracks = _trackSelection;
+    final savedSubtitle = _subtitlePending
+        ? app.preferences.getString(_subtitleKey)
+        : null;
+    if (_audioPending && tracks.hasAudio) {
+      final choice = tracks.chooseAudio(
+        pinnedId: _mobileAudioChoice ?? _savedAudioId,
+        series: _preferredAudio,
+        language: app.text('preferredAudioLanguage'),
+      );
       _audioPending = false;
-      if (chosenAudio != null ||
-          (preferredAudio != 'auto' && languageAudio != null)) {
-        if (chosenAudio != null) _mobileAudioChoice = chosenAudio.id;
-        await player.setAudioTrack(chosenAudio ?? languageAudio!);
+      if (choice != null) {
+        if (choice.pinned) _mobileAudioChoice = choice.track.id;
+        await player.setAudioTrack(choice.track);
       }
     }
-    if (!_subtitlePending || generation != _generation || closed) return;
+
+    bool pending() => _subtitlePending && current();
+    if (!pending()) return;
     if (remembersSeasonSubtitles) {
       try {
-        if (await _restoreSeasonSubtitles(subs)) return;
+        if (await _restoreSeasonSubtitles(tracks)) return;
       } catch (_) {
         return;
       }
-      if (!_subtitlePending || generation != _generation || !_sameAccount) {
-        return;
-      }
+      if (!pending()) return;
     }
-    final remembered = app.flag('rememberSubtitle') ? savedSub : null;
-    final language = app.text('preferredSubtitleLanguage');
-    if ((remembered == null || remembered == 'auto') &&
-        language != 'off' &&
-        app.api(server).isRemoteOrStrmJellyfinSource(source ?? {})) {
-      final selected = _automaticSidecar(language, subs);
-      if (selected != null) {
-        // Do not delay video startup or persist this as a manual selection.
-        unawaited(
-          selectServerSubtitle(selected, restoring: true)
-              .catchError((Object _) {}),
-        );
+    await _applySubtitleChoice(
+      tracks.chooseSubtitle(
+        saved: savedSubtitle,
+        remember: app.flag('rememberSubtitle'),
+        language: app.text('preferredSubtitleLanguage'),
+        activeId: player.state.track.subtitle.id,
+        remoteOrStrm: app
+            .api(server)
+            .isRemoteOrStrmJellyfinSource(source ?? {}),
+        serverOnly: appleTvPlayer != null && !_usesSourceTracks,
+      ),
+    );
+  }
+
+  Future<void> _applySubtitleChoice(SubtitleChoice choice) async {
+    _subtitlePending = choice == UnchangedSubtitle.wait;
+    switch (choice) {
+      case UnchangedSubtitle():
         return;
-      }
-    }
-    if (appleTvPlayer != null && !_usesSourceTracks) {
-      _subtitlePending = false;
-      if (remembered == 'no' || language == 'off') return;
-      final available = serverSubtitles;
-      final selected =
-          available
-              .where(
-                (subtitle) =>
-                    subtitle.preference == remembered && remembered != null,
-              )
-              .firstOrNull ??
-          (language == 'auto'
-              ? null
-              : available
-                    .where(
-                      (subtitle) => matchesSubtitleLanguage(
-                        '${subtitle.language} ${subtitle.title}',
-                        language,
-                      ),
-                    )
-                    .firstOrNull);
-      if (selected != null) {
-        try {
-          await selectServerSubtitle(selected, restoring: true);
-        } catch (_) {
-          // A failed subtitle load leaves the video available.
+      case NativeSubtitleChoice(:final track):
+        await _applySubtitleTrack(track, current: _subtitleGuard());
+      case ServerSubtitleChoice(:final track, :final background):
+        // A failed download must not interrupt playback. Automatic sidecars
+        // also must not delay startup or become a manual preference.
+        final load = selectServerSubtitle(
+          track,
+          restoring: true,
+        ).catchError((Object _) {});
+        if (background) {
+          unawaited(load);
+        } else {
+          await load;
         }
-      }
-      return;
     }
-    if (savedSub?.startsWith('server:') != true &&
-        savedSub != 'no' &&
-        app.text('preferredSubtitleLanguage') != 'off' &&
-        !subs.any((s) => s.id != 'auto' && s.id != 'no')) {
-      return;
-    }
-    if (app.flag('rememberSubtitle') && savedSub != null) {
-      final delivered = serverSubtitles
-          .where((s) => s.preference == savedSub)
-          .firstOrNull;
-      if (delivered != null) {
-        _subtitlePending = false;
-        // A subtitle failure must not turn otherwise working video into an error.
-        try {
-          await selectServerSubtitle(delivered, restoring: true);
-        } catch (_) {}
-        return;
-      }
-      // Older builds saved downloaded copies of embedded streams as server:N.
-      final rememberedIndex = savedSub.startsWith('server:')
-          ? int.tryParse(savedSub.substring(7))
-          : null;
-      final sub = subs
-          .where(
-            (t) =>
-                t.id == savedSub ||
-                (rememberedIndex != null &&
-                    embeddedSubtitleStream(t)?['Index'] == rememberedIndex),
-          )
-          .firstOrNull;
-      if (rememberedIndex != null && sub == null) return;
-      _subtitlePending = false;
-      if (sub != null) await _applySubtitleTrack(sub);
-    } else if (app.text('preferredSubtitleLanguage') == 'off') {
-      _subtitlePending = false;
-      await _applySubtitleTrack(SubtitleTrack.no());
-    } else {
-      _subtitlePending = false;
-      final preference = app.text('preferredSubtitleLanguage');
-      final chosen = preference == 'auto'
-          ? null
-          : subs
-                .where(
-                  (track) =>
-                      track.id != 'auto' &&
-                      track.id != 'no' &&
-                      matchesSubtitleLanguage(
-                        _subtitleMatchLabel(track),
-                        preference,
-                      ),
-                )
-                .firstOrNull;
-      if (chosen != null) await _applySubtitleTrack(chosen);
-    }
-  }
-
-  ServerSubtitle? _automaticSidecar(
-    String language,
-    List<SubtitleTrack> tracks,
-  ) {
-    final active = player.state.track.subtitle.id;
-    if (language == 'auto' && active != 'auto' && active != 'no') return null;
-    if (language != 'auto' &&
-        tracks.any(
-          (track) =>
-              track.id != 'auto' &&
-              track.id != 'no' &&
-              matchesSubtitleLanguage(_subtitleMatchLabel(track), language),
-        )) {
-      return null;
-    }
-    final index = source?['DefaultSubtitleStreamIndex'];
-    ServerSubtitle? first, marked;
-    for (final track in serverSubtitles) {
-      if (track.isExternal != true) continue;
-      final stream = _streamAt('Subtitle', track.index);
-      if (stream?['IsTextSubtitleStream'] == false) continue;
-      final label = '${track.language} ${track.title}';
-      if (language != 'auto' && !matchesSubtitleLanguage(label, language)) {
-        continue;
-      }
-      if (index != null && track.index == index) return track;
-      if (stream?['IsDefault'] == true) marked ??= track;
-      first ??= track;
-    }
-    return marked ?? first;
-  }
-
-  String _subtitleMatchLabel(SubtitleTrack track) {
-    final embedded = embeddedSubtitleStream(track);
-    return [
-      track.language,
-      track.title,
-      embedded?['DisplayTitle'],
-      embedded?['DisplayLanguage'],
-      embedded?['Title'],
-      embedded?['Language'],
-    ].whereType<String>().join(' ');
   }
 
   bool _isKnownNonBitmapTrack(SubtitleTrack track) {
@@ -916,13 +792,27 @@ class PlaybackSession extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _applySubtitleTrack(SubtitleTrack track) async {
+  bool Function() _subtitleGuard() {
+    final generation = _generation;
+    final revision = _subtitleGeneration;
+    return () =>
+        generation == _generation &&
+        revision == _subtitleGeneration &&
+        _sameAccount;
+  }
+
+  Future<void> _applySubtitleTrack(
+    SubtitleTrack track, {
+    bool Function()? current,
+  }) async {
+    // Sync rollback can still restore the previous track after cancellation.
+    bool valid() => current?.call() ?? !closed;
     if (_isKnownNonBitmapTrack(track)) {
       await _subtitleVisibility.hide();
-      if (closed) return;
+      if (!valid()) return;
     }
     await player.setSubtitleTrack(track);
-    if (closed) return;
+    if (!valid()) return;
     await _subtitleVisibility.sync();
   }
 
@@ -931,16 +821,8 @@ class PlaybackSession extends ChangeNotifier {
       !transcode &&
       (appleTvPlayer == null || _tvPlan?.stage == TvPlaybackStage.local);
 
-  Json? embeddedSubtitleStream(SubtitleTrack track) {
-    if (!_usesSourceTracks ||
-        track.data ||
-        track.uri ||
-        serverSubtitleIndices.containsKey(track.id)) {
-      return null;
-    }
-    final stream = _sourceStream('Subtitle', track.id);
-    return stream?['IsExternal'] == false ? stream : null;
-  }
+  Json? embeddedSubtitleStream(SubtitleTrack track) =>
+      _trackSelection.embeddedSubtitleStream(track);
 
   List<ServerSubtitle> get serverSubtitles => app
       .api(server)
@@ -961,12 +843,7 @@ class PlaybackSession extends ChangeNotifier {
     if (appleTvPlayer == null) {
       return player.state.tracks.audio;
     }
-    final streams = objects(source?['MediaStreams']).where(
-      (s) =>
-          s['Type'] == 'Audio' &&
-          s['Index'] is int &&
-          (appleTvPlayer != null || s['IsExternal'] != true),
-    );
+    final streams = TrackSelection.indexedAudio(source);
     if (streams.isEmpty) return player.state.tracks.audio;
     return [
       for (final stream in streams)
@@ -982,42 +859,56 @@ class PlaybackSession extends ChangeNotifier {
       ? 'server:$_tvAudioIndex'
       : player.state.track.audio.id;
 
+  AudioTrack? _tvAudioOption(int index) {
+    final plan = _tvPlan;
+    if (plan == null) return null;
+    if (plan.stage == TvPlaybackStage.local) {
+      return appleTvPlayer!.localAudioTracks[index];
+    }
+    if (plan.stage != TvPlaybackStage.direct) return null;
+    final stream = _trackSelection.streamAt('Audio', index);
+    return stream != null && tvSupportsNativeAudio(stream)
+        ? _directAudioTrack(plan.source, index)
+        : null;
+  }
+
+  Future<bool> _switchTvAudio(int index, int revision) async {
+    final option = _tvAudioOption(index);
+    if (option != null) {
+      final generation = _generation;
+      bool current() =>
+          generation == _generation &&
+          revision == _audioChoiceRevision &&
+          _sameAccount;
+      try {
+        await player.setAudioTrack(option);
+        if (!current()) return false;
+        _tvAudioIndex = index;
+        reportProgress();
+      } catch (_) {
+        if (!current()) return false;
+      }
+    }
+    if (_tvAudioIndex != index) {
+      _diagnostic = PlaybackDiagnostics();
+      await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
+    }
+    return !closed && ready && _tvAudioIndex == index;
+  }
+
   Future<void> selectAudio(AudioTrack track) async {
     if (!ready || closed) return;
     final revision = ++_audioChoiceRevision;
     final original = source?['Id'];
-    final key = 'audio/${server.id}/${source?['Id']}';
+    bool current() =>
+        revision == _audioChoiceRevision &&
+        source?['Id'] == original &&
+        _sameAccount;
     if (appleTvPlayer != null && track.id.startsWith('server:')) {
       final index = int.parse(track.id.substring(7));
-      if (_tvAudioIndex != index) {
-        final generation = _generation;
-        final plan = _tvPlan;
-        final stream = objects(source?['MediaStreams'])
-            .where((s) => s['Type'] == 'Audio' && s['Index'] == index)
-            .firstOrNull;
-        final option = plan?.stage == TvPlaybackStage.local
-            ? appleTvPlayer!.localAudioTracks[index]
-            : plan?.stage == TvPlaybackStage.direct &&
-                  stream != null &&
-                  tvSupportsNativeAudio(stream)
-            ? _directAudioTrack(plan!.source, index)
-            : null;
-        if (option != null) {
-          try {
-            await player.setAudioTrack(option);
-            if (closed || generation != _generation) return;
-            _tvAudioIndex = index;
-            reportProgress();
-          } catch (_) {
-            if (closed || generation != _generation) return;
-          }
-        }
-        if (_tvAudioIndex != index) {
-          _diagnostic = PlaybackDiagnostics();
-          await _scheduleTvOpen(maxBitrate: bitrate, audioIndex: index);
-        }
+      if (_tvAudioIndex != index && !await _switchTvAudio(index, revision)) {
+        return;
       }
-      if (closed || !ready || _tvAudioIndex != index) return;
     } else {
       error = null;
       _diagnostic.missingAudio = false;
@@ -1025,19 +916,17 @@ class PlaybackSession extends ChangeNotifier {
       _audioPending = false;
       await player.setAudioTrack(track);
     }
-    if (!_sameAccount ||
-        revision != _audioChoiceRevision ||
-        source?['Id'] != original) {
-      return;
-    }
+    if (!current()) return;
     if (app.flag('rememberAudioTrack')) {
       await _preferences?.saveAudio(
-        track.id == 'auto' || track.id == 'no' ? null : _audioFeatures(track),
+        track.id == 'auto' || track.id == 'no'
+            ? null
+            : _trackSelection.audioFeatures(track),
       );
-      if (!_sameAccount || revision != _audioChoiceRevision) return;
-      await app.preferences.setString(key, track.id);
+      if (!current()) return;
+      await app.preferences.setString(_audioKey, track.id);
     }
-    if (!closed) notifyListeners();
+    if (current()) notifyListeners();
   }
 
   Future<void> selectSubtitle(
@@ -1050,9 +939,10 @@ class PlaybackSession extends ChangeNotifier {
     if (closed || !ready) return;
     _subtitlePending = false;
     _subtitleScope?.cancel();
-    final generation = ++_subtitleGeneration;
+    _subtitleGeneration++;
+    final current = _subtitleGuard();
     if (_syncWrite != null) await _syncWrite;
-    if (closed || generation != _subtitleGeneration) return;
+    if (!current()) return;
     if (!restoring &&
         app.supportsDirectMediaCodec &&
         _usesSourceTracks &&
@@ -1063,25 +953,17 @@ class PlaybackSession extends ChangeNotifier {
         state,
         track,
       );
-      if (closed || generation != _subtitleGeneration || !_sameAccount) return;
+      if (!current()) return;
       if (refresh &&
           !player.state.playing &&
           player.state.position == state.position) {
         // Avoid reporting a user-initiated seek.
         await player.seek(state.position);
-        if (closed || generation != _subtitleGeneration || !_sameAccount) {
-          return;
-        }
+        if (!current()) return;
       }
     }
-    if (_isKnownNonBitmapTrack(track)) {
-      await _subtitleVisibility.hide();
-      if (closed || generation != _subtitleGeneration) return;
-    }
-    await player.setSubtitleTrack(track);
-    if (closed || generation != _subtitleGeneration) return;
-    await _subtitleVisibility.sync();
-    if (closed || generation != _subtitleGeneration) return;
+    await _applySubtitleTrack(track, current: current);
+    if (!current()) return;
     _tvPendingSubtitle = null;
     selectedServerSubtitle =
         serverSubtitleIndices[track.id] ??
@@ -1089,26 +971,15 @@ class PlaybackSession extends ChangeNotifier {
             ? _streamIndex('Subtitle', track.id)
             : null);
     if (appleTvPlayer != null) _tvSubtitle = track;
-    if (!_sameAccount) return;
-    if (!overlay &&
-        !restoring &&
-        app.flag('rememberSubtitle') &&
-        !track.data &&
-        !track.uri) {
-      if (hasSeason) {
-        await _series!.saveSubtitle(
-          track.id == 'no' ? null : _nativeFeatures(track),
-        );
-        if (!_sameAccount || generation != _subtitleGeneration) return;
-      }
-      await app.preferences.setString(
-        'subtitle/${server.id}/${source?['Id']}',
+    if (!overlay && !restoring && !track.data && !track.uri) {
+      await _rememberSubtitle(
         selectedServerSubtitle == null
             ? track.id
             : 'server:$selectedServerSubtitle',
+        () => track.id == 'no' ? null : _trackSelection.nativeFeatures(track),
       );
     }
-    if (!closed) notifyListeners();
+    if (current()) notifyListeners();
   }
 
   Future<void> selectServerSubtitle(
@@ -1208,14 +1079,9 @@ class PlaybackSession extends ChangeNotifier {
     final account = app.active;
     _subtitleScope?.cancel();
     final work = _subtitleScope = RequestScope();
-    final generation = ++_subtitleGeneration;
-    final mediaGeneration = _generation;
-    bool current() =>
-        !closed &&
-        account == app.active &&
-        generation == _subtitleGeneration &&
-        mediaGeneration == _generation &&
-        !work.cancelled;
+    _subtitleGeneration++;
+    final selected = _subtitleGuard();
+    bool current() => !work.cancelled && account == app.active && selected();
     try {
       final bytes = await read(work);
       if (!current()) return;
@@ -1262,16 +1128,8 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
-  Json? _sourceStream(String type, String trackId) {
-    final ordinal = int.tryParse(trackId);
-    if (ordinal == null || ordinal < 1) return null;
-    final streams = objects(source?['MediaStreams'])
-        .where((s) => s['Type'] == type && s['IsExternal'] != true);
-    return streams.elementAtOrNull(ordinal - 1);
-  }
-
   int? _streamIndex(String type, String trackId) {
-    final index = _sourceStream(type, trackId)?['Index'];
+    final index = _trackSelection.sourceStream(type, trackId)?['Index'];
     return index is int ? index : null;
   }
 
