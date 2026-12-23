@@ -136,11 +136,20 @@ void main() {
     await capture('home-resume');
     final tabBar = find.byType(liquid.GlassTabBar);
     expect(tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex, 0);
-    // The glass bar paints a second copy of each label under its lens.
-    // Tap the bar at the label's position and verify the selected module.
+    final bar = tester.getRect(tabBar);
+    final vertical = bar.height > bar.width;
+    // The vertical strip only paints icons. The bottom bar paints each
+    // label twice, once under the lens. Use the actual slot in either case.
+    Rect tabSlot(String label) {
+      final target = find.descendant(
+        of: tabBar,
+        matching: vertical ? find.bySemanticsLabel(label) : find.text(label),
+      );
+      return tester.getRect(target.last);
+    }
+
     Future<void> selectTab(String label, AppModule module) async {
-      final target = find.descendant(of: tabBar, matching: find.text(label));
-      await tester.tapAt(tester.getCenter(target.last));
+      await tester.tapAt(tabSlot(label).center);
       await tester.pumpAndSettle();
       expect(
         tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex,
@@ -148,16 +157,25 @@ void main() {
       );
     }
 
-    final bar = tester.getRect(tabBar);
-    expect(
-      tester.getBottomLeft(find.text('Continue fixture')).dy,
-      lessThan(bar.top),
-    );
-    final gesture = await tester.startGesture(
-      Offset(bar.left + bar.width * .1, bar.center.dy),
-    );
+    final title = tester.getRect(find.text('Continue fixture'));
+    final view = tester.view;
+    double safeBottom() =>
+        (view.physicalSize.height - view.viewPadding.bottom) /
+        view.devicePixelRatio;
+    if (vertical) {
+      final strip = tabSlot('首页').expandToInclude(tabSlot('设置'));
+      expect(
+        title.right < strip.left || title.left > strip.right,
+        isTrue,
+        reason: 'title $title, side controls $strip',
+      );
+      expect(title.bottom, lessThan(safeBottom()));
+    } else {
+      expect(title.bottom, lessThan(bar.top));
+    }
+    final gesture = await tester.startGesture(tabSlot('首页').center);
     await tester.pump(const Duration(milliseconds: 150));
-    await gesture.moveTo(Offset(bar.center.dx, bar.center.dy));
+    await gesture.moveTo(tabSlot('搜索').center);
     await capture('navigation-drag-dark');
     await gesture.up();
     await tester.pumpAndSettle();
@@ -254,13 +272,9 @@ void main() {
     await tester.tap(find.byTooltip('添加服务器'));
     await capture('server-form');
     expect(find.byType(ServerForm), findsOneWidget);
-    final view = tester.view;
     expect(
       tester.getBottomLeft(find.text('连接服务器')).dy,
-      lessThan(
-        (view.physicalSize.height - view.viewPadding.bottom) /
-            view.devicePixelRatio,
-      ),
+      lessThan(safeBottom()),
     );
     await tester.tap(find.text('Emby'));
     await tester.pumpAndSettle();
