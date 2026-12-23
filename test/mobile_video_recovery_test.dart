@@ -438,6 +438,93 @@ void main() {
     );
   }
 
+  testWidgets('a slow sub-add cannot lend its ID to a same-title file', (
+    tester,
+  ) async {
+    final release = Completer<void>();
+    final additions = <void Function()>[];
+    mpv.onAdd = (publish) async {
+      additions.add(publish);
+      if (additions.length == 1) await release.future;
+    };
+    Future<void> select(String path) => session.selectSubtitle(
+      SubtitleTrack.uri('file:///fixture/$path', title: 'Same', language: 'en'),
+    );
+
+    final first = select('a');
+    await tester.pump(const Duration(seconds: 4));
+    var confirmed = false;
+    final second = select('b').whenComplete(() => confirmed = true);
+    await tester.pump();
+    expect(additions, hasLength(1));
+    release.complete();
+    await tester.pump();
+    expect(additions, hasLength(1));
+    additions.first();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(additions, hasLength(2));
+    expect(confirmed, isFalse);
+    additions.last();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(confirmed, isTrue);
+    await Future.wait([first, second]);
+  });
+
+  testWidgets('a missing ID times out three seconds after sub-add returns', (
+    tester,
+  ) async {
+    mpv.onAdd = (_) => Future<void>.delayed(const Duration(seconds: 2));
+    var finished = false;
+    final selection = session
+        .selectSubtitle(mpv.state.track.subtitle)
+        .whenComplete(() => finished = true);
+    await tester.pump(const Duration(seconds: 4));
+    expect(finished, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(finished, isTrue);
+    await selection;
+  });
+
+  testWidgets('a rejected sub-add releases the queue immediately', (
+    tester,
+  ) async {
+    final track = mpv.state.track.subtitle;
+    final error = StateError('sub-add rejected');
+    mpv.onAdd = (_) => throw error;
+    final failure = expectLater(
+      session.selectSubtitle(track),
+      throwsA(same(error)),
+    );
+    await tester.pump();
+    mpv.onAdd = null;
+    final retry = session.selectSubtitle(track);
+    await tester.pump();
+    expect(mpv.state.tracks.subtitle.last.id, '2');
+    await Future.wait([failure, retry]);
+  });
+
+  test('stop releases a pending sub-add and skips queued files', () async {
+    final submitted = Completer<void>();
+    final release = Completer<void>();
+    mpv.onAdd = (_) {
+      submitted.complete();
+      return release.future;
+    };
+    final first = session.selectServerSubtitle(sidecar(9));
+    await submitted.future;
+    final track = SubtitleTrack.uri('file:///fixture/queued');
+    final queued = session.selectSubtitle(track);
+    try {
+      await Future.wait([first, queued, session.stop()])
+          .timeout(const Duration(seconds: 2));
+    } finally {
+      release.complete();
+    }
+    expect(mpv.writes, isNot(contains(track)));
+    expect(session.serverSubtitleIndices.values, isNot(contains(9)));
+    expect(prefs.getString('subtitle/fixture/disc'), 'server:7');
+  });
+
   for (final waitFor in ['command', 'ID']) {
     test(
       'a source change interrupts the wait for the old sub-add $waitFor',
@@ -455,10 +542,13 @@ void main() {
           await session
               .selectSource('other', Duration.zero)
               .timeout(const Duration(seconds: 2));
+          await session
+              .selectServerSubtitle(sidecar(9, title: 'Track 7'))
+              .timeout(const Duration(seconds: 2));
         } finally {
           release.complete();
         }
-        await session.selectServerSubtitle(sidecar(9, title: 'Track 7'));
+        await Future<void>.delayed(Duration.zero);
         expect(session.serverSubtitleIndices, {'1': 9});
         expect(session.reportBody()['SubtitleStreamIndex'], 9);
         expect(prefs.getString('subtitle/fixture/other'), 'server:9');

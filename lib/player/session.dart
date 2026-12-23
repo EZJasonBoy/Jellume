@@ -56,6 +56,21 @@ class _DecoderFailure extends FormatException {
   const _DecoderFailure() : super('视频解码或媒体连接失败，请重试或更换媒体版本');
 }
 
+// A source change or stop must also unblock a pending native sub-add.
+final class _SubtitleAdd extends RequestScope {
+  _SubtitleAdd(RequestScope playback) : super.linked([playback]);
+
+  final _done = Completer<void>();
+  Future<void> get done => _done.future;
+
+  @override
+  void cancel() {
+    if (cancelled) return;
+    super.cancel();
+    _done.complete();
+  }
+}
+
 class PlaybackSession extends ChangeNotifier {
   final _syncSources = <String, _SyncSource>{};
   List<({String title, int? index})> _captionSources = [];
@@ -1008,42 +1023,45 @@ class PlaybackSession extends ChangeNotifier {
     return (added, file);
   }
 
-  // mpv may only log a failed sub-add. Both initial import and decoder
-  // recovery must wait for the new track before saving its numeric ID.
   Future<SubtitleTrack?> _attachSubtitleFile(
     SubtitleTrack track,
     bool Function() current,
   ) async {
     final previous = _subtitleAdd;
-    final done = Completer<void>();
-    _subtitleAdd = done.future;
-    final wait = RequestScope.linked([_openScope]);
+    final wait = _SubtitleAdd(_openScope);
+    _subtitleAdd = wait.done;
+    bool valid() => !wait.cancelled && current();
     try {
       if (previous != null) await previous;
-      if (!current()) return null;
-      return await Future.any([
-        _addMpvSubtitle(track, current, wait),
-        wait.delay(const Duration(seconds: 3)).then((_) => null),
+      if (!valid()) return null;
+      final known = player.state.tracks.subtitle.map((t) => t.id).toSet();
+      // A superseded command can still publish its ID. Keep later additions
+      // queued until it returns and its track has had time to appear.
+      final submitted = await Future.any([
+        _writeSubtitleTrack(track, valid),
+        wait.done.then((_) => false),
       ]);
+      if (!submitted || wait.cancelled) return null;
+      // mpv may only log a failed sub-add. Bound the ID wait after submission.
+      return await _confirmMpvSubtitle(
+        track,
+        known,
+        wait,
+      ).timeout(const Duration(seconds: 3), onTimeout: () => null);
     } on Cancelled {
       return null;
     } finally {
+      if (identical(_subtitleAdd, wait.done)) _subtitleAdd = null;
       wait.cancel();
-      if (identical(_subtitleAdd, done.future)) _subtitleAdd = null;
-      done.complete();
     }
   }
 
-  Future<SubtitleTrack?> _addMpvSubtitle(
+  Future<SubtitleTrack?> _confirmMpvSubtitle(
     SubtitleTrack track,
-    bool Function() current,
+    Set<String> known,
     RequestScope wait,
   ) async {
-    final known = player.state.tracks.subtitle.map((t) => t.id).toSet();
-    bool valid() => !wait.cancelled && current();
-    if (!await _writeSubtitleTrack(track, valid)) return null;
     final title = track.title ?? 'external'; // media_kit's sub-add default.
-    // Wait for the ID before another file with the same title takes a snapshot.
     while (!wait.cancelled) {
       final added = player.state.tracks.subtitle
           .where((t) => !known.contains(t.id) && t.title == title)
