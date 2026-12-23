@@ -227,8 +227,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('筛选加载失败'), findsOneWidget);
 
-    api.onFilters = null;
+    final pending = Completer<Json>();
+    api.onFilters = (_) => pending.future;
+    final retry = tester.widget<FeedbackPane>(find.byType(FeedbackPane)).retry!;
     await tester.tap(find.text('重试'));
+    retry();
+    await tester.pump();
+    expect(find.text('重试'), findsNothing);
+    expect(find.text('筛选加载失败'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(api.calls.where((call) => call.kind == 'filters'), hasLength(2));
+    pending.complete({
+      'Genres': ['科幻'],
+    });
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(api.calls.where((call) => call.kind == 'filters'), hasLength(2));

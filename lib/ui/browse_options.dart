@@ -389,19 +389,24 @@ class _FilterSheetState extends State<FilterSheet> {
     BuildContext context,
     AsyncSnapshot<_FilterOptions> snapshot,
   ) {
-    if (snapshot.hasError) {
-      return FeedbackPane(
-        title: context.tr('筛选加载失败'),
-        message: readableError(snapshot.error!, context.strings),
-        retry: () => setState(() {
-          future = _load();
-        }),
-      );
-    }
-    if (!snapshot.hasData) {
+    // FutureBuilder retains the old error while a retry is in flight.
+    if (snapshot.connectionState != ConnectionState.done) {
       return const Padding(
         padding: EdgeInsets.all(40),
         child: CircularProgressIndicator(),
+      );
+    }
+    if (snapshot.hasError) {
+      final failed = future;
+      return FeedbackPane(
+        title: context.tr('筛选加载失败'),
+        message: readableError(snapshot.error!, context.strings),
+        retry: () {
+          if (!mounted || !identical(future, failed)) return;
+          setState(() {
+            future = _load();
+          });
+        },
       );
     }
     final tv = TvMode.of(context);
