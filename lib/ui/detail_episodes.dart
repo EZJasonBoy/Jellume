@@ -5,6 +5,7 @@ import '../core/continuation.dart';
 import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/state.dart';
+import '../player/queue.dart';
 
 /// Selection and playback for one series. The shelf listens to the pager
 /// separately so appending a page doesn't rebuild the detail header.
@@ -282,7 +283,7 @@ class DetailEpisodes extends ChangeNotifier {
     return [
       for (final episode in items)
         if (_inferredSeasonId(episode) case final id?)
-          _QueueEpisode(episode, id)
+          EpisodeWithSeasonHint(episode, id)
         else
           episode,
     ];
@@ -294,14 +295,4 @@ class DetailEpisodes extends ChangeNotifier {
     _pager?.dispose();
     super.dispose();
   }
-}
-
-// Keep inferred IDs out of the server data. A later full episode record may
-// supply a real season parent, which takes precedence over this fallback.
-class _QueueEpisode extends MediaItem {
-  _QueueEpisode(MediaItem episode, this.seasonId)
-    : super(episode.data, latestWatchedEpisode: episode.latestWatchedEpisode);
-
-  @override
-  final String seasonId;
 }

@@ -395,7 +395,15 @@ void main() {
         exact.id,
       ]);
       final full = _episode(2, 1, {'ParentId': 'other-season'});
+      queue.select(exact);
+      queue.select(full);
       expect(queue.seasonEpisodes(full).map((e) => e.id), [full.id, other.id]);
+      queue.select(other);
+      expect(queue.seasonEpisodes(other).map((e) => e.id), [full.id, other.id]);
+      queue.select(exact);
+      expect(queue.seasonEpisodes(exact), [exact]);
+      expect(queue.adjacent(-1), same(other));
+      expect(queue.items.map((e) => e.id), [byNumber.id, other.id, exact.id]);
       expect(episodes.pager!.items, [byNumber, other, exact]);
       expect(byNumber.seasonId, isEmpty);
     },

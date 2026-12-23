@@ -4,18 +4,41 @@ import '../core/api.dart';
 import '../core/continuation.dart';
 import '../core/models.dart';
 
+/// A unique season number can fill a gap in the queue, never in server data.
+final class EpisodeWithSeasonHint extends MediaItem {
+  EpisodeWithSeasonHint(MediaItem episode, this.seasonId)
+    : super(episode.data, latestWatchedEpisode: episode.latestWatchedEpisode);
+
+  @override
+  final String seasonId;
+}
+
 /// Keeps the supplied order, or discovers episodes for a single-item entry.
 class PlaybackQueue extends ChangeNotifier {
   final MediaApi api;
   final MediaItem initial;
   List<MediaItem> items;
   late String currentId = initial.id;
+  final _confirmedSeasons = <String, String>{};
   RequestScope _scope = RequestScope();
   bool loading = false, _disposed = false;
   Object? error;
 
   PlaybackQueue(this.api, this.initial, List<MediaItem> supplied)
-    : items = List.unmodifiable(supplied);
+    : items = List.unmodifiable(supplied) {
+    _rememberSeason(initial);
+  }
+
+  // Retain only the parent ID from a full lookup. Keep the queue's order,
+  // progress and media URLs independent of the lifetime of that response.
+  void _rememberSeason(MediaItem item) {
+    if (!item.isEpisode || item is EpisodeWithSeasonHint) return;
+    final season = item.seasonId;
+    if (season.isNotEmpty) _confirmedSeasons[item.id] = season;
+  }
+
+  String _seasonOf(MediaItem item) =>
+      _confirmedSeasons[item.id] ?? item.seasonId;
 
   bool get hasContext => items.length > 1 || initial.isEpisode;
 
@@ -29,7 +52,7 @@ class PlaybackQueue extends ChangeNotifier {
         : MediaItem({...indexed.data, ...playing.data});
     // The merged record may have no season, even when the queue knows it
     // from the series' season list. Prefer any actual ID or parent.
-    final resolved = current.seasonId;
+    final resolved = _seasonOf(current);
     final season = resolved.isEmpty ? indexed?.seasonId ?? '' : resolved;
     final number = current.seasonNumber;
     final episodes = <String, MediaItem>{};
@@ -44,7 +67,7 @@ class PlaybackQueue extends ChangeNotifier {
           item.seriesId != current.seriesId) {
         continue;
       }
-      final id = item.seasonId;
+      final id = _seasonOf(item);
       final matches = season.isNotEmpty && id.isNotEmpty
           ? season == id
           : current.seriesId.isNotEmpty &&
@@ -101,6 +124,7 @@ class PlaybackQueue extends ChangeNotifier {
   }
 
   void select(MediaItem item) {
+    _rememberSeason(item);
     currentId = item.id;
     notifyListeners();
   }
