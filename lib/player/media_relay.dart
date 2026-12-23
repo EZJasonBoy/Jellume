@@ -19,6 +19,7 @@ typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
 /// The consumer receives a temporary URL without media server credentials.
 class MediaRelay {
   final TvDiskCache? _cache;
+  MediaConnection? _cacheReader;
   final HlsRoutes? _hls;
   final _SamplingBudget? _sampling;
 
@@ -202,7 +203,7 @@ class MediaRelay {
 
   void addResponseHeaders(HttpRequest incoming) {}
 
-  _RelayRequest? _admit(HttpRequest incoming, int? dolbyRevision) {
+  _RelayRequest? _admit(HttpRequest incoming) {
     late final child = _hls?[incoming.uri.path];
     if (_closed ||
         incoming.connectionInfo?.remoteAddress.address != _peer ||
@@ -227,16 +228,22 @@ class MediaRelay {
       incoming,
       child?.uri,
       playlist: _hls != null && (child?.playlist ?? true),
-      dolbyRevision: dolbyRevision,
+      dolbyRevision: _dolby?.revision,
     );
   }
 
+  // A closed reader or an old playback mode can no longer publish diagnostics,
+  // whether the upstream returned a status or failed before sending headers.
+  bool _current(_RelayRequest request) =>
+      !_closed &&
+      !request.client.closed &&
+      request.dolbyRevision == _dolby?.revision;
+
   Future<void> _serve(HttpRequest incoming) async {
     final out = incoming.response;
-    final revision = _dolby?.revision;
     _RelayRequest? request;
     try {
-      request = _admit(incoming, revision);
+      request = _admit(incoming);
       if (request == null) return;
       final client = request.client;
       _clients.add(client);
@@ -255,9 +262,8 @@ class MediaRelay {
       await _serveUpstream(request);
     } catch (error) {
       // A seek or decoder teardown also cancels the upstream socket.
-      if (!_closed &&
-          request?.client.closed != true &&
-          revision == _dolby?.revision &&
+      if (request != null &&
+          _current(request) &&
           error is! Cancelled &&
           error is! DolbyVisionFormatException) {
         _transportError = switch (error) {
@@ -270,6 +276,10 @@ class MediaRelay {
       }
       try {
         out.statusCode = HttpStatus.badGateway;
+        // A rejected prefix may already have staged the media's range and
+        // length. An empty error response must not promise those bytes.
+        out.headers.removeAll(HttpHeaders.contentRangeHeader);
+        out.contentLength = 0;
       } catch (_) {
         // The renderer may already have received the headers.
       }
@@ -285,32 +295,30 @@ class MediaRelay {
   }
 
   Future<bool> _serveCached(_RelayRequest request, TvDiskCache cache) async {
-    final served = await cache.serve(
-      request.incoming,
-      (connection, range) =>
-          _openMedia(request, range, cacheClient: connection),
-      mime,
-    );
-    if (served == null) return false;
-    if (served.cursor < served.stop) {
-      // Resume from the first unsent byte if the disk cache was evicted.
-      final rest = await cache.openContinuation(
-        served,
-        (range) => _openMedia(request, range),
+    // A failed window bypasses cache reads on the next GET. Cancel its old
+    // suffix before that GET can publish a newer upstream result.
+    _cacheReader?.close();
+    _cacheReader = request.client;
+    try {
+      final served = await cache.serve(
+        request.incoming,
+        (connection, range) =>
+            _openMedia(request, range, cacheClient: connection),
+        mime,
       );
-      var remaining = served.stop - served.cursor;
-      final bytes = rest.timeout(const Duration(seconds: 30)).map((chunk) {
-        if (chunk.length > remaining) {
-          throw const HttpException('Oversized continuation');
-        }
-        remaining -= chunk.length;
-        return chunk;
-      });
-      await request.out.addStream(rejectNestedPlaylist(bytes));
-      if (remaining != 0) throw const HttpException('Short continuation');
+      if (served == null) return false;
+      if (served.cursor < served.stop) {
+        await cache.serveContinuation(
+          request.out,
+          served,
+          (range) => _openMedia(request, range),
+        );
+      }
+      if (!firstRead.isCompleted) firstRead.complete();
+      return true;
+    } finally {
+      if (_cacheReader == request.client) _cacheReader = null;
     }
-    if (!firstRead.isCompleted) firstRead.complete();
-    return true;
   }
 
   Future<void> _serveUpstream(_RelayRequest request) async {
@@ -424,15 +432,14 @@ class MediaRelay {
     required int? limit,
   }) {
     // Sampling needs a direct subscription so a seek cancels the HTTP read.
-    final bytes = _sampling != null
-        ? response.timeout(_rangeIdleTimeout)
+    var stream = _sampling != null
+        ? rejectNestedPlaylist(response.timeout(_rangeIdleTimeout))
         : _mediaBytes(request, response);
     final dolby = _dolby;
     final offset = dolby == null && _inspectRange == null
         ? null
         : _responseOffset(response);
     final inspect = offset == null ? null : _inspectRange?.call(offset);
-    var stream = rejectNestedPlaylist(bytes);
     if (dolby != null) {
       if (dolby.revision != request.dolbyRevision ||
           (offset == null && dolby.mode != DolbyVisionMode.original)) {
@@ -480,35 +487,39 @@ class MediaRelay {
 
   // Only resume known byte ranges. A server ignoring Range must never make
   // us append a second copy of the file to a response already in progress.
-  Stream<List<int>> _mediaBytes(_RelayRequest request, MediaResponse initial) {
-    final bounds = _contentRange(initial);
-    if (!_followRedirects || initial.statusCode != 206 || bounds == null) {
-      return initial.timeout(const Duration(seconds: 30));
+  Stream<List<int>> _mediaBytes(
+    _RelayRequest request,
+    MediaResponse response,
+  ) async* {
+    final bounds = _contentRange(response);
+    if (!_followRedirects || response.statusCode != 206 || bounds == null) {
+      yield* rejectNestedPlaylist(
+        response.timeout(const Duration(seconds: 30)),
+      );
+      return;
     }
     var cursor = int.parse(bounds.start);
-    final last = int.parse(bounds.end);
+    final stop = int.parse(bounds.end) + 1;
     final total = int.parse(bounds.size);
-    final etag = initial.headers.value('etag');
+    final etag = response.headers.value('etag');
+    final probe = PlaylistProbe();
     var retries = 0;
-
-    Stream<List<int>> readRange(MediaResponse response, int end) async* {
-      if (cursor > end ||
-          end >= total ||
-          response.statusCode != 206 ||
-          response.headers.value('content-range') !=
-              'bytes $cursor-$end/$total' ||
-          (response.contentLength >= 0 &&
-              response.contentLength != end - cursor + 1) ||
-          (etag != null && response.headers.value('etag') != etag) ||
-          hasPlaylistMime(response.headers)) {
+    var requestStop = stop;
+    while (true) {
+      if (!matchesMediaRange(
+        response,
+        cursor,
+        total,
+        stop: requestStop,
+        etag: etag,
+      )) {
         throw const FormatException('Invalid media continuation');
       }
       try {
-        await for (final chunk in response.timeout(_rangeIdleTimeout)) {
-          if (chunk.length > end - cursor + 1) {
-            throw const FormatException('Oversized media range');
-          }
-          cursor += chunk.length;
+        await for (final chunk in probe.check(
+          response.timeout(_rangeIdleTimeout),
+          expectedBytes: requestStop - cursor,
+        )) {
           yield chunk;
         }
       } catch (error) {
@@ -518,21 +529,28 @@ class MediaRelay {
           rethrow;
         }
       }
-      if (_closed || cursor > last) return;
+      cursor += probe.received;
       // A seek can tear down the player socket before response.done fires.
       // Only resume a truncated upstream range for a still-connected player.
-      if (request.detached) return;
-      if (cursor <= end) {
+      if (_closed || request.detached) return;
+      if (cursor == stop) {
+        // A chunked socket may close after the last byte, before its trailer.
+        if (probe.pending > 0) yield probe.finish();
+        return;
+      }
+      if (cursor < requestStop) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to
         // continuous streaming so healthy playback needs no extra requests.
-        end = (cursor + 512 * 1024 - 1).clamp(cursor, last);
+        requestStop = cursor + (stop - cursor).clamp(0, 512 * 1024);
       } else {
-        end = last;
+        requestStop = stop;
       }
-      final MediaResponse next;
       try {
-        next = await _openMedia(request, 'bytes=$cursor-$end');
+        response = await _openMedia(
+          request,
+          'bytes=$cursor-${requestStop - 1}',
+        );
       } catch (error) {
         // A seek or exit can cancel addStream while we wait for headers.
         // The cancelled subscription can no longer receive the socket error.
@@ -544,13 +562,7 @@ class MediaRelay {
         }
         rethrow;
       }
-      // Each retry adds at most a bounded read and a return to streaming.
-      // Probe the whole suffix so a short prefix survives another disconnect
-      // while the cursor above counts every byte already read.
-      yield* rejectNestedPlaylist(readRange(next, end));
     }
-
-    return readRange(initial, last);
   }
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
@@ -572,10 +584,7 @@ class MediaRelay {
     );
     final response =
         await (_strm?.open(connection, method, range, fetch) ?? fetch(null));
-    // A retry still belongs to the mode that admitted the player's request.
-    if (_closed ||
-        connection.closed ||
-        request.dolbyRevision != _dolby?.revision) {
+    if (!_current(request) || cacheClient?.closed == true) {
       throw const Cancelled();
     }
     _transportError = null;

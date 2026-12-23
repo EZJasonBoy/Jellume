@@ -47,10 +47,19 @@ void main() {
   });
 
   // Honor each requested range, then close the socket after one fragment.
-  void serveFragments(List<String> fragments, {Completer<void>? stallRetry}) {
+  void serveFragments(
+    List<String> fragments, {
+    Completer<void>? stallRetry,
+    bool redirect = false,
+    String? retryEncoding,
+  }) {
     final size = fragments.join().length;
     var start = 0;
     server.listen((req) async {
+      if (redirect && req.uri.path == '/stream') {
+        await req.response.redirect(Uri.parse('/cdn/${ranges.length}'));
+        return;
+      }
       final fragment = fragments[ranges.length];
       final range = req.headers.value('range')!;
       ranges.add(range);
@@ -60,6 +69,9 @@ void main() {
       out.statusCode = 206;
       out.headers.contentType = ContentType.binary;
       out.headers.set('content-range', 'bytes $start-$end/$size');
+      if (ranges.length > 1 && retryEncoding != null) {
+        out.headers.set('content-encoding', retryEncoding);
+      }
       out.contentLength = end - start + 1;
       start += fragment.length;
       if (start == end + 1) {
@@ -96,8 +108,26 @@ void main() {
       ['#EXT', 'M3U\nfile.ts\n'],
     ),
     ('HLS split across retries', [media], ['#EXT', 'M3U\nfile.ts\n']),
+    ('HLS replacing an unfinished XML prolog', <String>[], ['<!-- ', hls]),
+    (
+      'HLS containing a comment terminator',
+      <String>[],
+      ['<!-- ', '#EXTM3U\n# -->\nfile.ts'],
+    ),
     ('HLS after the bounded retry', [media, 'x' * (512 * 1024)], [hls]),
     ('DASH', [media], ['<MPD/>']),
+    ('DASH replacing an unfinished comment', <String>[], ['<!-- ', '<MPD/>']),
+    (
+      'DASH with its own comment',
+      <String>[],
+      ['<!-- ', '<MPD><!-- note --><Period/></MPD>'],
+    ),
+    (
+      'DASH prolog at the previous probe limit',
+      [' ' * 500],
+      ['<!--note--><MPD/>'],
+    ),
+    ('DASH root after a comment', <String>[], ['<!-- ', '<MPD/> --><MPD/>']),
     (
       'DASH split across retries',
       [media],
@@ -117,6 +147,52 @@ void main() {
         expect(ranges, hasLength(forwarded.length + blocked.length));
       },
     );
+  }
+
+  test('a redirected retry still checks the new response for HLS', () async {
+    serveFragments(['#EXT', hls], redirect: true);
+    expect(await responseStatus(), anyOf(502, -1));
+    expect(inspected, isEmpty);
+    expect(ranges, ['bytes=0-', 'bytes=4-19']);
+  });
+
+  test('an encoded retry cannot be spliced into an identity range', () async {
+    serveFragments([media, 'abc'], retryEncoding: 'br');
+    expect(await responseStatus(), anyOf(502, -1));
+    expect(inspected, media.codeUnits);
+    expect(ranges, ['bytes=0-', 'bytes=16-18']);
+  });
+
+  test('the final short chunk survives a missing HTTP terminator', () async {
+    server.listen((request) async {
+      ranges.add(request.headers.value('range'));
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      socket.write(
+        'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\n'
+        'Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n',
+      );
+      await socket.flush();
+      socket.destroy();
+    });
+    final result = await http.get(url, headers: {'range': 'bytes=0-'});
+    expect(result.bodyBytes, 'data'.codeUnits);
+    expect(inspected, result.bodyBytes);
+    expect(ranges, ['bytes=0-']);
+  });
+
+  for (final (name, fragments) in [
+    ('comment', ['<!-- ', '<MPD/> --><tt/>']),
+    ('split comment', ['<?xml version="1.0"?><!-- ', '<MP', 'D/> --><tt/>']),
+    ('processing instruction', ['<?viewer ', '<MPD/>?><tt/>']),
+  ]) {
+    test('a resumed TTML $name keeps its literal DASH example', () async {
+      serveFragments(fragments);
+      final result = await http.get(url, headers: {'range': 'bytes=0-'});
+      expect(result.statusCode, 206);
+      expect(result.bodyBytes, fragments.join().codeUnits);
+      expect(inspected, result.bodyBytes);
+      expect(ranges, hasLength(fragments.length));
+    });
   }
 
   for (final stall in [false, true]) {

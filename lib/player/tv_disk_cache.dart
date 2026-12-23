@@ -10,9 +10,9 @@ import 'player_cache.dart';
 
 typedef OpenRange = Future<MediaResponse> Function(MediaConnection, String);
 
-// The local GET can stop before the end of the original file. Both the fill
-// and its continuation must describe exactly the requested part of that file.
-bool _matchesRange(
+/// Cache fills and streaming retries must describe the same representation.
+/// The exclusive stop can be earlier than the end of the original file.
+bool matchesMediaRange(
   MediaResponse source,
   int start,
   int length, {
@@ -28,7 +28,8 @@ bool _matchesRange(
       headers.value('content-range') == 'bytes $start-${stop - 1}/$length' &&
       (source.contentLength < 0 || source.contentLength == stop - start) &&
       (encoding == null || encoding == 'identity') &&
-      (etag == null || headers.value('etag') == etag);
+      (etag == null || headers.value('etag') == etag) &&
+      !hasPlaylistMime(headers);
 }
 
 /// A single original-media relay owns one rolling file. MPV's built-in disk
@@ -72,6 +73,7 @@ class TvDiskCache {
 
   MediaConnection? _client;
   StreamIterator<Uint8List>? _input;
+  late PlaylistProbe _probe;
   RandomAccessFile? _writer;
   Future<void>? _pending;
   int _start = 0, _end = 0, _length = 0, _cursor = 0;
@@ -80,10 +82,10 @@ class TvDiskCache {
   int _generation = 0;
 
   static const _blockSize = 256 * 1024;
-  static Stream<Uint8List> _blocks(MediaResponse source) async* {
+  static Stream<Uint8List> _blocks(Stream<List<int>> source) async* {
     var buffer = Uint8List(_blockSize);
     var filled = 0;
-    await for (final chunk in rejectNestedPlaylist(source)) {
+    await for (final chunk in source) {
       var offset = 0;
       while (offset < chunk.length) {
         final count = math.min(_blockSize - filled, chunk.length - offset);
@@ -128,13 +130,13 @@ class TvDiskCache {
     try {
       final source = await open(client, 'bytes=$position-');
       if (client.closed) throw const Cancelled();
-      if ((source.statusCode == 200 || source.statusCode == 206) &&
-          hasPlaylistMime(source.headers)) {
-        throw const FormatException();
-      }
       final range = source.headers.value('content-range');
       final size = int.tryParse(range?.split('/').last ?? '') ?? 0;
-      if (!_matchesRange(source, position, size)) {
+      if (!matchesMediaRange(source, position, size)) {
+        if ((source.statusCode == 200 || source.statusCode == 206) &&
+            hasPlaylistMime(source.headers)) {
+          throw const FormatException();
+        }
         if (source.statusCode == 200) _failed = true;
         return false;
       }
@@ -150,7 +152,9 @@ class TvDiskCache {
       _length = size;
       _etag = etag;
       _start = _end = position;
-      _input = StreamIterator(_blocks(source));
+      _probe = PlaylistProbe();
+      final bytes = _probe.check(source, expectedBytes: size - position);
+      _input = StreamIterator(_blocks(bytes));
       return true;
     } catch (_) {
       if (client.closed) throw const Cancelled();
@@ -211,6 +215,7 @@ class TvDiskCache {
     OpenRange open,
     String mime,
   ) async {
+    final generation = ++_generation;
     final range = request.headers.value('range');
     final match = RegExp(r'^bytes=(\d+)-(\d*)$')
         .firstMatch(range ?? 'bytes=0-');
@@ -218,7 +223,6 @@ class TvDiskCache {
     final position = int.tryParse(match[1]!);
     final last = int.tryParse(match[2]!);
     if (position == null || (last != null && last < position)) return null;
-    final generation = ++_generation;
     bool current() => !_closed && generation == _generation;
     var cursor = position;
     var stop = position;
@@ -241,7 +245,7 @@ class TvDiskCache {
         if (!current()) throw const Cancelled();
         if (_invalidContent) throw const FormatException();
         if (!headersSet) {
-          // Commit even a short cached prefix before requesting its suffix.
+          // Commit confirmed media even if the cache needs a continuation.
           out.bufferOutput = false;
           out.headers.set('content-type', mime);
           out.headers.set('accept-ranges', 'bytes');
@@ -255,7 +259,13 @@ class TvDiskCache {
           }
           headersSet = true;
         }
-        if (!_contains(cursor)) break;
+        if (!_contains(cursor)) {
+          if (_probe.pending >= stop - cursor) {
+            out.add(_probe.finish().sublist(0, stop - cursor));
+            cursor = stop;
+          }
+          break;
+        }
         final offset = cursor % _capacity;
         final count = math.min(
           math.min(_end, stop) - cursor,
@@ -309,10 +319,36 @@ extension TvCacheContinuation on TvDiskCache {
     final generation = _generation;
     final source = await open('bytes=$cursor-${stop - 1}');
     if (_closed || generation != _generation) throw const Cancelled();
-    if (!_matchesRange(source, cursor, _length, stop: stop, etag: _etag) ||
-        hasPlaylistMime(source.headers)) {
+    if (!matchesMediaRange(source, cursor, _length, stop: stop, etag: _etag)) {
       throw const HttpException('Invalid continuation');
     }
     return source;
+  }
+
+  Future<void> serveContinuation(
+    HttpResponse out,
+    ({int cursor, int stop}) served,
+    Future<MediaResponse> Function(String range) open,
+  ) async {
+    final generation = _generation;
+    // A live prefetch keeps its own counters. Only a short first read has
+    // bytes to replay to the player without fetching them again.
+    final probe = _probe.pending == 0 ? PlaylistProbe() : _probe;
+    final missing = (cursor: served.cursor + probe.pending, stop: served.stop);
+    final size = missing.stop - missing.cursor;
+    final source = await openContinuation(missing, open);
+    // addStream closes the HTTP sink on a prefix error. Keep it writable
+    // for a clean 502 when no media has reached the player yet.
+    await for (final chunk in probe.check(
+      source.timeout(const Duration(seconds: 30)),
+      expectedBytes: size,
+    )) {
+      if (_closed || generation != _generation) throw const Cancelled();
+      out.add(chunk);
+      await out.flush();
+    }
+    if (probe.received != size) {
+      throw const HttpException('Short continuation');
+    }
   }
 }

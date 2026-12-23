@@ -57,6 +57,62 @@ void main() {
     }
   });
 
+  for (final (name, text, allowed) in [
+    ('HLS', '\ufeff \u2003#EXTM3U\nfile.ts', false),
+    ('DASH', '<?xml version="1.0"?>\n<!-- 字幕 -->\u2003<MPD/>', false),
+    (
+      'TTML',
+      '<?xml version="1.0"?>\n<!-- 字幕 <MPD/> --><?p <MPD/>?><tt/>',
+      true,
+    ),
+  ]) {
+    test('$name detection is independent of the short-read position', () async {
+      final bytes = utf8.encode(text);
+      for (var split = 1; split < bytes.length; split++) {
+        final probe = PlaylistProbe();
+        final output = <int>[];
+        Future<void> read(int start, int end) => probe
+            .check(
+              Stream.value(bytes.sublist(start, end)),
+              expectedBytes: bytes.length - start,
+            )
+            .forEach(output.addAll);
+        final result = read(0, split).then((_) => read(split, bytes.length));
+        if (allowed) {
+          await result;
+          expect(output, bytes, reason: 'split at $split');
+        } else {
+          await expectLater(
+            result,
+            throwsFormatException,
+            reason: 'split at $split',
+          );
+          expect(output, isEmpty, reason: 'split at $split');
+        }
+      }
+    });
+  }
+
+  test(
+    'a new prefix retains its own probe at the previous 512-byte limit',
+    () async {
+      final probe = PlaylistProbe();
+      final comment = '<!--${'x' * 506}'.codeUnits;
+      final first = probe.check(Stream.value(comment), expectedBytes: 517);
+      expect(await first.toList(), isEmpty);
+      final second = probe.check(
+        Stream.value('#EXT'.codeUnits),
+        expectedBytes: 7,
+      );
+      expect(await second.single, comment);
+      expect(probe.pending, 4);
+      await expectLater(
+        probe.check(Stream.value('M3U'.codeUnits), expectedBytes: 3),
+        emitsError(isA<FormatException>()),
+      );
+    },
+  );
+
   for (final (name, text) in [
     ('media', '0123456789abcdef'),
     ('a known TTML root', '<?p?><tt>1234567'),

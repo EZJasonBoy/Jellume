@@ -451,6 +451,157 @@ void main() {
     expect(requests, ['GET /video bytes=4-', 'GET /video bytes=0-']);
   });
 
+  for (final (lateStatus, latestStatus) in [(403, 206), (206, 403)]) {
+    test(
+      'a late cache $lateStatus cannot overwrite a newer direct $latestStatus',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        respond = (request) async {
+          final range = request.headers.value('range');
+          if (range == 'bytes=0-') return shortFill(request, 5);
+          final old = range == 'bytes=2-4';
+          if (old) {
+            started.complete();
+            await release.future;
+          }
+          final out = request.response;
+          out.statusCode = old ? lateStatus : latestStatus;
+          if (out.statusCode == 206) {
+            out.headers.set('content-range', 'bytes ${old ? 2 : 3}-4/5');
+            out.add([if (old) 2, 3, 4]);
+          }
+        };
+        final relay = await cachedRelay();
+        final url = await relay.open();
+        final client = http.Client();
+        addTearDown(client.close);
+        final old = client.send(http.Request('GET', url));
+        try {
+          await started.future.timeout(const Duration(seconds: 5));
+          final current = await http.get(url, headers: {'Range': 'bytes=3-'});
+          expect(current.statusCode, latestStatus);
+          expect(current.bodyBytes, latestStatus == 206 ? [3, 4] : isEmpty);
+        } finally {
+          release.complete();
+        }
+        await expectLater(
+          (await old).stream.drain<void>(),
+          throwsA(isA<http.ClientException>()),
+        );
+        expect(requests, [
+          'GET /video bytes=0-',
+          'GET /video bytes=2-4',
+          'GET /video bytes=3-',
+        ]);
+        expect(relay.upstreamStatus, 'HTTP-$latestStatus');
+        if (latestStatus == 206) {
+          expect(relay.upstreamFailure, isNull);
+        } else {
+          expect((relay.upstreamFailure as ApiException).status, latestStatus);
+        }
+      },
+    );
+  }
+
+  for (final (name, prefix, suffix, allowed) in [
+    ('split HLS', '#EXT', 'M3U\nfile.ts\n', false),
+    ('split UTF-8 BOM', '\xef\xbb', '\xbf#EXTM3U\nfile.ts\n', false),
+    ('split DASH', '<?xml version="1.0"?><!-- note -->\n<MP', 'D/>', false),
+    ('TTML comment', '<!-- ', '<MPD/> --><tt/>', true),
+    ('similar XML tag', '<MP', 'Data/>', true),
+    ('replacement DASH', '<!-- ', '<MPD/>', false),
+    ('replacement HLS', '#EXT', '#EXTM3U\nfile.ts\n', false),
+  ]) {
+    test('a short cache fill and its suffix check $name together', () async {
+      final size = prefix.length + suffix.length;
+      respond = (request) {
+        final fill = requests.length == 1;
+        final start = fill ? 0 : prefix.length;
+        final out = request.response;
+        out.statusCode = 206;
+        out.headers.set('content-range', 'bytes $start-${size - 1}/$size');
+        out.headers.contentType = ContentType.binary;
+        out.add((fill ? prefix : suffix).codeUnits);
+      };
+      final relay = await cachedRelay();
+      final result = await http.get(
+        await relay.open(),
+        headers: {'Range': 'bytes=0-'},
+      );
+      expect(result.statusCode, allowed ? 206 : 502);
+      expect(result.bodyBytes, allowed ? (prefix + suffix).codeUnits : isEmpty);
+      expect(
+        result.headers['content-range'],
+        allowed ? 'bytes 0-${size - 1}/$size' : isNull,
+      );
+      expect(relay.firstRead.isCompleted, allowed);
+      expect(requests, [
+        'GET /video bytes=0-',
+        'GET /video bytes=${prefix.length}-${size - 1}',
+      ]);
+    });
+  }
+
+  test('a cut cache socket resumes at the first missing TTML byte', () async {
+    const start = 7;
+    const prefix = '<?xml version="1.0"?><!-- ';
+    const suffix = '<MPD/> --><tt/>';
+    final resume = start + prefix.length;
+    final stop = resume + suffix.length;
+    final size = stop + 10;
+    respond = (request) async {
+      final fill = requests.length == 1;
+      final out = request.response;
+      out.statusCode = 206;
+      out.headers.set('etag', '"same"');
+      if (fill) {
+        out.headers.set('content-range', 'bytes $start-${size - 1}/$size');
+        out.contentLength = size - start;
+        final socket = await out.detachSocket();
+        socket.add(prefix.codeUnits);
+        await socket.flush();
+        socket.destroy();
+        return;
+      }
+      out.headers.set('content-range', 'bytes $resume-${stop - 1}/$size');
+      out.contentLength = suffix.length;
+      out.add(suffix.codeUnits);
+    };
+    final relay = await cachedRelay();
+    final result = await http.get(
+      await relay.open(),
+      headers: {'Range': 'bytes=$start-${stop - 1}'},
+    );
+    expect(result.statusCode, 206);
+    expect(result.headers['content-range'], 'bytes $start-${stop - 1}/$size');
+    expect(result.bodyBytes, (prefix + suffix).codeUnits);
+    expect(requests, [
+      'GET /video bytes=$start-',
+      'GET /video bytes=$resume-${stop - 1}',
+    ]);
+  });
+
+  test(
+    'a bounded GET ending inside a short cache prefix needs no retry',
+    () async {
+      respond = (request) {
+        request.response.statusCode = 206;
+        request.response.headers.set('content-range', 'bytes 0-15/16');
+        request.response.add('#EXT'.codeUnits);
+      };
+      final relay = await cachedRelay();
+      final result = await http.get(
+        await relay.open(),
+        headers: {'Range': 'bytes=0-1'},
+      );
+      expect(result.statusCode, 206);
+      expect(result.headers['content-range'], 'bytes 0-1/16');
+      expect(result.bodyBytes, '#E'.codeUnits);
+      expect(requests, ['GET /video bytes=0-']);
+    },
+  );
+
   for (final (name, range, etag, encoding) in [
     ('valid', 'bytes 4-5/8', '"one"', 'identity'),
     ('wrong start', 'bytes 3-5/8', '"one"', null),
