@@ -135,9 +135,11 @@ void main() {
     );
     await capture('home-resume');
     final tabBar = find.byType(liquid.GlassTabBar);
-    expect(tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex, 0);
+    final navigation = tester.widget<liquid.GlassTabBar>(tabBar);
+    expect(navigation.selectedIndex, 0);
     final bar = tester.getRect(tabBar);
-    final vertical = bar.height > bar.width;
+    final vertical = navigation.followsVerticalBar &&
+        liquid.GlassVerticalBar.maybeOf(tester.element(tabBar)) != null;
     // The vertical strip only paints icons. The bottom bar paints each
     // label twice, once under the lens. Use the actual slot in either case.
     Rect tabSlot(String label) {
