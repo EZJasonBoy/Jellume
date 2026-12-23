@@ -30,6 +30,8 @@ class _DelayedPreferences extends Fake implements SharedPreferences {
   };
   final cache = <String, String>{};
   final writes = <Completer<bool>>[];
+  int reloads = 0;
+
   _DelayedPreferences restart() => _DelayedPreferences(stored);
   BackupProvider get provider => backupLocation(BackupProvider.values).provider;
   ({String directory, String user}) get location {
@@ -39,6 +41,14 @@ class _DelayedPreferences extends Fake implements SharedPreferences {
 
   @override
   String? get(String key) => cache[key];
+
+  @override
+  Future<void> reload() async {
+    reloads++;
+    cache
+      ..clear()
+      ..addAll(stored);
+  }
 
   @override
   Future<bool> setString(String key, String value) async {
@@ -321,6 +331,59 @@ void main() {
   });
 
   const old = (directory: 'https://dav.invalid/old', user: 'previous');
+  test('reselecting WebDAV survives a failed settings save', () async {
+    final prefs = _DelayedPreferences();
+    final app = AppState(prefs);
+    addTearDown(app.dispose);
+    final cloud = prefs.saveBackupLocation(provider: BackupProvider.iCloud);
+    await pumpEventQueue();
+    expect(prefs.get('cloudBackup/location'), isNotNull);
+
+    final failed = expectLater(
+      app.setSetting('themeMode', 'dark'),
+      throwsA(isA<PersistenceError>()),
+    );
+    await pumpEventQueue();
+    prefs.writes[1].complete(false);
+    await failed;
+    expect(prefs.get('cloudBackup/location'), isNull);
+    prefs.writes.first.complete(true);
+    await cloud;
+    expect(prefs.provider, BackupProvider.iCloud);
+    expect(prefs.restart().provider, BackupProvider.iCloud);
+
+    final dav = prefs.saveBackupLocation(provider: BackupProvider.webDav);
+    await pumpEventQueue();
+    expect(prefs.writes, hasLength(3));
+    prefs.writes.last.complete(true);
+    await dav;
+    final restarted = prefs.restart();
+    expect(restarted.provider, BackupProvider.webDav);
+    expect(restarted.location, old);
+    expect(restarted.get('settings'), isNull);
+    expect(prefs.reloads, 1, reason: 'Only the failed setting should reload');
+  });
+
+  test('a stale reload cannot undo a WebDAV edit on provider change', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final save = prefs.saveBackupLocation(
+      provider: BackupProvider.webDav,
+      webDav: old,
+    );
+    // The in-memory store takes a snapshot before the queued write starts,
+    // but SharedPreferences applies it after updating its cache for the write.
+    await prefs.reload();
+    await save;
+    await prefs.saveBackupLocation(provider: BackupProvider.iCloud);
+
+    SharedPreferences.resetStatic();
+    final restarted = await SharedPreferences.getInstance();
+    final saved = restarted.backupLocation(BackupProvider.values);
+    expect(saved.provider, BackupProvider.iCloud);
+    expect((directory: saved.directory, user: saved.user), old);
+  });
+
   testWidgets(
     'reselecting WebDAV on a reopened page follows the pending iCloud write',
     (tester) async {

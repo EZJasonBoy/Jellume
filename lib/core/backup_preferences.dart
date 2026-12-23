@@ -12,9 +12,10 @@ typedef _Location = ({String provider, String directory, String user});
 
 final class _BackupWrites {
   Future<void> tail = Future.value();
-  // SharedPreferences changes its cache before the platform acknowledges a
-  // write. Keep the last confirmed value without reloading unrelated settings.
-  _Location? previous;
+  // The cache can lead the platform during a write or lag it after a reload.
+  _Location? confirmed;
+  // A failed write may have reached the platform even without acknowledgement.
+  bool needsRetry = false;
 }
 
 /// The native page and the paired TV editor share the same local defaults.
@@ -25,7 +26,7 @@ extension BackupPreferences on SharedPreferences {
   _BackupWrites get _writes => _queues[this] ??= _BackupWrites();
 
   _Location _readLocation() {
-    if (_writes.previous case final previous?) return previous;
+    if (_writes.confirmed case final confirmed?) return confirmed;
     final raw = get(_key);
     try {
       final value = raw == null
@@ -78,8 +79,8 @@ extension BackupPreferences on SharedPreferences {
         directory: webDav?.directory ?? current.directory,
         user: webDav?.user ?? current.user,
       );
-      if (current == next && queue.previous == null) return;
-      queue.previous = current;
+      if (current == next && !queue.needsRetry) return;
+      queue.confirmed ??= current;
       try {
         if (next.directory.isNotEmpty) parseStoredAddress(next.directory);
         final stored = await setString(
@@ -91,12 +92,14 @@ extension BackupPreferences on SharedPreferences {
           }),
         );
         if (stored) {
-          queue.previous = null;
+          queue.confirmed = next;
+          queue.needsRetry = false;
           return;
         }
       } catch (_) {
         // Platform errors can contain the address or account.
       }
+      queue.needsRetry = true;
       throw PersistenceError('设置保存失败');
     });
     queue.tail = write.catchError((Object _) {});
