@@ -31,229 +31,217 @@ class PlaybackMenus {
     this.isCurrent,
     this.openTiming,
   );
+
+  Widget _choice(
+    String title, {
+    String? subtitle,
+    required bool selected,
+    required VoidCallback? onTap,
+  }) => ListTile(
+    title: Text(title),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    trailing: selected ? const Icon(CupertinoIcons.checkmark) : null,
+    onTap: onTap,
+  );
+
+  String _trackTitle(
+    BuildContext context,
+    String id,
+    String? name, {
+    required bool audio,
+  }) => switch (id) {
+    'auto' => context.tr('自动选择'),
+    'no' => context.tr(audio ? '关闭音频' : '关闭字幕'),
+    _ => name ?? context.tr(audio ? '音轨 {0}' : '字幕 {0}', [id]),
+  };
+
+  void _selectAndClose(Future<void> selection) {
+    selection.catchError((Object error) {
+      if (context.mounted && isCurrent()) {
+        toast(context, readableError(error, context.strings));
+      }
+    });
+    Navigator.pop(context);
+  }
+
   void speeds([BuildContext? trigger]) => menu(context.tr('播放速度'), [
     for (final rate in [.5, .75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0])
-      ListTile(
-        title: Text('$rate×'),
-        trailing: session.player.state.rate == rate
-            ? const Icon(CupertinoIcons.checkmark)
-            : null,
-        onTap: () {
-          session.selectRate(rate).catchError((Object error) {
-            if (context.mounted && isCurrent()) {
-              toast(context, readableError(error, context.strings));
-            }
-          });
-          Navigator.pop(context);
-        },
+      _choice(
+        '$rate×',
+        selected: session.player.state.rate == rate,
+        onTap: () => _selectAndClose(session.selectRate(rate)),
       ),
   ], trigger);
-  void audio([BuildContext? trigger]) => menu(
-    context.tr('音轨'),
-    session.audioTracks
-        .map(
-          (track) => ListTile(
-            title: Text(
-              track.id == 'auto'
-                  ? context.tr('自动选择')
-                  : track.id == 'no'
-                  ? context.tr('关闭音频')
-                  : track.title ??
-                        track.language ??
-                        context.tr('音轨 {0}', [track.id]),
-            ),
-            subtitle: track.language == null ? null : Text(track.language!),
-            trailing: session.audioTrackId == track.id
-                ? const Icon(CupertinoIcons.checkmark)
-                : null,
-            onTap: () {
-              session.selectAudio(track).catchError((Object error) {
-                if (context.mounted && isCurrent()) {
-                  toast(context, readableError(error, context.strings));
-                }
-              });
-              Navigator.pop(context);
-            },
-          ),
-        )
-        .toList(),
-    trigger,
-  );
+
+  void audio([BuildContext? trigger]) => menu(context.tr('音轨'), [
+    for (final track in session.audioTracks)
+      _choice(
+        _trackTitle(
+          context,
+          track.id,
+          track.title ?? track.language,
+          audio: true,
+        ),
+        subtitle: track.language,
+        selected: session.audioTrackId == track.id,
+        onTap: () => _selectAndClose(session.selectAudio(track)),
+      ),
+  ], trigger);
+
+  // A selection can outlive the sheet that started it. A reopened list must
+  // unlock on completion even when the session itself emits no change.
+  final _subtitleLoading = ValueNotifier(false);
+  bool get subtitleLoading => _subtitleLoading.value;
+  set subtitleLoading(bool value) => _subtitleLoading.value = value;
+  Object? subtitleError;
+
   void subtitles([BuildContext? trigger]) {
-    final s = session;
     subtitleError = null;
     menu(context.tr('字幕'), [
-      StatefulBuilder(
-        builder: (sheetContext, updateSheet) => ListenableBuilder(
-          listenable: s,
-          builder: (context, _) => Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.translate),
-                title: Text(context.tr('AI 字幕翻译')),
-                subtitle: Text(
-                  s.captions == null
-                      ? context.tr('主字幕与副字幕')
-                      : captionStatus(context, s.captions!),
-                ),
-                onTap: subtitleLoading
-                    ? null
-                    : () => menu(context.tr('AI 字幕翻译'), [
-                        CaptionPanel(session: s),
-                      ], sheetContext),
-              ),
-              Builder(
-                builder: (trigger) => ListTile(
-                  leading: const Icon(CupertinoIcons.search),
-                  title: Text(context.tr('搜索字幕')),
-                  onTap: subtitleLoading
-                      ? null
-                      : () async {
-                          final account = s.app.active;
-                          final generation = s.mediaGeneration;
-                          bool current() =>
-                              isCurrent() &&
-                              !s.closed &&
-                              s.ready &&
-                              s.app.active == account &&
-                              generation == s.mediaGeneration;
-                          SubtitleDownload? selected;
-                          await menu(context.tr('搜索字幕'), [
-                            SubtitleSearch(
-                              initialQuery: subtitleQuery(item),
-                              isCurrent: current,
-                              onSelected: (result) => selected = result,
-                            ),
-                          ], trigger);
-                          final file = selected;
-                          if (file == null ||
-                              !sheetContext.mounted ||
-                              !current() ||
-                              ModalRoute.isCurrentOf(sheetContext) != true) {
-                            return;
-                          }
-                          await chooseSubtitle(
-                            sheetContext,
-                            updateSheet,
-                            s,
-                            () => _importDownload(sheetContext, file, current),
-                          );
-                        },
-                ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.timer_outlined),
-                title: Text(context.tr('字幕时间轴校准')),
-                subtitle: Text(subtitleTimingLabel(context, s.subtitleDelayMs)),
-                onTap: subtitleLoading || !s.ready
-                    ? null
-                    : () => openTiming(sheetContext),
-              ),
-              if (subtitleLoading) const LinearProgressIndicator(),
-              if (subtitleError != null)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      readableError(subtitleError!, context.strings),
-                      style: const TextStyle(color: Colors.redAccent),
-                    ),
-                  ),
-                ),
-              ...s.player.state.tracks.subtitle
-                  .where(
-                    (track) => !s.serverSubtitleIndices.containsKey(track.id),
-                  )
-                  .map((track) {
-                    final embedded = s.embeddedSubtitleStream(track);
-                    final displayTitle = string(embedded?['DisplayTitle']);
-                    return ListTile(
-                      title: Text(
-                        track.id == 'auto'
-                            ? context.tr('自动选择')
-                            : track.id == 'no'
-                            ? context.tr('关闭字幕')
-                            : displayTitle.isNotEmpty
-                            ? displayTitle
-                            : track.title ??
-                                  track.language ??
-                                  context.tr('字幕 {0}', [track.id]),
-                      ),
-                      subtitle: embedded != null
-                          ? Text(context.tr('内嵌字幕'))
-                          : track.language == null
-                          ? null
-                          : Text(track.language!),
-                      trailing:
-                          s.captions == null &&
-                              s.player.state.track.subtitle.id == track.id
-                          ? const Icon(CupertinoIcons.checkmark)
-                          : null,
-                      onTap: subtitleLoading
-                          ? null
-                          : () => chooseSubtitle(
-                              sheetContext,
-                              updateSheet,
-                              s,
-                              () => s.selectSubtitle(track),
-                            ),
-                    );
-                  }),
-              for (final stream in s.serverSubtitles)
-                ListTile(
-                  title: Text(
-                    stream.title.isEmpty ? context.tr('字幕') : stream.title,
-                  ),
-                  subtitle: Text(
-                    context.tr(switch (stream.isExternal) {
-                      true => '服务器外挂字幕',
-                      false => '内嵌字幕',
-                      null => '服务器字幕',
-                    }),
-                  ),
-                  trailing:
-                      s.selectedServerSubtitle != null &&
-                          s.selectedServerSubtitle == stream.index
-                      ? const Icon(CupertinoIcons.checkmark)
-                      : null,
-                  onTap: subtitleLoading
-                      ? null
-                      : () => chooseSubtitle(
-                          sheetContext,
-                          updateSheet,
-                          s,
-                          () => s.selectServerSubtitle(stream),
-                        ),
-                ),
-              if (s.appleTvPlayer == null)
-                ListTile(
-                  title: Text(context.tr('导入字幕文件')),
-                  leading: const Icon(CupertinoIcons.folder),
-                  onTap: subtitleLoading || !s.ready
-                      ? null
-                      : () => _importLocal(sheetContext, updateSheet),
-                ),
-            ],
-          ),
-        ),
+      ListenableBuilder(
+        listenable: Listenable.merge([session, _subtitleLoading]),
+        builder: (_, _) => StatefulBuilder(builder: _subtitleOptions),
       ),
     ], trigger);
   }
 
-  Future<void> _importLocal(BuildContext sheet, StateSetter update) async {
+  Widget _subtitleOptions(BuildContext sheet, StateSetter update) {
     final s = session;
+    final captions = s.captions;
+    final translation = sheet.tr('AI 字幕翻译');
+    final ready = !subtitleLoading && s.ready;
+    return Column(
+      children: [
+        ListTile(
+          leading: const Icon(Icons.translate),
+          title: Text(translation),
+          subtitle: Text(
+            captions == null
+                ? sheet.tr('主字幕与副字幕')
+                : captionStatus(sheet, captions),
+          ),
+          onTap: subtitleLoading
+              ? null
+              : () => menu(translation, [CaptionPanel(session: s)], sheet),
+        ),
+        Builder(
+          builder: (trigger) => ListTile(
+            leading: const Icon(CupertinoIcons.search),
+            title: Text(sheet.tr('搜索字幕')),
+            onTap: subtitleLoading
+                ? null
+                : () => _searchSubtitles(sheet, update, trigger),
+          ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.timer_outlined),
+          title: Text(sheet.tr('字幕时间轴校准')),
+          subtitle: Text(subtitleTimingLabel(sheet, s.subtitleDelayMs)),
+          onTap: ready ? () => openTiming(sheet) : null,
+        ),
+        if (subtitleLoading) const LinearProgressIndicator(),
+        if (subtitleError case final error?)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                readableError(error, sheet.strings),
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          ),
+        ..._subtitleTracks(sheet, update),
+        if (s.appleTvPlayer == null)
+          ListTile(
+            title: Text(sheet.tr('导入字幕文件')),
+            leading: const Icon(CupertinoIcons.folder),
+            onTap: ready ? () => _importLocal(sheet, update) : null,
+          ),
+      ],
+    );
+  }
+
+  Iterable<Widget> _subtitleTracks(
+    BuildContext sheet,
+    StateSetter update,
+  ) sync* {
+    final s = session;
+    final state = s.player.state;
+    final nativeId = s.captions == null ? state.track.subtitle.id : null;
+    final serverIndex = s.selectedServerSubtitle;
+    VoidCallback? choose(Future<void> Function() select) =>
+        subtitleLoading ? null : () => chooseSubtitle(sheet, update, s, select);
+
+    for (final track in state.tracks.subtitle) {
+      if (s.serverSubtitleIndices.containsKey(track.id)) continue;
+      final embedded = s.embeddedSubtitleStream(track);
+      final display = string(embedded?['DisplayTitle']);
+      yield _choice(
+        _trackTitle(
+          sheet,
+          track.id,
+          display.isNotEmpty ? display : track.title ?? track.language,
+          audio: false,
+        ),
+        subtitle: embedded == null ? track.language : sheet.tr('内嵌字幕'),
+        selected: nativeId == track.id,
+        onTap: choose(() => s.selectSubtitle(track)),
+      );
+    }
+    for (final stream in s.serverSubtitles) {
+      yield _choice(
+        stream.title.isEmpty ? sheet.tr('字幕') : stream.title,
+        subtitle: sheet.tr(switch (stream.isExternal) {
+          true => '服务器外挂字幕',
+          false => '内嵌字幕',
+          null => '服务器字幕',
+        }),
+        selected: serverIndex != null && serverIndex == stream.index,
+        onTap: choose(() => s.selectServerSubtitle(stream)),
+      );
+    }
+  }
+
+  bool Function() _mediaGuard(PlaybackSession s, {bool requireReady = false}) {
     final account = s.app.active;
     final generation = s.mediaGeneration;
-    final route = ModalRoute.of(sheet);
-    bool current() =>
-        sheet.mounted &&
-        route?.isCurrent == true &&
+    return () =>
+        context.mounted &&
         isCurrent() &&
         !s.closed &&
-        s.ready &&
+        (!requireReady || s.ready) &&
         s.app.active == account &&
         s.mediaGeneration == generation;
+  }
+
+  Future<void> _searchSubtitles(
+    BuildContext sheet,
+    StateSetter update,
+    BuildContext trigger,
+  ) async {
+    final current = _mediaGuard(session, requireReady: true);
+    SubtitleDownload? selected;
+    await menu(sheet.tr('搜索字幕'), [
+      SubtitleSearch(
+        initialQuery: subtitleQuery(item),
+        isCurrent: current,
+        onSelected: (result) => selected = result,
+      ),
+    ], trigger);
+    final file = selected;
+    if (file == null || !sheet.mounted || !current()) return;
+    await chooseSubtitle(
+      sheet,
+      update,
+      session,
+      () => _importDownload(sheet, file, current),
+    );
+  }
+
+  Future<void> _importLocal(BuildContext sheet, StateSetter update) async {
+    final s = session;
+    final current = _mediaGuard(s, requireReady: true);
     // Android's MIME map can omit SUP. Filter the selected extension on TVs.
     const text = ['srt', 'ass', 'ssa', 'vtt'];
     final androidTv = s.androidTvDisplay != null;
@@ -264,7 +252,7 @@ class PlaybackMenus {
         allowedExtensions: androidTv ? null : text,
       );
     } catch (_) {
-      if (current()) {
+      if (sheet.mounted && current() && ModalRoute.isCurrentOf(sheet) == true) {
         update(() {
           subtitleError = const FormatException('无法打开系统文件选择器，请尝试服务器外挂字幕');
         });
@@ -317,38 +305,33 @@ class PlaybackMenus {
     }
   }
 
-  bool subtitleLoading = false;
-  Object? subtitleError;
   Future<void> chooseSubtitle(
     BuildContext sheetContext,
     StateSetter updateSheet,
     PlaybackSession s,
     Future<void> Function() select,
   ) async {
-    if (subtitleLoading || s.closed || !isCurrent()) return;
-    updateSheet(() {
-      subtitleLoading = true;
-      subtitleError = null;
-    });
-    // Keep the exact sheet route: a late response must never pop the player or
-    // a newer menu if the user already dismissed the subtitle list.
-    final navigator = Navigator.of(sheetContext);
+    if (subtitleLoading || !sheetContext.mounted) return;
+    final current = _mediaGuard(s);
+    // Search and file selection can return after this sheet has been covered
+    // or dismissed. Only the original route may start or finish the choice.
     final route = ModalRoute.of(sheetContext);
+    if (!current() || route == null || !route.isCurrent) return;
+    final navigator = Navigator.of(sheetContext);
+    bool onSheet() => sheetContext.mounted && route.isCurrent;
+    updateSheet(() {
+      subtitleError = null;
+      subtitleLoading = true;
+    });
     try {
       await select();
-      if (context.mounted &&
-          isCurrent() &&
-          !s.closed &&
-          route?.isCurrent == true) {
-        navigator.pop();
-      }
+      if (current() && onSheet()) navigator.pop();
     } catch (error) {
-      if (context.mounted && isCurrent() && !s.closed) {
-        if (sheetContext.mounted && route?.isCurrent == true) {
-          updateSheet(() => subtitleError = error);
-        } else {
-          toast(context, readableError(error, context.strings));
-        }
+      if (!context.mounted || !current()) return;
+      if (onSheet()) {
+        updateSheet(() => subtitleError = error);
+      } else {
+        toast(context, readableError(error, context.strings));
       }
     } finally {
       subtitleLoading = false;
@@ -406,11 +389,9 @@ class PlaybackMenus {
   ], trigger);
   void versions([BuildContext? trigger]) => menu(context.tr('媒体版本与码率'), [
     for (final source in item.sources)
-      ListTile(
-        title: Text(string(source['Name'], context.tr('原始版本'))),
-        trailing: source['Id'] == session.source?['Id']
-            ? const Icon(CupertinoIcons.checkmark)
-            : null,
+      _choice(
+        string(source['Name'], context.tr('原始版本')),
+        selected: source['Id'] == session.source?['Id'],
         onTap: () {
           final position = session.player.state.position;
           session.selectSource(string(source['Id']), position);
@@ -419,15 +400,11 @@ class PlaybackMenus {
       ),
     const Divider(),
     for (final rate in [null, ...fixedPlaybackBitrates])
-      ListTile(
-        title: Text(
-          rate == null
-              ? context.tr('原画 · 直接播放')
-              : context.tr('{0} Mbps · 服务器转码', [rate ~/ 1000000]),
-        ),
-        trailing: session.bitrate == rate
-            ? const Icon(CupertinoIcons.checkmark)
-            : null,
+      _choice(
+        rate == null
+            ? context.tr('原画 · 直接播放')
+            : context.tr('{0} Mbps · 服务器转码', [rate ~/ 1000000]),
+        selected: session.bitrate == rate,
         onTap: () {
           session.open(
             maxBitrate: rate,
