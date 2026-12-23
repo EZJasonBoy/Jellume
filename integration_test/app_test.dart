@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -9,6 +10,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/main.dart';
+import 'package:jellume/player/gesture_surface.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/servers.dart';
@@ -29,12 +31,16 @@ void main() {
       final originalServers = [...app.servers];
       final originalSettings = {...app.settings};
       final originalActive = app.activeId;
+      addTearDown(app.dispose);
       addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
         await app.saveServers(originalServers);
         app.settings = originalSettings;
         await prefs.setString('settings', jsonEncode(originalSettings));
         if (originalActive != null) {
           await prefs.setString('activeServer', originalActive);
+        } else {
+          await prefs.remove('activeServer');
         }
       });
       // Test-only in-memory starting view. Native login and token persistence still
@@ -44,6 +50,13 @@ void main() {
       app.settings = {...AppState.defaults, 'language': 'zh-Hans'};
       await http.get(Uri.parse('http://127.0.0.1:5277/fixture/reset'));
       await tester.pumpWidget(JellumeApp(app: app));
+      Future<List<dynamic>> events() async {
+        final response = await http.get(
+          Uri.parse('http://127.0.0.1:5277/fixture/events'),
+        );
+        return jsonDecode(response.body) as List;
+      }
+
       Future<void> frames([int count = 6]) async {
         for (var i = 0; i < count; i++) {
           await tester.pump(const Duration(milliseconds: 200));
@@ -134,13 +147,7 @@ void main() {
         await tester.drag(grid, const Offset(0, -650));
         await frames(3);
       }
-      final eventsBefore =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      final eventsBefore = await events();
       expect(
         eventsBefore.where((e) => e['params']?['StartIndex'] == '36'),
         isNotEmpty,
@@ -159,7 +166,10 @@ void main() {
       await waitFor(find.byType(DetailPage));
       await capture('05-detail-native');
       final heroImage = find
-          .descendant(of: find.byType(FlexibleSpaceBar), matching: find.byType(Artwork))
+          .descendant(
+            of: find.byType(FlexibleSpaceBar),
+            matching: find.byType(Artwork),
+          )
           .first;
       final heroBounds = tester.getRect(heroImage);
       final backBounds = tester.getRect(find.byType(GlassBackButton));
@@ -178,7 +188,10 @@ void main() {
       final detailScroll = Scrollable.of(tester.element(title)).position;
       detailScroll.jumpTo(heroBounds.height / 3);
       await capture('detail-hero-mid-scroll');
-      expect(tester.getRect(heroImage).bottom, closeTo(tester.getTopLeft(title).dy - 8, 1));
+      expect(
+        tester.getRect(heroImage).bottom,
+        closeTo(tester.getTopLeft(title).dy - 8, 1),
+      );
       detailScroll.jumpTo(heroBounds.height + 100);
       await capture('detail-floating-back');
       expect(tester.getRect(find.byType(GlassBackButton)), backBounds);
@@ -200,41 +213,45 @@ void main() {
         debugPrint('Playback error observed: $page');
       }
       expect(find.text('播放失败'), findsNothing);
-      // Toggle controls if automatically hidden, then exercise the real menu.
-      await tester.tap(find.byType(Video));
-      await frames(2);
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(2);
+      // Fading controls stay mounted while ignoring taps.
+      Finder button(String label) => find
+          .byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == label,
+            description: label,
+          )
+          .hitTestable();
+
+      Future<Finder> playerControl(String label) async {
+        final control = button(label);
+        if (control.evaluate().isEmpty) {
+          await tester.tap(find.byType(PlaybackGestureSurface));
+          await waitFor(control);
+        }
+        return control;
       }
-      await tester.tap(find.byTooltip('更多播放设置'));
-      await frames();
-      await capture('07-player-menu-native');
-      await tester.tap(find.byTooltip('关闭').last);
-      await frames(2);
-      await tester.tap(find.byTooltip('横竖屏切换'));
+
+      Future<void> checkPlayerMenu(String screenshot) async {
+        await tester.tap(await playerControl('更多播放设置'));
+        final close = find.descendant(
+          of: find.widgetWithText(SheetHeader, '播放设置'),
+          matching: button('关闭'),
+        );
+        await waitFor(close);
+        await capture(screenshot, 2);
+        await tester.tap(close);
+        await frames(3);
+        expect(find.byType(SheetHeader), findsNothing);
+      }
+
+      await checkPlayerMenu('07-player-menu-native');
+      await tester.tap(await playerControl('横竖屏切换'));
       await frames(8);
       final size = MediaQuery.sizeOf(tester.element(find.byType(PlayerPage)));
       expect(size.width, greaterThan(size.height));
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(1);
-      }
+      await playerControl('更多播放设置');
       await capture('11-player-landscape-native', 2);
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await waitFor(find.byTooltip('更多播放设置'));
-      }
-      await tester.tap(find.byTooltip('更多播放设置'));
-      await frames(2);
-      await capture('12-menu-landscape-native', 2);
-      await tester.tap(find.byTooltip('关闭').last);
-      await frames(2);
-      if (find.byTooltip('关闭播放').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(2);
-      }
-      await tester.tap(find.byTooltip('关闭播放'));
+      await checkPlayerMenu('12-menu-landscape-native');
+      await tester.tap(await playerControl('关闭播放'));
       await frames(12);
       expect(find.byType(PlayerPage), findsNothing);
       expect(
@@ -244,28 +261,17 @@ void main() {
         true,
       );
       await capture('08-resume-updated');
-      final events =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
-      expect(events.where((e) => e['kind'] == 'media'), isNotEmpty);
+      var finalEvents = await events();
       for (
         var i = 0;
-        i < 30 && !events.any((e) => e['path'] == '/Sessions/Playing/Stopped');
+        i < 30 &&
+            !finalEvents.any((e) => e['path'] == '/Sessions/Playing/Stopped');
         i++
       ) {
         await frames(2);
+        finalEvents = await events();
       }
-      final finalEvents =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      expect(finalEvents.where((e) => e['kind'] == 'media'), isNotEmpty);
       expect(
         finalEvents.where((e) => e['path'] == '/Sessions/Playing'),
         isNotEmpty,
@@ -290,12 +296,14 @@ void main() {
             )
             .first,
       );
-      final allSimilar = find
-          .descendant(of: find.byType(DetailPage), matching: find.text('查看全部'))
-          .last;
-      await tester.ensureVisible(allSimilar);
-      await tester.tap(allSimilar);
-      await frames(10);
+      final allSimilar = find.descendant(
+        of: find.widgetWithText(Row, '类似作品').first,
+        matching: find.widgetWithText(TextButton, '查看全部'),
+      );
+      await Scrollable.ensureVisible(tester.element(allSimilar), alignment: .5);
+      await frames(2);
+      await tester.tap(allSimilar.hitTestable());
+      await waitFor(find.byType(BrowsePage));
       await waitFor(find.text('72 项'));
       expect(
         tester
@@ -322,13 +330,7 @@ void main() {
         await frames(2);
       }
       expect(find.text('远方的故事 74'), findsWidgets);
-      final collectionEvents =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      final collectionEvents = await events();
       expect(
         collectionEvents.where(
           (e) =>
