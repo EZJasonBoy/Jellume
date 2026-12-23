@@ -1,5 +1,14 @@
 part of 'detail.dart';
 
+typedef _SourceOption = ({
+  int index,
+  String id,
+  String title,
+  SourceSummary info,
+  bool selected,
+  bool enabled,
+});
+
 class _SourceList extends StatefulWidget {
   final MediaItem item;
   final String? selected;
@@ -10,12 +19,50 @@ class _SourceList extends StatefulWidget {
     required this.onChanged,
   });
 
+  List<_SourceOption> _options(String unnamed) {
+    final sources = item.sources.isEmpty ? [item.data] : item.sources;
+    final multiple = sources.length > 1;
+    final selectedIndex = sources
+        .indexWhere((source) => source['Id'] == selected)
+        .clamp(0, sources.length - 1);
+    final counts = <String, int>{};
+    final entries = sources
+        .map((source) {
+          final info = SourceSummary(
+            source,
+            fallback: multiple ? const {} : item.data,
+          );
+          var title = string(source['Name']).trim();
+          if (title.isEmpty) {
+            title = info.container.isEmpty ? unnamed : info.container;
+          }
+          counts[title] = (counts[title] ?? 0) + 1;
+          return (title: title, id: string(source['Id']), info: info);
+        })
+        .toList(growable: false);
+
+    return [
+      for (final (i, entry) in entries.indexed)
+        (
+          index: i,
+          id: entry.id,
+          title: counts[entry.title] == 1
+              ? entry.title
+              : '${entry.title} #${i + 1}',
+          info: entry.info,
+          selected: i == selectedIndex,
+          enabled: multiple && entry.id.isNotEmpty,
+        ),
+    ];
+  }
+
   @override
   State<_SourceList> createState() => _SourceListState();
 }
 
 class _SourceListState extends State<_SourceList> {
   final _all = FocusNode(debugLabel: 'All sources');
+  final _cardKeys = <int, GlobalKey>{};
 
   @override
   void dispose() {
@@ -23,204 +70,177 @@ class _SourceListState extends State<_SourceList> {
     super.dispose();
   }
 
-  final keys = <int, GlobalKey>{};
+  void _choose(_SourceOption option) {
+    final target = _cardKeys[option.index]?.currentContext;
+    if (target != null) {
+      Scrollable.of(target, axis: Axis.horizontal).position.ensureVisible(
+        target.findRenderObject()!,
+        alignment: .5,
+        duration: const Duration(milliseconds: 220),
+      );
+    }
+    widget.onChanged(option.id);
+  }
+
+  KeyEventResult _handleCardKey(FocusNode _, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.arrowUp &&
+        _all.context != null) {
+      _all.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _showAll(List<_SourceOption> options) async {
+    final result = await sheet<_SourceOption>(
+      context,
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SheetHeader(context.tr('资源')),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+              itemCount: options.length,
+              itemBuilder: (dialog, i) {
+                final option = options[i];
+                return ListTile(
+                  autofocus: TvMode.of(dialog) && i == 0,
+                  selected: option.selected,
+                  title: Text(option.title),
+                  subtitle: _SourceSpecs(option.info),
+                  trailing: option.selected
+                      ? const Icon(CupertinoIcons.checkmark)
+                      : null,
+                  onTap: option.enabled
+                      ? () => Navigator.pop(dialog, option)
+                      : null,
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+      effect: GlassEffect.panel,
+    );
+    if (mounted && result != null) _choose(result);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
-    final sources = item.sources.isEmpty ? [item.data] : item.sources;
-    final info = [
-      for (final source in sources)
-        SourceSummary(
-          source,
-          fallback: sources.length == 1 ? item.data : const {},
-        ),
-    ];
-    final names = [
-      for (final (i, source) in sources.indexed)
-        string(source['Name']).trim().isNotEmpty
-            ? string(source['Name']).trim()
-            : info[i].container.isEmpty
-            ? context.tr('媒体文件')
-            : info[i].container,
-    ];
-    final seen = <String>{};
-    final duplicates = names.where((n) => !seen.add(n)).toSet();
-    String title(int i) =>
-        duplicates.contains(names[i]) ? '${names[i]} #${i + 1}' : names[i];
-    final index = sources
-        .indexWhere((s) => s['Id'] == widget.selected)
-        .clamp(0, sources.length - 1);
-    final quality = info[index].quality;
-    final foreground = Theme.of(context).colorScheme.onSurface;
-    bool enabled(int i) =>
-        sources.length > 1 && string(sources[i]['Id']).isNotEmpty;
-    void choose(int i) {
-      final target = keys[i]?.currentContext;
-      if (target != null) {
-        Scrollable.of(target, axis: Axis.horizontal).position.ensureVisible(
-          target.findRenderObject()!,
-          alignment: .5,
-          duration: const Duration(milliseconds: 220),
-        );
-      }
-      widget.onChanged(string(sources[i]['Id']));
-    }
-
-    Future<void> showAll() async {
-      final result = await sheet<int>(
-        context,
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SheetHeader(context.tr('资源')),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
-                itemCount: sources.length,
-                itemBuilder: (dialog, i) => ListTile(
-                  autofocus: TvMode.of(dialog) && i == 0,
-                  selected: index == i,
-                  title: Text(title(i)),
-                  subtitle: _SourceSpecs(info[i]),
-                  trailing: i == index
-                      ? const Icon(CupertinoIcons.checkmark)
-                      : null,
-                  onTap: enabled(i) ? () => Navigator.pop(dialog, i) : null,
-                ),
-              ),
-            ),
-          ],
-        ),
-        effect: GlassEffect.panel,
-      );
-      if (context.mounted && result != null) choose(result);
-    }
-
+    final options = widget._options(context.tr('媒体文件'));
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 10,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      context.tr('资源'),
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (quality.isNotEmpty)
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: foreground,
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 3,
-                          ),
-                          child: Text(
-                            quality,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.surface,
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (sources.length > 1)
-                TextButton(
-                  focusNode: _all,
-                  onPressed: showAll,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(context.tr('全部')),
-                      const Icon(CupertinoIcons.chevron_right, size: 16),
-                    ],
-                  ),
-                ),
-            ],
-          ),
+          _header(options),
           const SizedBox(height: 6),
-          LayoutBuilder(
-            builder: (context, box) {
-              final width = (MediaQuery.textScalerOf(context).scale(278))
-                  .clamp(0.0, box.maxWidth * (sources.length > 1 ? .88 : 1));
-              return Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: (_, event) {
-                  if (event is KeyDownEvent &&
-                      event.logicalKey == LogicalKeyboardKey.arrowUp &&
-                      _all.context != null) {
-                    _all.requestFocus();
-                    return KeyEventResult.handled;
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 12,
-                      children: [
-                        for (final i in info.asMap().keys)
-                          SizedBox(
-                            key: keys.putIfAbsent(i, () => GlobalKey()),
-                            width: width,
-                            child: Semantics(
-                              selected: index == i,
-                              child: _SourceCard(
-                                title: title(i),
-                                info: info[i],
-                                selected: index == i,
-                                onTap: enabled(i) ? () => choose(i) : null,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
+          _cards(options),
         ],
       ),
     );
   }
+
+  Widget _header(List<_SourceOption> options) {
+    final quality = options.firstWhere((o) => o.selected).info.quality;
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Wrap(
+            spacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                context.tr('资源'),
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (quality.isNotEmpty)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.onSurface,
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      quality,
+                      style: TextStyle(
+                        color: colors.surface,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (options.length > 1)
+          TextButton(
+            focusNode: _all,
+            onPressed: () => _showAll(options),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(context.tr('全部')),
+                const Icon(CupertinoIcons.chevron_right, size: 16),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _cards(List<_SourceOption> options) => LayoutBuilder(
+    builder: (context, box) {
+      final width = MediaQuery.textScalerOf(context)
+          .scale(278)
+          .clamp(0.0, box.maxWidth * (options.length > 1 ? .88 : 1));
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _handleCardKey,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                for (final option in options)
+                  SizedBox(
+                    key: _cardKeys.putIfAbsent(option.index, () => GlobalKey()),
+                    width: width,
+                    child: _SourceCard(option, onChoose: _choose),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 class _SourceCard extends StatelessWidget {
-  final String title;
-  final SourceSummary info;
-  final bool selected;
-  final VoidCallback? onTap;
-  const _SourceCard({
-    required this.title,
-    required this.info,
-    required this.selected,
-    required this.onTap,
-  });
+  final _SourceOption option;
+  final ValueChanged<_SourceOption> onChoose;
+  const _SourceCard(this.option, {required this.onChoose});
 
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme.onSurface;
+    final selected = option.selected;
     final card = Container(
       decoration: panelSheen(context, 18).copyWith(
         border: Border.all(
@@ -237,7 +257,7 @@ class _SourceCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  title,
+                  option.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -256,11 +276,16 @@ class _SourceCard extends StatelessWidget {
             ],
           ),
           const Spacer(),
-          _SourceSpecs(info),
+          _SourceSpecs(option.info),
         ],
       ),
     );
-    return onTap == null ? card : PressableCard(onTap: onTap!, child: card);
+    return Semantics(
+      selected: selected,
+      child: option.enabled
+          ? PressableCard(onTap: () => onChoose(option), child: card)
+          : card,
+    );
   }
 }
 
