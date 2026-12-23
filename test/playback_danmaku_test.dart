@@ -932,6 +932,14 @@ void main() {
         expect(state.flag('danmakuEnabled'), isTrue);
         expect(api.requests, isEmpty);
         if (cancelTrakt) {
+          // A display-name edit while the next episode loads replaces the
+          // Server object used by Trakt without changing the login.
+          final renamed = Server.fromJson({
+            ...fixtureServer.toJson(),
+            'name': 'Renamed',
+          });
+          await state.saveServers([renamed]);
+          expect(state.trakt.appliesTo(renamed), isTrue);
           api.nextItem.complete(
             movie(id: 'two', seconds: 900, at: fixture.now),
           );

@@ -425,12 +425,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     armHide();
   }
 
+  // A display-name edit replaces the Server instance. Trakt and the API
+  // cache need the current instance, even when the login is unchanged.
+  Server? get _activeServer {
+    final active = session?.app.active;
+    return widget.server.sameLogin(active) ? active : null;
+  }
+
   // Switching away from a loading or failed episode must remain possible.
   bool get _canChangeMedia {
     final owner = session;
     return owner != null &&
         !owner.closed &&
-        owner.server.sameLogin(owner.app.active) &&
+        _activeServer != null &&
         !switching &&
         !exiting &&
         casting == null;
@@ -740,22 +747,23 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       final app = old.app;
       final full = target.sources.isEmpty
-          ? await app.api(widget.server).item(target.id, old.scope)
+          ? await app.api(_activeServer!).item(target.id, old.scope)
           : target;
       if (!mounted || exiting) return;
-      if (!widget.server.sameLogin(app.active)) return await exit();
-      final targetItem = app.localItem(widget.server, full);
+      final active = _activeServer;
+      if (active == null) return await exit();
+      final targetItem = app.localItem(active, full);
       TraktStart? selected;
-      if (app.trakt.appliesTo(widget.server)) {
+      if (app.trakt.appliesTo(active)) {
         selected = await resolveTraktStart(
           context,
           app,
-          widget.server,
+          active,
           targetItem,
           old.scope,
         );
         if (!mounted || exiting) return;
-        if (!widget.server.sameLogin(app.active)) return await exit();
+        if (_activeServer == null) return await exit();
         if (selected == null) {
           _resumeAfterInterruptedSwitch();
           if (_tv) _focusTvTransport();
@@ -765,7 +773,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       final replacement = PlaybackSession(
         app: app,
-        server: widget.server,
+        server: _activeServer!,
         item: targetItem,
         traktPlan: selected?.plan,
         restart: selected?.restart ?? false,
@@ -783,7 +791,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         replacement.dispose();
         return;
       }
-      if (!widget.server.sameLogin(app.active)) {
+      if (_activeServer == null) {
         replacement.dispose();
         return await exit();
       }
@@ -805,7 +813,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         old.dispose();
       }
       if (!mounted || exiting) return;
-      if (!widget.server.sameLogin(app.active)) return await exit();
+      if (_activeServer == null) return await exit();
       setState(() => switching = false);
       queue!.select(item);
       final opened = replacement.open(

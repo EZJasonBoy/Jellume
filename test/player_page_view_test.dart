@@ -176,6 +176,7 @@ void main() {
     final video = tester.widget<ExcludeFocus>(_video);
     final current = (video.key! as ObjectKey).value! as PlaybackSession;
     expect(current.item.id, 'episode-2');
+    expect(current.server, same(session.app.active));
   });
 
   for (final (size, covered) in [
