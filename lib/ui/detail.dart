@@ -13,6 +13,7 @@ import 'source_badge.dart';
 import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/presentation.dart';
+import '../core/state.dart';
 import '../player/player_page.dart';
 import '../sync/trakt_coordinator.dart';
 import 'browse.dart';
@@ -29,6 +30,38 @@ part 'detail_people.dart';
 part 'detail_source_information.dart';
 part 'detail_sources.dart';
 
+bool _canOpenDetail(BuildContext context, Server server) =>
+    context.mounted &&
+    server.sameLogin(AppScope.read(context).active) &&
+    ModalRoute.isCurrentOf(context) != false;
+
+bool _watchDetailLogin(BuildContext context, Server server) =>
+    server.sameLogin(AppScope.select(context, (s) => s.active)?.active);
+
+void _openDetailItem(BuildContext context, Server server, MediaItem item) {
+  if (_canOpenDetail(context, server)) openMedia(context, server, item);
+}
+
+void _openDetailBrowse(
+  BuildContext context,
+  Server server,
+  WidgetBuilder page,
+) {
+  if (!_canOpenDetail(context, server)) return;
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (context) {
+        // The login can change between the tap and the first grid request.
+        if (_watchDetailLogin(context, server)) return page(context);
+        return GlassRoutePage.withPinnedBackButton(
+          child: Center(child: Text(context.tr('操作已取消'))),
+        );
+      },
+    ),
+  );
+}
+
 class DetailPage extends StatefulWidget {
   final Server server;
   final MediaItem initial;
@@ -43,7 +76,8 @@ class _DetailPageState extends State<DetailPage>
   final _playFocus = FocusNode(debugLabel: 'Detail play');
   final _restartFocus = FocusNode(debugLabel: 'Detail restart');
   late MediaItem media = widget.initial;
-  RequestScope scope = RequestScope();
+  AppState? _app;
+  RequestScope? scope; // Only present while visible under the original login.
   bool detailsPending = true, similarPending = false;
   RequestScope? favoriteRequest;
   DetailEpisodes? _episodes;
@@ -53,16 +87,35 @@ class _DetailPageState extends State<DetailPage>
   String? sourceId;
   bool _preparing = false;
 
-  @override
-  bool get pageEnabled => AppScope.read(context).active == widget.server;
+  bool get _sameLogin => widget.server.sameLogin(_app?.active);
+  bool get _canAct => mounted && isPageActive && _sameLogin;
 
-  bool _isCurrent(RequestScope work) =>
-      mounted && !work.cancelled && isPageActive;
+  bool _isCurrent(RequestScope work) => !work.cancelled && _canAct;
 
   @override
-  void visibilityChanged(bool active) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = AppScope.read(context);
+    if (app == _app) return;
+    // Two account switches can be coalesced into a single widget rebuild.
+    _app?.removeListener(_syncActivity);
+    _app = app..addListener(_syncActivity);
+    _syncActivity();
+  }
+
+  @override
+  void visibilityChanged(bool active) => _syncActivity();
+
+  void _syncActivity() {
+    final active = _canAct;
+    if (favoriteRequest != null && !_sameLogin) {
+      favoriteRequest?.cancel();
+      favoriteRequest = null;
+    }
+    if (active == (scope != null)) return;
     if (!active) {
-      scope.cancel();
+      scope?.cancel();
+      scope = null;
       _episodes?.pause();
       return;
     }
@@ -76,8 +129,8 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> load() async {
-    if (!mounted || !isPageActive) return;
-    scope.cancel();
+    if (!_canAct) return;
+    scope?.cancel();
     final work = scope = RequestScope();
     detailsPending = true;
     setState(() {
@@ -119,16 +172,14 @@ class _DetailPageState extends State<DetailPage>
         error = e;
         loading = false;
       });
-    } finally {
-      // Hiding preserves pending work. A superseded load no longer owns it.
-      if (!work.cancelled) detailsPending = false;
     }
+    detailsPending = false;
     await loadSimilar();
   }
 
   Future<void> loadSimilar() async {
     final work = scope;
-    if (!_isCurrent(work)) return;
+    if (work == null || !_isCurrent(work)) return;
     final api = AppScope.read(context).api(widget.server);
     similarPending = true;
     try {
@@ -139,10 +190,10 @@ class _DetailPageState extends State<DetailPage>
         similarError = null;
       });
     } catch (e) {
-      if (_isCurrent(work)) setState(() => similarError = e);
-    } finally {
-      if (!work.cancelled) similarPending = false;
+      if (!_isCurrent(work)) return;
+      setState(() => similarError = e);
     }
+    similarPending = false;
   }
 
   void _episodesChanged() => setState(() {});
@@ -167,10 +218,10 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> play({bool restart = false, MediaItem? item}) async {
-    if (_preparing) return;
+    final work = scope;
+    if (_preparing || work == null || !_isCurrent(work)) return;
     if (TvMode.of(context) && ModalRoute.of(context)?.isCurrent != true) return;
     final app = AppScope.read(context);
-    if (app.active != widget.server) return;
     var target = item ?? media;
     if (target.isSeries) {
       final episode = _episodes?.target;
@@ -183,7 +234,6 @@ class _DetailPageState extends State<DetailPage>
     final restoreRestart = restart && _restartFocus.hasFocus;
     TraktPlan? plan;
     if (app.trakt.appliesTo(widget.server)) {
-      final work = scope;
       setState(() => _preparing = true);
       try {
         final selected = await resolveTraktStart(
@@ -243,30 +293,28 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> toggleFavorite(MediaItem item) async {
-    if (favoriteRequest != null || !mounted || !isPageActive) return;
-    final work = RequestScope();
-    setState(() => favoriteRequest = work);
+    if (favoriteRequest != null || !_canAct) return;
+    final work = favoriteRequest = RequestScope();
     try {
       await AppScope.read(context)
           .toggleMediaStatus(widget.server, item, work, favorite: true);
     } catch (error) {
-      if (mounted && isPageActive && !work.cancelled) {
+      if (mounted && _isCurrent(work)) {
         toast(context, readableError(error, context.strings));
       }
     } finally {
-      if (mounted && identical(favoriteRequest, work)) {
-        setState(() => favoriteRequest = null);
-      }
+      if (favoriteRequest == work) favoriteRequest = null;
     }
   }
 
   @override
   void dispose() {
+    _app?.removeListener(_syncActivity);
     _playFocus.dispose();
     _restartFocus.dispose();
     _scroll.dispose();
     favoriteRequest?.cancel();
-    scope.cancel();
+    scope?.cancel();
     _episodes?.dispose();
     super.dispose();
   }
@@ -276,8 +324,6 @@ class _DetailPageState extends State<DetailPage>
     final app = AppScope.select(
       context,
       (s) => (
-        // Re-evaluate PageVisibility when the page loses its account.
-        s.active == widget.server,
         s.itemPatch(widget.server, media),
         s.cardSettingsRevision,
         s.flag('smartContinuation'),
@@ -319,7 +365,7 @@ class _DetailPageState extends State<DetailPage>
             backdrop: backdrop,
           ),
         if (item.people.isNotEmpty) _peopleSection(item.people),
-        if (similar.isNotEmpty) _similarSection(api, item.id, backdrop),
+        if (similar.isNotEmpty) _similarSection(app, item.id, backdrop),
         if (similarError != null)
           Padding(
             padding: _detailHorizontal,
@@ -338,7 +384,7 @@ class _DetailPageState extends State<DetailPage>
       children: [
         if (item.isEpisode && item.seriesId.isNotEmpty)
           TextButton(
-            onPressed: () => openMedia(
+            onPressed: () => _openDetailItem(
               context,
               widget.server,
               MediaItem({
@@ -439,13 +485,16 @@ class _DetailPageState extends State<DetailPage>
       child: Builder(
         builder: (trigger) => IconButton(
           tooltip: trigger.tr('更多操作'),
-          onPressed: () => mediaActions(
-            trigger,
-            widget.server,
-            item,
-            showFavorite: showFavorite,
-            onRestart: resume ? null : () => play(restart: true),
-          ),
+          onPressed: () {
+            if (!_canAct) return;
+            mediaActions(
+              trigger,
+              widget.server,
+              item,
+              showFavorite: showFavorite,
+              onRestart: resume ? null : () => play(restart: true),
+            );
+          },
           icon: const Icon(CupertinoIcons.ellipsis),
         ),
       ),
@@ -564,7 +613,9 @@ class _DetailPageState extends State<DetailPage>
         : null;
     return _DetailSection(
       title: context.tr('演职人员'),
-      onAll: (trigger) => showPeople(trigger, people, widget.server),
+      onAll: (trigger) {
+        if (_canAct) showPeople(trigger, people, widget.server);
+      },
       child: _detailShelf(
         height: PersonCard.extent(context, shelfWidth: width),
         gap: 14,
@@ -578,20 +629,23 @@ class _DetailPageState extends State<DetailPage>
     );
   }
 
-  Widget _similarSection(MediaApi api, String id, String? backdrop) {
+  Widget _similarSection(AppState app, String id, String? backdrop) {
     final width = TvMode.isAppleTv(context) ? 178.0 : 130.0;
     final items = similar;
+    final server = widget.server;
     return _DetailSection(
       title: context.tr('类似作品'),
-      onAll: (_) => Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (context) => BrowsePage(
-            server: widget.server,
-            title: context.tr('类似作品'),
-            backdrop: backdrop,
-            fetch: fullCollectionPages((scope) => api.similar(id, scope)),
-          ),
+      onAll: (trigger) => _openDetailBrowse(
+        trigger,
+        server,
+        (context) => BrowsePage(
+          server: server,
+          title: context.tr('类似作品'),
+          backdrop: backdrop,
+          fetch: fullCollectionPages((scope) {
+            if (!server.sameLogin(app.active)) throw const Cancelled();
+            return app.api(server).similar(id, scope);
+          }),
         ),
       ),
       child: _detailShelf(
@@ -601,9 +655,9 @@ class _DetailPageState extends State<DetailPage>
         itemBuilder: (context, i) => SizedBox(
           width: width,
           child: MediaCard(
-            server: widget.server,
+            server: server,
             item: items[i],
-            onTap: () => openMedia(context, widget.server, items[i]),
+            onTap: () => _openDetailItem(context, server, items[i]),
           ),
         ),
       ),

@@ -484,7 +484,9 @@ Future<void> mediaActions(
   bool showFavorite = true,
   bool fromFavorites = false,
 }) async {
-  final app = AppScope.of(context);
+  if (!context.mounted) return;
+  final app = AppScope.read(context);
+  if (!server.sameLogin(app.active)) return;
   await sheet(
     context,
     SingleChildScrollView(
@@ -522,13 +524,48 @@ class _MediaActionsState extends State<_MediaActions> {
   bool busy = false;
   Object? error;
   final scope = RequestScope();
+
+  bool get _sameLogin => widget.server.sameLogin(widget.app.active);
+  bool get _canAct =>
+      mounted &&
+      !busy &&
+      !scope.cancelled &&
+      _sameLogin &&
+      ModalRoute.isCurrentOf(context) == true;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.app.addListener(_checkLogin);
+    _checkLogin();
+  }
+
+  void _checkLogin() {
+    if (scope.cancelled || _sameLogin) return;
+    scope.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _dismiss());
+  }
+
+  void _dismiss() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    if (route.isCurrent) {
+      Navigator.pop(context);
+    } else {
+      Navigator.removeRoute(context, route);
+    }
+  }
+
   @override
   void dispose() {
+    widget.app.removeListener(_checkLogin);
     scope.cancel();
     super.dispose();
   }
 
   Future<void> save(bool favorite) async {
+    if (!_canAct) return;
     setState(() {
       busy = true;
       error = null;
@@ -540,7 +577,7 @@ class _MediaActionsState extends State<_MediaActions> {
         scope,
         favorite: favorite,
       );
-      if (mounted) Navigator.pop(context);
+      if (!scope.cancelled) _dismiss();
     } catch (e) {
       if (mounted && !scope.cancelled) {
         setState(() {
@@ -564,6 +601,7 @@ class _MediaActionsState extends State<_MediaActions> {
             leading: const Icon(CupertinoIcons.restart),
             title: Text(context.tr('从头播放')),
             onTap: () {
+              if (!_canAct) return;
               Navigator.pop(context);
               restart();
             },

@@ -106,17 +106,16 @@ class _DetailEpisodeShelf extends StatelessWidget {
     // The index can switch seasons before the next frame replaces this button.
     final season = model.season;
     final fetch = model.seasonPages;
-    return () => Navigator.push(
+    return () => _openDetailBrowse(
       context,
-      MaterialPageRoute(
-        builder: (context) => BrowsePage(
-          server: model.server,
-          title:
-              '${item.localizedName(context.strings)} · ${season.localizedName(context.strings)}',
-          backdrop: backdrop,
-          pageSize: MediaApi.episodePageSize,
-          fetch: fetch,
-        ),
+      model.server,
+      (context) => BrowsePage(
+        server: model.server,
+        title:
+            '${item.localizedName(context.strings)} · ${season.localizedName(context.strings)}',
+        backdrop: backdrop,
+        pageSize: MediaApi.episodePageSize,
+        fetch: fetch,
       ),
     );
   }
@@ -226,7 +225,7 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
                   server: server,
                   item: episode,
                   landscape: true,
-                  onTap: () => openMedia(context, server, episode),
+                  onTap: () => _openDetailItem(context, server, episode),
                 ),
               );
             },
