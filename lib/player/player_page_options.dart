@@ -1,6 +1,13 @@
 part of 'player_page.dart';
 
 extension _PlayerPageOptions on _PlayerPageState {
+  Future<void> danmakuMenu([BuildContext? trigger]) => _presentMenu(
+    context.tr('弹幕来源'),
+    DanmakuMenu(controller: _danmaku, appleTv: _appleTv),
+    trigger,
+    bottomSpacing: 12,
+  );
+
   void _seasonDurations(PlaybackSession s, BuildContext trigger) {
     final key = s.seasonKey!;
     final seconds = {

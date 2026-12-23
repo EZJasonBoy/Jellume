@@ -24,6 +24,7 @@ import '../ui/theme.dart';
 import '../ui/tv_mode.dart';
 import 'android_tv_surface_view.dart';
 import 'danmaku.dart';
+import 'danmaku_menu.dart';
 import 'dlna.dart';
 import 'dlna_widgets.dart';
 import 'episode_list.dart';
@@ -39,6 +40,7 @@ import 'caption_panel.dart';
 import 'volume.dart';
 import 'gesture_surface.dart';
 import 'transport_controls.dart';
+import 'playback_danmaku.dart';
 import 'playback_fullscreen.dart';
 import 'playback_window.dart';
 import 'playback_menus.dart';
@@ -186,14 +188,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool controls = true, menuOpen = false, fill = false, exiting = false;
   double? drag;
   double? _heldRate, _rateBeforeHold;
-  DanmakuService danmakuService = DanmakuService();
-  RequestScope danmakuScope = RequestScope();
-  List<DanmakuComment> comments = [];
-  List<Json> choices = [];
-  Json? selectedChoice;
-  Object? danmakuError;
-  bool danmakuLoading = false;
-  int danmakuGeneration = 0;
+  late final PlaybackDanmaku _danmaku;
+  List<DanmakuComment> get comments => _danmaku.comments;
+  // The playback performance test injects a dense track without a server.
+  set comments(List<DanmakuComment> value) => _danmaku.comments = value;
+
   @override
   void initState() {
     super.initState();
@@ -274,7 +273,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } else {
       unawaited(_fullscreen.refresh());
     }
-    if (app.flag('danmakuEnabled')) loadDanmaku();
+    _danmaku = PlaybackDanmaku(
+      app,
+      widget.server,
+      item,
+      canStart: () => _canChangeMedia,
+      confirmHttp: _confirmDanmakuHttp,
+      onTrackChanged: () => setState(() {}),
+    );
+    unawaited(_danmaku.loadIfEnabled());
     armHide();
   }
 
@@ -497,6 +504,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ? owner.takeReport(leaving: true)
         : null;
     exiting = true;
+    _danmaku.stop();
     if (casting != null) await _castKey.currentState?.finish();
     if (!mounted) return;
     syncPlaybackWindow();
@@ -656,219 +664,30 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _setDanmaku(bool enabled) async {
-    final current = session!;
-    final media = item;
+    final current = session;
     activity();
     try {
-      await current.app.setSetting('danmakuEnabled', enabled);
+      await _danmaku.setEnabled(enabled);
     } on PersistenceError {
-      if (mounted && session == current) toast(context, context.tr('设置保存失败'));
-      return;
-    }
-    if (mounted &&
-        !exiting &&
-        !switching &&
-        session == current &&
-        !current.closed &&
-        item == media &&
-        current.app.active == widget.server &&
-        enabled &&
-        current.app.flag('danmakuEnabled') &&
-        comments.isEmpty &&
-        !danmakuLoading) {
-      await loadDanmaku();
-    }
-  }
-
-  String? _approvedDanmakuAddress;
-
-  Future<void> loadDanmaku({Json? choice, bool search = false}) async {
-    final s = session!;
-    final service = danmakuService;
-    final media = item;
-    final generation = ++danmakuGeneration;
-    danmakuScope.cancel();
-    danmakuScope = RequestScope();
-    final work = danmakuScope;
-    setState(() {
-      danmakuLoading = true;
-      danmakuError = null;
-    });
-    try {
-      List<DanmakuComment>? result;
-      List<Json>? foundChoices;
-      Json? foundChoice;
-      if (s.app.text('danmakuSource') == 'server' &&
-          !search &&
-          choice == null) {
-        final xml = await s.app
-            .api(widget.server)
-            .request(
-              'GET',
-              '/api/danmu/${Uri.encodeComponent(media.id)}/raw',
-              scope: work,
-              redirects: false,
-              maxBytes: 16 * 1024 * 1024,
-            );
-        result = await parseBoundedDanmaku(xml);
-      } else {
-        final base = s.app.text('danmakuApiUrl');
-        if (base.isEmpty) throw const FormatException('请先在设置 → 弹幕中填写 API 地址');
-        final endpoint = normalizeAddress(base);
-        if (s.app.flag(networkSetting) &&
-            endpoint.scheme == 'http' &&
-            _approvedDanmakuAddress != base) {
-          // Automatic matching can start in didChangeDependencies.
-          await WidgetsBinding.instance.endOfFrame;
-          work.check();
-          if (!mounted || exiting || s.app.active != widget.server) {
-            throw const Cancelled();
-          }
-          final accepted = await confirmHttp(
-            context,
-            endpoint.origin,
-            warning: '连接到 {0} 时，视频文件名和搜索内容可能被截获。建议改用 HTTPS。是否继续？',
-          );
-          work.check();
-          if (!mounted ||
-              exiting ||
-              s.app.active != widget.server ||
-              s.app.text('danmakuApiUrl') != base ||
-              !accepted) {
-            throw const Cancelled();
-          }
-          _approvedDanmakuAddress = base;
-        }
-        final selected =
-            choice ?? (search ? null : await service.match(base, media));
-        if (selected != null) {
-          result = await service.load(base, string(selected['id']));
-          foundChoice = selected;
-        } else {
-          foundChoices = await service.search(
-            base,
-            media.seriesName.isEmpty
-                ? string(media.data['Name'])
-                : media.seriesName,
-          );
-        }
-      }
-      if (mounted && !work.cancelled && generation == danmakuGeneration) {
-        setState(() {
-          if (result != null) comments = result;
-          if (foundChoice != null) selectedChoice = foundChoice;
-          if (foundChoices != null) choices = foundChoices;
-          danmakuLoading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted && !work.cancelled && generation == danmakuGeneration) {
-        setState(() {
-          danmakuLoading = false;
-          danmakuError = e is ApiException && e.status == 404
-              ? const AppMessage('服务器未提供此视频的弹幕，可导入 XML 或更换来源。')
-              : e;
-        });
+      if (mounted && !exiting && session == current) {
+        toast(context, context.tr('设置保存失败'));
       }
     }
   }
 
-  Future<void> danmakuMenu([BuildContext? trigger]) => _presentMenu(
-    context.tr('弹幕来源'),
-    SingleChildScrollView(
-      child: StatefulBuilder(
-        builder: (context, local) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (danmakuLoading) const LinearProgressIndicator(),
-            if (danmakuError != null)
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(
-                  danmakuError is AppMessage
-                      ? (danmakuError as AppMessage).resolve(context.strings)
-                      : readableError(danmakuError!, context.strings),
-                ),
-              ),
-            ListTile(
-              title: Text(context.tr('{0} 条弹幕', [comments.length])),
-              subtitle: Text(
-                selectedChoice == null
-                    ? context.tr('服务器插件 / 当前导入')
-                    : '${selectedChoice!['episode']} · ${selectedChoice!['title']}',
-              ),
-            ),
-            ListTile(
-              title: Text(context.tr('重新获取弹幕')),
-              leading: const Icon(CupertinoIcons.arrow_clockwise),
-              onTap: () async {
-                await loadDanmaku();
-                if (context.mounted) local(() {});
-              },
-            ),
-            ListTile(
-              title: Text(context.tr('搜索自定义 API 来源')),
-              leading: const Icon(CupertinoIcons.search),
-              onTap: () async {
-                await loadDanmaku(search: true);
-                if (context.mounted) local(() {});
-              },
-            ),
-            if (!_appleTv)
-              ListTile(
-                title: Text(context.tr('导入 XML 文件')),
-                leading: const Icon(CupertinoIcons.folder),
-                onTap: () async {
-                  final result = await FilePicker.platform.pickFiles(
-                    type: FileType.custom,
-                    allowedExtensions: ['xml', 'json'],
-                    withData: true,
-                  );
-                  if (result == null || !mounted) return;
-                  try {
-                    final bytes = result.files.single.bytes;
-                    if (bytes == null) return;
-                    final owner = session;
-                    final parsed = await parseDanmakuFile(bytes);
-                    if (!mounted ||
-                        !context.mounted ||
-                        owner != session ||
-                        exiting ||
-                        switching) {
-                      return;
-                    }
-                    comments = parsed;
-                    selectedChoice = null;
-                    danmakuError = null;
-                    session!.app.setSetting('danmakuEnabled', true);
-                    setState(() {});
-                    if (context.mounted) local(() {});
-                  } catch (e) {
-                    danmakuError = e;
-                    if (context.mounted) local(() {});
-                  }
-                },
-              ),
-            ...choices.map(
-              (choice) => ListTile(
-                title: Text(string(choice['episode'])),
-                subtitle: Text(string(choice['title'])),
-                trailing: choice['id'] == selectedChoice?['id']
-                    ? const Icon(CupertinoIcons.checkmark)
-                    : null,
-                onTap: () async {
-                  await loadDanmaku(choice: choice);
-                  if (context.mounted) local(() {});
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-    trigger,
-    bottomSpacing: 12,
-  );
+  Future<bool> _confirmDanmakuHttp(
+    String origin,
+    bool Function() current,
+  ) async {
+    // Automatic matching can start in didChangeDependencies.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !current()) return false;
+    return confirmHttp(
+      context,
+      origin,
+      warning: '连接到 {0} 时，视频文件名和搜索内容可能被截获。建议改用 HTTPS。是否继续？',
+    );
+  }
 
   Future<void> adjacent(int direction) async {
     final target = queue?.adjacent(direction);
@@ -936,9 +755,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         replacement.dispose();
         return await exit();
       }
-      danmakuGeneration++;
-      danmakuScope.cancel();
-      danmakuService.close();
+      _danmaku.select(targetItem);
       old.removeListener(update);
       setState(() {
         _stopAfterEpisode = false;
@@ -946,12 +763,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         item = targetItem;
         drag = null;
         gestureDragging = false;
-        comments = [];
-        choices = [];
-        selectedChoice = null;
-        danmakuError = null;
-        danmakuLoading = false;
-        danmakuService = DanmakuService();
         session = replacement..addListener(update);
       });
       try {
@@ -970,7 +781,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           television: TvMode.isTelevision(context),
         ),
       );
-      if (app.flag('danmakuEnabled')) loadDanmaku();
+      unawaited(_danmaku.loadIfEnabled());
       armHide();
       if (_tv) {
         await opened;
@@ -1011,9 +822,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     playbackWindow.removeListener(windowChanged);
     playbackWindow.dispose();
-    danmakuGeneration++;
-    danmakuScope.cancel();
-    danmakuService.close();
+    _danmaku.dispose();
     queue?.removeListener(update);
     queue?.dispose();
     battery.dispose();
