@@ -29,20 +29,16 @@ void main() {
       final app = AppState(prefs);
       await app.load();
       final originalServers = [...app.servers];
-      final originalSettings = {...app.settings};
-      final originalActive = app.activeId;
       addTearDown(app.dispose);
-      addTearDown(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await app.saveServers(originalServers);
-        app.settings = originalSettings;
-        await prefs.setString('settings', jsonEncode(originalSettings));
-        if (originalActive != null) {
-          await prefs.setString('activeServer', originalActive);
-        } else {
-          await prefs.remove('activeServer');
-        }
-      });
+      // Teardowns run in reverse order and still run if unmounting fails.
+      for (final key in ['settings', 'activeServer']) {
+        final saved = prefs.getString(key);
+        addTearDown(
+          () => saved == null ? prefs.remove(key) : prefs.setString(key, saved),
+        );
+      }
+      addTearDown(() => app.saveServers(originalServers));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       // Test-only in-memory starting view. Native login and token persistence still
       // use the production HTTP and Keychain implementations; original data is restored.
       app.servers = [];
@@ -50,11 +46,11 @@ void main() {
       app.settings = {...AppState.defaults, 'language': 'zh-Hans'};
       await http.get(Uri.parse('http://127.0.0.1:5277/fixture/reset'));
       await tester.pumpWidget(JellumeApp(app: app));
-      Future<List<dynamic>> events() async {
+      Future<List<Map<String, dynamic>>> events() async {
         final response = await http.get(
           Uri.parse('http://127.0.0.1:5277/fixture/events'),
         );
-        return jsonDecode(response.body) as List;
+        return (jsonDecode(response.body) as List).cast<Map<String, dynamic>>();
       }
 
       Future<void> frames([int count = 6]) async {
@@ -164,6 +160,10 @@ void main() {
       );
       await frames(10);
       await waitFor(find.byType(DetailPage));
+      final playedId = tester
+          .widget<DetailPage>(find.byType(DetailPage))
+          .initial
+          .id;
       await capture('05-detail-native');
       final heroImage = find
           .descendant(
@@ -261,29 +261,25 @@ void main() {
         true,
       );
       await capture('08-resume-updated');
+      bool matchesPlayback(Map<String, dynamic> event, String path) =>
+          event['path'] == path &&
+          event['itemId'] == playedId &&
+          event['playSessionId'] == 'session-$playedId';
+      bool stopped(Map<String, dynamic> event) =>
+          matchesPlayback(event, '/Sessions/Playing/Stopped') &&
+          (event['position'] as num? ?? 0) > 0;
+
       var finalEvents = await events();
-      for (
-        var i = 0;
-        i < 30 &&
-            !finalEvents.any((e) => e['path'] == '/Sessions/Playing/Stopped');
-        i++
-      ) {
+      for (var i = 0; i < 30 && !finalEvents.any(stopped); i++) {
         await frames(2);
         finalEvents = await events();
       }
       expect(finalEvents.where((e) => e['kind'] == 'media'), isNotEmpty);
       expect(
-        finalEvents.where((e) => e['path'] == '/Sessions/Playing'),
+        finalEvents.where((e) => matchesPlayback(e, '/Sessions/Playing')),
         isNotEmpty,
       );
-      expect(
-        finalEvents.where(
-          (e) =>
-              e['path'] == '/Sessions/Playing/Stopped' &&
-              (e['position'] as num? ?? 0) > 0,
-        ),
-        isNotEmpty,
-      );
+      expect(finalEvents.where(stopped), isNotEmpty);
       // "View all" must request the complete collection rather than repackage
       // the twelve preview cards already loaded by the detail page.
       await tester.scrollUntilVisible(
