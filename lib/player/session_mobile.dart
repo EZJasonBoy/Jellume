@@ -6,13 +6,71 @@ Json? _findPlaybackSource(Iterable<Json> sources, String? id) =>
 // Both backends serialize route changes with subtitle writes. Each backend
 // snapshots its own state before stopping the player and retiring the report.
 extension _PlaybackOpening on PlaybackSession {
-  bool _isCurrentOpen(int generation) => !closed && generation == _generation;
+  bool _isCurrentOpen(int generation) =>
+      generation == _generation && _sameAccount;
 
-  Future<void> _queueOpen(int generation, Future<void> Function() start) =>
-      _opening = _opening.then((_) async {
-        if (_syncWrite != null) await _syncWrite;
-        if (_isCurrentOpen(generation)) await start();
-      });
+  Future<void> _queueOpen(
+    int generation,
+    Future<void> Function() start,
+  ) => _opening = _opening.then((_) async {
+    if (closed || generation != _generation) return;
+    int? invalidatedAt;
+    void checkAccount() {
+      if (closed || generation != _generation || _sameAccount) return;
+      // Switching back before PlaybackInfo returns must not revive this open.
+      invalidatedAt = ++_generation;
+      _reporter?.pauseTimer();
+      _cancelOpeningSubtitle();
+      // Only fixed-bitrate PlaybackInfo needs to return an ID for cleanup.
+      if (appleTvPlayer case final tv?) {
+        if (_tvRequestedBitrate == null || _tvPlan != null) _tvScope?.cancel();
+        tv.cancelOpening();
+      } else if (bitrate == null || playSessionId != null) {
+        _mobileScope.cancel();
+      }
+    }
+
+    app.addListener(checkAccount);
+    try {
+      checkAccount();
+      if (_syncWrite != null) await _syncWrite;
+      if (_isCurrentOpen(generation)) await start();
+    } finally {
+      app.removeListener(checkAccount);
+      checkAccount();
+      // A newer open or stop owns teardown if the generation changed again.
+      if (invalidatedAt == _generation) await _retireChangedAccount();
+    }
+  });
+
+  void _cancelOpeningSubtitle() {
+    _subtitleScope?.cancel();
+    _subtitleGeneration++;
+  }
+
+  Future<void> _retireChangedAccount() async {
+    try {
+      if (appleTvPlayer != null) {
+        ready = loading = false;
+        await _retireTvRoute();
+      } else {
+        await _retireMobileRoute();
+      }
+    } catch (_) {
+      // A failed stop still finishes its report. Keep the queue usable.
+    }
+    // The old report needs the original IDs. Drop the signed source only
+    // after the route has captured its final snapshot.
+    source = null;
+    playSessionId = null;
+    transcode = false;
+  }
+
+  Future<void> _discardPlaybackInfo(String sessionId, bool encoded) async {
+    if (encoded && sessionId.isNotEmpty) {
+      await _finishReport({'PlaySessionId': sessionId}, true);
+    }
+  }
 
   Future<void> _restoreOpenTiming(bool Function() current) async {
     if (!current()) return;
@@ -46,6 +104,8 @@ extension _MobilePlayback on PlaybackSession {
     );
     _videoRecoveryTimer?.cancel();
     _mobileScope.cancel();
+    // A remembered server subtitle can still be blocking the opening queue.
+    _cancelOpeningSubtitle();
     final work = _mobileScope = RequestScope();
     resetCaptions();
     importedCaptions.clear();
@@ -66,32 +126,33 @@ extension _MobilePlayback on PlaybackSession {
     bool current() => _isCurrentOpen(generation);
     // Another open can replace the retry parameters at the first await.
     final request = _mobileRequest;
-    await _decoderLogs?.cancel();
-    _decoderLogs = null;
-    final previous = _resetMobileRoute(audioChoice);
-    final api = app.api(server);
-    final candidate = request.sourceId ?? requestedSource;
-    final selectedId = candidate?.isEmpty == true ? null : candidate;
     try {
-      if (previous != null) {
-        _mobileOpened = false;
-        await _stopAndFinishReport(previous.body, previous.encoded);
-        if (!current()) return;
-      }
+      await _retireMobileRoute(opening: true, audioChoice: audioChoice);
+      if (!current()) return;
+      final api = app.api(server);
+      final candidate = request.sourceId ?? requestedSource;
+      final selectedId = candidate?.isEmpty == true ? null : candidate;
       final maxBitrate = request.usePreset
-          ? await _allowedPresetBitrate(api, scope)
+          ? await _allowedPresetBitrate(api, scope, current)
           : request.bitrate;
       scope.check();
       if (!current()) return;
       if (bitrate != maxBitrate) {
         bitrate = maxBitrate;
         _notifyPlaybackChanged();
+        if (!current()) return;
       }
       final result = object(
         await _requestMobilePlaybackInfo(api, scope, selectedId, maxBitrate),
       );
+      if (!current()) {
+        await _discardPlaybackInfo(
+          string(result['PlaySessionId']),
+          maxBitrate != null,
+        );
+        return;
+      }
       scope.check();
-      if (!current()) return;
       final media = _bindMobileSource(api, result, selectedId, maxBitrate);
       final resume = request.position ?? _initialPosition(media.source);
       final url = await _prepareMobileMedia(
@@ -133,7 +194,12 @@ extension _MobilePlayback on PlaybackSession {
     }
   }
 
-  ({Json body, bool encoded})? _resetMobileRoute(String? audioChoice) {
+  Future<void> _retireMobileRoute({
+    bool opening = false,
+    String? audioChoice,
+  }) async {
+    await _decoderLogs?.cancel();
+    _decoderLogs = null;
     _errorTimer?.cancel();
     _reporter?.pauseTimer();
     _cacheSpeedMonitor.reset();
@@ -145,17 +211,17 @@ extension _MobilePlayback on PlaybackSession {
     _mobileAudioChoice = audioChoice;
     transcode = false;
     playSessionId = null;
-    _subtitleScope?.cancel();
-    _subtitleGeneration++;
+    _cancelOpeningSubtitle();
     selectedServerSubtitle = null;
     serverSubtitleIndices.clear();
-    loading = true;
+    loading = opening;
     error = null;
     ready = false;
-    _notifyPlaybackChanged();
-    return _mobileOpened || started || encoded
-        ? (body: previous, encoded: encoded)
-        : null;
+    if (opening && _sameAccount) _notifyPlaybackChanged();
+    if (_mobileOpened || started || encoded) {
+      _mobileOpened = false;
+      await _stopAndFinishReport(previous, encoded);
+    }
   }
 
   Future<Object?> _requestMobilePlaybackInfo(
@@ -260,7 +326,7 @@ extension _MobilePlayback on PlaybackSession {
         transcode ? null : tvSurfacePlan(selected, androidTvDisplay!),
         scope,
       );
-      if (!current() || !_sameAccount) return null;
+      if (!current()) return null;
     }
     final dolby =
         androidTvDisplay != null &&
@@ -341,14 +407,18 @@ extension _MobilePlayback on PlaybackSession {
     );
   }
 
-  Future<int?> _allowedPresetBitrate(MediaApi api, RequestScope scope) async {
+  Future<int?> _allowedPresetBitrate(
+    MediaApi api,
+    RequestScope scope,
+    bool Function() current,
+  ) async {
     if (item.data['MediaType'] == 'Audio') return null;
     // Keep the same network choice for retries and version changes.
     final preset = await (_presetBitrate ??= defaultPlaybackBitrate(
       app.settings,
     ));
     scope.check();
-    if (preset == null) return null;
+    if (preset == null || !current()) return null;
     try {
       final allowed = await api
           .allowsVideoTranscoding(scope)

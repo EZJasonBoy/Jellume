@@ -117,8 +117,7 @@ extension _TvPlayback on PlaybackSession {
     loading = true;
     error = null;
     _reporter?.pauseTimer();
-    _subtitleScope?.cancel();
-    _subtitleGeneration++;
+    _cancelOpeningSubtitle();
     _notifyPlaybackChanged();
     return _queueOpen(
       generation,
@@ -159,10 +158,10 @@ extension _TvPlayback on PlaybackSession {
           minimumStage: stage,
         );
         if (!current()) {
-          // Retire any fixed-bitrate session that became stale during negotiation.
-          await _finishReport({
-            'PlaySessionId': plan.playSessionId,
-          }, plan.requiresEncodingCleanup);
+          await _discardPlaybackInfo(
+            plan.playSessionId,
+            plan.requiresEncodingCleanup,
+          );
           return;
         }
         final preferHardware = !softwareOnly && app.flag('preferHwDecode');

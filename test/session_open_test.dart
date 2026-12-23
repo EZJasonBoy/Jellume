@@ -17,6 +17,19 @@ import 'support/fixture_api.dart';
 
 enum _OpenStep { negotiation, decoder, rate }
 
+class _App extends FixtureApp {
+  _App(super.preferences, super.fixture);
+
+  bool get listening => hasListeners;
+  final connections = <Server>{};
+
+  @override
+  MediaApi api(Server server) {
+    connections.add(server);
+    return super.api(server);
+  }
+}
+
 Json _source(String id, int index) => {
   'Id': id,
   'Container': 'mp4',
@@ -47,8 +60,16 @@ class _Api extends FixtureApi {
       <({String path, Json params, Json body, RequestScope scope})>[];
   final reports = <Json>[];
   final events = <String>[];
+  final subtitleDownload = Completer<RequestScope>();
   Future<void> Function()? onRequest;
   bool allowTranscode = true;
+
+  @override
+  Future<Uint8List> subtitleBytes(Uri address, RequestScope scope) async {
+    subtitleDownload.complete(scope);
+    await scope.delay(const Duration(minutes: 1));
+    throw StateError('The stale subtitle download was not cancelled');
+  }
 
   @override
   Future<bool> allowsVideoTranscoding(RequestScope scope) async =>
@@ -145,13 +166,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Api api;
   late _Player player;
-  late FixtureApp app;
+  late _App app;
   late PlaybackSession session;
 
   Future<void> setup({bool tv = false, String protocol = 'jellyfin'}) async {
     SharedPreferences.setMockInitialValues({});
     api = _Api(protocol);
-    app = FixtureApp(await SharedPreferences.getInstance(), api)
+    app = _App(await SharedPreferences.getInstance(), api)
       ..servers = [api.server];
     final item = MediaItem({
       'Id': 'episode/a b',
@@ -314,6 +335,78 @@ void main() {
     },
   );
 
+  Future<void> rememberSubtitle() async {
+    (api.sources.last['MediaStreams'] as List).add({
+      'Type': 'Subtitle',
+      'Index': 7,
+      'IsExternal': true,
+      'Codec': 'srt',
+      'Language': 'eng',
+    });
+    await app.preferences.setString('subtitle/fixture/second', 'server:7');
+  }
+
+  Future<RequestScope> pendingSubtitle(Future<void> pending) async {
+    await Future.any([pending, api.subtitleDownload.future]);
+    expect(api.subtitleDownload.isCompleted, isTrue);
+    final download = await api.subtitleDownload.future;
+    expect(download.cancelled, isFalse);
+    return download;
+  }
+
+  void expectRetired() {
+    expect(app.listening, isFalse);
+    expect(app.connections, {api.server});
+    expect(session.ready, isFalse);
+    expect(session.loading, isFalse);
+    expect(session.source, isNull);
+    expect(session.playSessionId, isNull);
+    expect(session.transcode, isFalse);
+    expect(session.error, isNull);
+  }
+
+  Future<void> switchAccount() async {
+    final other = Server.fromJson({
+      ...api.server.toJson(),
+      'id': 'other',
+      'userId': 'another-user',
+    });
+    app.servers = [api.server, other];
+    await app.select(other);
+  }
+
+  test(
+    'mobile cancels a remembered subtitle before queuing the next version',
+    () async {
+      await setup();
+      await rememberSubtitle();
+      await session.open(sourceId: 'first', maxBitrate: 5000000);
+      final pending = session.open(sourceId: 'second', maxBitrate: 5000000);
+      final download = await pendingSubtitle(pending);
+      final latest = session.open(sourceId: 'first');
+      expect(download.cancelled, isTrue);
+      await Future.wait([pending, latest]);
+      expect(session.ready, isTrue);
+      expect(session.error, isNull);
+      expect(session.source?['Id'], 'first');
+      expect(api.events, [
+        'request first',
+        'open',
+        '/Sessions/Playing s1',
+        'stop',
+        '/Sessions/Playing/Stopped s1',
+        'DELETE /Videos/ActiveEncodings s1',
+        'request second',
+        'open',
+        'stop',
+        'DELETE /Videos/ActiveEncodings s2',
+        'request first',
+        'open',
+        '/Sessions/Playing s3',
+      ]);
+    },
+  );
+
   test(
     'tvOS fallback pins the plan and ignores callbacks from the failed decoder',
     () async {
@@ -372,6 +465,187 @@ void main() {
 
   for (final tv in [false, true]) {
     final route = tv ? 'tvOS' : 'mobile';
+
+    test('$route accepts a renamed server with the same credentials', () async {
+      await setup(tv: tv);
+      api.onRequest = () async {
+        final renamed = Server.fromJson({
+          ...api.server.toJson(),
+          'name': 'Renamed',
+        });
+        app.servers = [renamed];
+        await app.select(renamed);
+      };
+      await session.open(sourceId: 'second');
+      expect(session.ready, isTrue);
+      expect(api.reports.single['MediaSourceId'], 'second');
+      expect(app.listening, isFalse);
+    });
+
+    test(
+      '$route cancels a direct negotiation without waiting for a response',
+      () async {
+        await setup(tv: tv);
+        final started = Completer<RequestScope>();
+        api.onRequest = () {
+          final work = api.requests.single.scope;
+          started.complete(work);
+          return work.delay(const Duration(minutes: 1));
+        };
+        final pending = session.open(sourceId: 'second');
+        await Future.any([pending, started.future]);
+        expect(started.isCompleted, isTrue);
+        final work = await started.future;
+        await switchAccount();
+        expect(work.cancelled, isTrue);
+        await pending;
+        expectRetired();
+        expect(api.events, ['request second']);
+      },
+    );
+
+    test(
+      '$route does not revive a negotiation when the account switches back',
+      () async {
+        await setup(tv: tv);
+        await session.open(
+          sourceId: 'first',
+          maxBitrate: 5000000,
+          position: const Duration(seconds: 42),
+        );
+        api.onRequest = () async {
+          await switchAccount();
+          await app.select(api.server);
+        };
+        await session.open(sourceId: 'second', maxBitrate: 5000000);
+        expect(app.active, same(api.server));
+        expect(api.reports.last['MediaSourceId'], 'first');
+        expect(api.reports.last['PositionTicks'], 420000000);
+        expect(api.events, [
+          'request first',
+          'open',
+          '/Sessions/Playing s1',
+          'stop',
+          '/Sessions/Playing/Stopped s1',
+          'DELETE /Videos/ActiveEncodings s1',
+          'request second',
+          'DELETE /Videos/ActiveEncodings s2',
+        ]);
+        expectRetired();
+        api.onRequest = null;
+        await session.retry();
+        expect(session.ready, isTrue);
+        expect(api.events.last, '/Sessions/Playing s3');
+        expect(api.reports.last['MediaSourceId'], 'second');
+      },
+    );
+
+    test(
+      '$route cancels subtitle restoration on account change and only stops a reported start',
+      () async {
+        await setup(tv: tv);
+        await rememberSubtitle();
+        final pending = session.open(sourceId: 'second', maxBitrate: 5000000);
+        final download = await pendingSubtitle(pending);
+        await switchAccount();
+        expect(download.cancelled, isTrue);
+        await pending;
+        expectRetired();
+        expect(player.state.playing, isFalse);
+        expect(api.events, [
+          'request second',
+          'open',
+          if (tv) '/Sessions/Playing s1',
+          'stop',
+          if (tv) '/Sessions/Playing/Stopped s1',
+          'DELETE /Videos/ActiveEncodings s1',
+        ]);
+      },
+    );
+
+    for (final limit in [null, 5000000]) {
+      test(
+        '$route drops a late PlaybackInfo after account change (limit $limit)',
+        () async {
+          await setup(tv: tv);
+          api.onRequest = () async {
+            app.servers = [
+              Server.fromJson({...api.server.toJson(), 'token': 'rotated'}),
+            ];
+          };
+          await session.open(sourceId: 'second', maxBitrate: limit);
+          expect(player.starts, isEmpty);
+          expectRetired();
+          expect(api.events, [
+            'request second',
+            if (limit != null) 'DELETE /Videos/ActiveEncodings s1',
+          ]);
+          await session.stop();
+          expect(api.reports, isEmpty);
+          expect(
+            api.events.where((event) => event.startsWith('DELETE')),
+            hasLength(limit == null ? 0 : 1),
+          );
+        },
+      );
+    }
+
+    test(
+      '$route retires the old route if the account changes before the queue runs',
+      () async {
+        await setup(tv: tv);
+        await session.open(
+          sourceId: 'first',
+          maxBitrate: 5000000,
+          position: const Duration(seconds: 17),
+        );
+        final pending = session.open(sourceId: 'second');
+        app.servers = [];
+        player.stopError = StateError('failed to stop');
+        await pending;
+        player.stopError = null;
+        expect(api.events, [
+          'request first',
+          'open',
+          '/Sessions/Playing s1',
+          'stop',
+          '/Sessions/Playing/Stopped s1',
+          'DELETE /Videos/ActiveEncodings s1',
+        ]);
+        expect(api.reports.last['PositionTicks'], 170000000);
+        expectRetired();
+        app.servers = [api.server];
+        await session.retry();
+        expect(session.ready, isTrue);
+        expect(api.reports.last['MediaSourceId'], 'second');
+      },
+    );
+
+    test(
+      '$route retires a decoder that finishes opening after account change',
+      () async {
+        await setup(tv: tv);
+        player.onOpen = () async {
+          app.servers = [];
+        };
+        await session.open(sourceId: 'second', maxBitrate: 5000000);
+        expectRetired();
+        expect(player.state.playing, isFalse);
+        expect(api.events, [
+          'request second',
+          'open',
+          'stop',
+          'DELETE /Videos/ActiveEncodings s1',
+        ]);
+        await session.stop();
+        expect(
+          api.events.where((event) => event.startsWith('DELETE')),
+          hasLength(1),
+        );
+        expect(api.reports, isEmpty);
+      },
+    );
+
     for (final step in _OpenStep.values) {
       test(
         '$route supersedes an open while waiting for ${step.name}',
