@@ -38,17 +38,16 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   final _scroll = ScrollController();
   final _shareAllFocus = FocusNode();
   RequestScope? _scope;
-  PosterExportResult? _result;
+  _ExportFiles? _files;
   AppState? _app;
-  bool _busy = false, _sharing = false, _shared = false, _validAccount = true;
-  PosterExportResult? _inUse;
+  bool _busy = false, _validAccount = true;
   bool _reading = false, _countKnown = false;
   final _count = TextEditingController(
     text: '${PosterRenderer.defaultItemsPerFile}',
   );
   bool _allInOne = false;
   PosterExportFormat _format = PosterExportFormat.jpeg;
-  bool get _canEdit => !_busy && !_sharing && _validAccount;
+  bool get _canEdit => !_busy && _validAccount && _files?.inUse != true;
   int get _itemsPerFile =>
       _allInOne ? (_total > 0 ? _total : 1) : (int.tryParse(_count.text) ?? 0);
   int _loaded = 0, _completed = 0, _total = 0, _missing = 0;
@@ -95,19 +94,12 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   }
 
   void _discardResult() {
-    final old = _result;
-    _result = null;
-    // Native recipients may still read files after the share sheet closes.
-    // Shared exports live in the OS temporary directory; never delete them
-    // while another application might still be copying them.
-    if (old != null && !_shared && !identical(old, _inUse)) {
-      unawaited(old.delete().catchError((_) {}));
-    }
-    _shared = false;
+    unawaited(_files?.discard());
+    _files = null;
   }
 
   Future<void> _export({bool countOnly = false}) async {
-    if (_busy || _sharing || !isPageActive || !_validAccount) return;
+    if (!_canEdit || !isPageActive) return;
     if (!countOnly && _itemsPerFile <= 0) return;
     _discardResult();
     final scope = RequestScope();
@@ -155,33 +147,12 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
               }
             },
           );
+      final files = _ExportFiles(result);
       if (!mounted || scope.cancelled || !_validAccount) {
-        await result.delete();
+        await files.discard();
         throw const Cancelled();
       }
-      setState(() => _result = result);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            !isPageActive ||
-            !identical(_result, result) ||
-            !_scroll.hasClients) {
-          return;
-        }
-        if (TvMode.of(context)) {
-          _scroll.jumpTo(0);
-          FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
-            _shareAllFocus,
-          );
-        } else if (MediaQuery.disableAnimationsOf(context)) {
-          _scroll.jumpTo(0);
-        } else {
-          _scroll.animateTo(
-            0,
-            duration: const Duration(milliseconds: 280),
-            curve: Curves.easeOut,
-          );
-        }
-      });
+      _showResult(files);
     } catch (error) {
       if (mounted && _validAccount) {
         setState(() {
@@ -199,78 +170,92 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
     }
   }
 
-  Future<void> _share(BuildContext anchor, List<PosterExportFile> files) async {
-    if (_sharing || !_validAccount) return;
-    final box = anchor.findRenderObject() as RenderBox;
-    final origin = box.localToGlobal(Offset.zero) & box.size;
+  void _showResult(_ExportFiles files) {
+    setState(() => _files = files);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !isPageActive ||
+          !identical(_files, files) ||
+          !_scroll.hasClients) {
+        return;
+      }
+      if (TvMode.of(context)) {
+        _scroll.jumpTo(0);
+        FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+          _shareAllFocus,
+        );
+      } else if (MediaQuery.disableAnimationsOf(context)) {
+        _scroll.jumpTo(0);
+      } else {
+        _scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _share(BuildContext anchor, List<PosterExportFile> entries) =>
+      _runFileAction('无法打开分享，请尝试保存图片', (files) async {
+        final box = anchor.findRenderObject() as RenderBox;
+        final response = await SharePlus.instance.share(
+          ShareParams(
+            files: [
+              for (final entry in entries)
+                XFile(entry.file.path, mimeType: entry.format.mimeType),
+            ],
+            sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+          ),
+        );
+        if (response.status != ShareResultStatus.dismissed) {
+          await files.markShared();
+        }
+        return null;
+      });
+
+  Future<void> _save(PosterExportFile entry) =>
+      _runFileAction('保存失败，请检查剩余存储空间后重试', (_) async {
+        final saved =
+            await const MethodChannel('app.altriayu.jellume/poster_export')
+                .invokeMethod<bool>('save', {
+                  'path': entry.file.path,
+                  'mime': entry.format.mimeType,
+                });
+        return saved == true ? '图片已保存' : null;
+      });
+
+  Future<void> _runFileAction(
+    String failure,
+    Future<String?> Function(_ExportFiles) action,
+  ) async {
+    final files = _files;
+    if (files == null || !_canEdit) return;
     final trigger = TvMode.of(context)
         ? FocusManager.instance.primaryFocus
         : null;
-    final result = _inUse = _result;
-    var retain = _shared;
-    setState(() => _sharing = true);
+    setState(() => files.inUse = true);
+    String? message;
     try {
-      final response = await SharePlus.instance.share(
-        ShareParams(
-          files: files
-              .map(
-                (entry) =>
-                    XFile(entry.file.path, mimeType: entry.format.mimeType),
-              )
-              .toList(),
-          sharePositionOrigin: origin,
-        ),
-      );
-      if (response.status != ShareResultStatus.dismissed) {
-        retain = true;
-        if (identical(_result, result)) _shared = true;
-        await File('${files.first.file.parent.path}/.shared')
-            .writeAsBytes(const []);
-      }
+      message = await action(files);
     } catch (_) {
-      if (mounted) _message(context.tr('无法打开分享，请尝试保存图片'));
+      message = failure;
     } finally {
-      _inUse = null;
-      if (!retain && result != null && !identical(result, _result)) {
-        await result.delete();
-      }
-      _finishFileAction(trigger);
+      files.inUse = false;
     }
-  }
-
-  Future<void> _save(PosterExportFile entry) async {
-    if (_sharing || !_validAccount) return;
-    final trigger = TvMode.of(context)
-        ? FocusManager.instance.primaryFocus
-        : null;
-    final result = _inUse = _result;
-    final retain = _shared;
-    setState(() => _sharing = true);
-    try {
-      final saved =
-          await const MethodChannel('app.altriayu.jellume/poster_export')
-              .invokeMethod<bool>('save', {
-                'path': entry.file.path,
-                'mime': entry.format.mimeType,
-              });
-      if (mounted && saved == true) _message(context.tr('图片已保存'));
-    } catch (_) {
-      if (mounted) _message(context.tr('保存失败，请检查剩余存储空间后重试'));
-    } finally {
-      _inUse = null;
-      if (!retain && result != null && !identical(_result, result)) {
-        await result.delete();
-      }
-      _finishFileAction(trigger);
+    if (!mounted || !identical(_files, files)) {
+      await files.discard();
+      return;
     }
-  }
-
-  void _finishFileAction(FocusNode? trigger) {
-    if (!mounted) return;
-    setState(() => _sharing = false);
+    setState(() {});
+    if (message != null) _message(context.tr(message));
     if (trigger == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!mounted ||
+          !identical(_files, files) ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       if (trigger.context != null && trigger.canRequestFocus) {
         trigger.requestFocus();
       }
@@ -365,7 +350,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
       Builder(
         builder: (anchor) => OutlinedButton.icon(
           focusNode: TvMode.of(context) ? _shareAllFocus : null,
-          onPressed: _sharing ? null : () => _share(anchor, result.files),
+          onPressed: _canEdit ? () => _share(anchor, result.files) : null,
           icon: const Icon(CupertinoIcons.share),
           label: Text(context.tr('分享全部')),
         ),
@@ -558,13 +543,13 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
                 ),
                 Builder(
                   builder: (anchor) => TextButton.icon(
-                    onPressed: _sharing ? null : () => _share(anchor, [entry]),
+                    onPressed: _canEdit ? () => _share(anchor, [entry]) : null,
                     icon: const Icon(CupertinoIcons.share),
                     label: Text(context.tr('分享')),
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: _sharing ? null : () => _save(entry),
+                  onPressed: _canEdit ? () => _save(entry) : null,
                   icon: const Icon(CupertinoIcons.arrow_down_to_line),
                   label: Text(context.tr('保存图片')),
                 ),
@@ -578,7 +563,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
 
   @override
   Widget build(BuildContext context) {
-    final result = _result;
+    final result = _files?.result;
     if (TvMode.isAppleTv(context)) {
       return GlassRoutePage.withPinnedBackButton(
         child: Center(child: Text(context.tr('此构建暂不可用'))),
@@ -647,7 +632,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
             ? '取消'
             : !_countKnown
             ? '重新读取'
-            : _result == null
+            : _files == null
             ? '开始导出'
             : '重新生成',
       ),
@@ -738,6 +723,29 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
         ),
       ),
     );
+  }
+}
+
+class _ExportFiles {
+  _ExportFiles(this.result);
+
+  final PosterExportResult result;
+  bool _shared = false;
+  bool inUse = false;
+
+  Future<void> markShared() async {
+    // A recipient can keep reading even if writing the marker fails.
+    _shared = true;
+    await File('${result.directory.path}/.shared').writeAsBytes(const []);
+  }
+
+  Future<void> discard() async {
+    if (_shared || inUse) return;
+    try {
+      await result.delete();
+    } on FileSystemException {
+      // The OS may have removed the temporary directory already.
+    }
   }
 }
 
