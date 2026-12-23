@@ -390,8 +390,7 @@ extension _MobilePlayback on PlaybackSession {
     final revision = stream.revision;
     return _opening = _opening.then((_) async {
       final source = _dolby;
-      if (!_sameAccount ||
-          generation != _generation ||
+      if (!_isCurrentOpen(generation) ||
           source == null ||
           source.stream != stream ||
           stream.revision != revision ||
@@ -401,8 +400,7 @@ extension _MobilePlayback on PlaybackSession {
       await _recoverVideo(
         generation,
         source.url,
-        requested: mode,
-        manual: manual,
+        requested: (mode: mode, manual: manual),
       );
     });
   }
@@ -410,14 +408,13 @@ extension _MobilePlayback on PlaybackSession {
   Future<void> _recoverVideo(
     int generation,
     Uri url, {
-    DolbyVisionMode? requested,
-    bool manual = false,
+    ({DolbyVisionMode mode, bool manual})? requested,
   }) async {
-    bool current() => _sameAccount && ready && generation == _generation;
+    bool current() => ready && _isCurrentOpen(generation);
     final native = player.platform;
     if (!current() ||
         native is! NativePlayer ||
-        (player.state.completed && (requested == null || manual)) ||
+        (player.state.completed && (requested == null || requested.manual)) ||
         _originalRelay?.upstreamFailure != null) {
       return;
     }
@@ -425,32 +422,25 @@ extension _MobilePlayback on PlaybackSession {
       final surface = _tvSurface;
       if (surface != null && surface.active && !surface.attached) return;
       final idle = await native.getProperty('idle-active') == 'yes';
+      if (!current()) return;
       final vid = await native.getProperty('vid');
+      if (!current()) return;
       // A selected video is still running, including when mpv recovered
       // internally. Never reload solely because of an error log.
-      if (!current()) return;
       if (requested == null && !idle && vid != 'no') {
-        _diagnostic.outputFailure = false;
-        if (app.reports != null && _mobileHardwareEnabled && !_softwareRetry) {
-          final mode = await native
-              .getProperty('hwdec-current')
-              .catchError((Object _) => '');
-          if (!current()) return;
-          if (mode == 'no' && (player.state.width ?? 0) > 0) {
-            _diagnostic.observeDecoder(mode, fallback: true);
-          }
-        }
+        await _observeVideoFallback(native, current);
         return;
       }
-      // Keep the original URL, video surface and hardware decoder policy.
-      // Only the client-side representation of the same GETs changes.
       final dolby = _dolby?.stream;
-      final change =
-          requested ?? (_diagnostic.outputFailure ? null : dolby?.next);
-      final retryTexture = change == null && surface?.active == true;
-      if (_softwareRetry ||
-          !_mobileHardwareEnabled ||
-          (change == null && _diagnostic.outputFailure && !retryTexture)) {
+      final retry = VideoRetry.choose(
+        hardwareEnabled: _mobileHardwareEnabled,
+        triedSoftware: _softwareRetry,
+        directSurface: surface?.active == true,
+        outputFailure: _diagnostic.outputFailure,
+        next: dolby?.next,
+        requested: requested,
+      );
+      if (retry == null) {
         // A rejected software track can leave audio playing indefinitely.
         // Position changes from audio must not dismiss this terminal error.
         error = const FormatException('视频解码或媒体连接失败，请重试或更换媒体版本');
@@ -459,42 +449,20 @@ extension _MobilePlayback on PlaybackSession {
       }
       final state = player.state;
       final checkpoint = lastPosition;
-      _diagnostic.recovering = true;
-      _videoRecoveryTimer?.cancel();
-      _errorTimer?.cancel();
-      if (diagnostics.length >= 20) diagnostics.removeAt(0);
-      if (change != null) {
-        diagnostics.add('mpv local video retry ${change.name}');
-        if (!manual && change != DolbyVisionMode.original) {
-          _diagnostic.videoFailure = true;
-          _diagnostic.recordFallback(
-            change == DolbyVisionMode.profile81
-                ? PlaybackRecovery.profile81
-                : PlaybackRecovery.hdr10,
-          );
-        }
-        _diagnostic.outputFailure = false;
-      } else if (retryTexture) {
-        // mediacodec_embed cannot present software frames. Let the normal GPU
-        // output try both hardware and software on the same media relay.
-        diagnostics.add('mpv video retry with texture');
-        _diagnostic.outputFailure = false;
-      } else {
+      _beginVideoRetry(retry);
+      if (retry == VideoRetry.software) {
         _softwareRetry = true;
         _diagnostic.decoder = DecoderMode.software;
-        _diagnostic.recordFallback(PlaybackRecovery.software);
-        diagnostics.add('mpv video retry hwdec=no');
         await native.setProperty('hwdec', 'no');
         if (!current()) return;
       }
       // mpv marks a rejected track as unusable until the file is reloaded.
       await player.stop();
       if (!current()) return;
-      if (change != null) {
+      if (retry.dolby case final change?) {
         dolby!.select(change);
         error = null;
-      }
-      if (retryTexture) {
+      } else if (retry == VideoRetry.texture) {
         await surface!.useTexture();
         if (!current()) return;
       }
@@ -502,44 +470,15 @@ extension _MobilePlayback on PlaybackSession {
       if (!current()) return;
       // Reuse the existing relay or HLS session. The server must not see a
       // second negotiation, a bitrate change or duplicate start reports.
-      final sub = state.track.subtitle;
-      final cached = _syncSources[sub.id];
-      final file = cached?.correction?.$2 ?? cached?.file;
-      await player.open(_playbackMedia(url, checkpoint), play: state.playing);
+      final cached = _syncSources[state.track.subtitle.id];
+      await reopenVideo(
+        player,
+        _playbackMedia(url, checkpoint),
+        state,
+        current: current,
+        subtitleFile: cached?.correction?.$2 ?? cached?.file,
+      );
       if (!current()) return;
-      if (state.rate != 1 && player.state.rate != state.rate) {
-        await player.setRate(state.rate);
-        if (!current()) return;
-      }
-      if (state.track.audio.id != 'auto') {
-        await player.setAudioTrack(state.track.audio);
-        if (!current()) return;
-      }
-      if (sub.id != 'auto') {
-        // sub-add requires a loaded file. A previous external subtitle's
-        // numeric ID cannot be reused across reloads.
-        if (file != null || sub.uri || sub.data) {
-          for (var i = 0; i < 50 && current(); i++) {
-            if (player.state.tracks.video.any(
-              (t) => int.tryParse(t.id) != null,
-            )) {
-              break;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          }
-          if (!current()) return;
-        }
-        await player.setSubtitleTrack(
-          file == null
-              ? sub
-              : SubtitleTrack.uri(
-                  file.uri.toString(),
-                  title: sub.title,
-                  language: sub.language,
-                ),
-        );
-        if (!current()) return;
-      }
       await _restoreSubtitleDelay();
       if (!current()) return;
       await _subtitleVisibility.sync();
@@ -556,6 +495,35 @@ extension _MobilePlayback on PlaybackSession {
         _diagnostic.recovering = false;
         _notifyPlaybackChanged();
       }
+    }
+  }
+
+  Future<void> _observeVideoFallback(
+    NativePlayer native,
+    bool Function() current,
+  ) async {
+    _diagnostic.outputFailure = false;
+    if (app.reports == null || !_mobileHardwareEnabled || _softwareRetry) {
+      return;
+    }
+    final mode = await native
+        .getProperty('hwdec-current')
+        .catchError((Object _) => '');
+    if (current() && mode == 'no' && (player.state.width ?? 0) > 0) {
+      _diagnostic.observeDecoder(mode, fallback: true);
+    }
+  }
+
+  void _beginVideoRetry(VideoRetry retry) {
+    _diagnostic.recovering = true;
+    _diagnostic.outputFailure = false;
+    _videoRecoveryTimer?.cancel();
+    _errorTimer?.cancel();
+    if (diagnostics.length >= 20) diagnostics.removeAt(0);
+    diagnostics.add(retry.log);
+    if (retry.fallback case final fallback?) {
+      if (retry.dolby != null) _diagnostic.videoFailure = true;
+      _diagnostic.recordFallback(fallback);
     }
   }
 
@@ -647,4 +615,89 @@ extension _MobilePlayback on PlaybackSession {
     await applyPlayerCachePlan(player, lease.plan);
     return _isCurrentOpen(generation);
   }
+}
+
+@visibleForTesting
+final class VideoRetry {
+  const VideoRetry._(this.log, {this.dolby, this.fallback});
+  final String log;
+  final DolbyVisionMode? dolby;
+  final PlaybackRecovery? fallback;
+
+  static const texture = VideoRetry._('mpv video retry with texture');
+  static const software = VideoRetry._(
+    'mpv video retry hwdec=no',
+    fallback: PlaybackRecovery.software,
+  );
+
+  static VideoRetry? choose({
+    required bool hardwareEnabled,
+    required bool triedSoftware,
+    required bool directSurface,
+    required bool outputFailure,
+    DolbyVisionMode? next,
+    ({DolbyVisionMode mode, bool manual})? requested,
+  }) {
+    if (!hardwareEnabled || triedSoftware) return null;
+    final mode = requested?.mode ?? (outputFailure ? null : next);
+    if (mode == null) {
+      // mediacodec_embed cannot present software frames. Give the texture
+      // output a chance with hardware before switching to software.
+      if (directSurface) return texture;
+      return outputFailure ? null : software;
+    }
+    final fallback = switch (mode) {
+      DolbyVisionMode.original => null,
+      DolbyVisionMode.profile81 => PlaybackRecovery.profile81,
+      DolbyVisionMode.hdr10 => PlaybackRecovery.hdr10,
+    };
+    return VideoRetry._(
+      'mpv local video retry ${mode.name}',
+      dolby: mode,
+      fallback: requested?.manual == true ? null : fallback,
+    );
+  }
+}
+
+@visibleForTesting
+Future<void> reopenVideo(
+  Player player,
+  Media media,
+  PlayerState previous, {
+  required bool Function() current,
+  File? subtitleFile,
+}) async {
+  if (!current()) return;
+  await player.open(media, play: previous.playing);
+  if (!current()) return;
+  if (previous.rate != 1 && player.state.rate != previous.rate) {
+    await player.setRate(previous.rate);
+    if (!current()) return;
+  }
+  final audio = previous.track.audio;
+  if (audio.id != 'auto') {
+    await player.setAudioTrack(audio);
+    if (!current()) return;
+  }
+  final sub = previous.track.subtitle;
+  if (sub.id == 'auto') return;
+  // mpv assigns new numeric IDs to external tracks on each load.
+  final subtitle = subtitleFile == null
+      ? sub
+      : SubtitleTrack.uri(
+          subtitleFile.uri.toString(),
+          title: sub.title,
+          language: sub.language,
+        );
+  if (subtitle.uri || subtitle.data) {
+    // sub-add requires a loaded file.
+    for (var i = 0; i < 50; i++) {
+      if (player.state.tracks.video.any((t) => int.tryParse(t.id) != null)) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!current()) return;
+    }
+  }
+  await player.setSubtitleTrack(subtitle);
 }
