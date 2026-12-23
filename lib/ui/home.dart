@@ -67,6 +67,9 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
     if (changed) _syncHome();
   }
 
+  static PageFetcher _resumeFetcher(AppState app, Server server) =>
+      (offset, scope) => app.resumePage(server, offset, scope);
+
   void _syncHome() {
     final server = widget.server;
     if (server == null) return;
@@ -88,7 +91,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
     final preload = widget.topShelf != null && !isPageActive;
     final home = controller = HomeController(
       app.api(server),
-      resume: (offset, scope) => app.resumePage(server, offset, scope),
+      resume: _resumeFetcher(app, server),
       active: isPageActive || preload,
     )..addListener(update);
     unawaited(
@@ -441,6 +444,9 @@ class MediaSection extends StatefulWidget {
 }
 
 class _MediaSectionState extends State<MediaSection> {
+  // A lazy row can be rebuilt with the same pager. Keep its offset without
+  // letting the route's PageStorage bucket retain the pager and its media.
+  static final _scrollKeys = Expando<PageStorageKey<Object>>();
   final scroll = ScrollController();
   @override
   void initState() {
@@ -498,24 +504,20 @@ class _MediaSectionState extends State<MediaSection> {
     );
   }
 
-  Widget _heading(BuildContext context, bool tv) {
+  void _openSection() {
     final pager = widget.pager;
-    void openSection() => Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => BrowsePage(
-          server: widget.server,
-          title: widget.title,
-          isLatest: widget.isLatest,
-          params: widget.isFavorites
-              ? const {'Filters': 'IsFavorite'}
-              : const {},
-          fetch: pager.fetch,
-          pageSize: pager.batchSize,
-        ),
-      ),
+    final page = BrowsePage(
+      server: widget.server,
+      title: widget.title,
+      isLatest: widget.isLatest,
+      params: widget.isFavorites ? const {'Filters': 'IsFavorite'} : const {},
+      fetch: pager.fetch,
+      pageSize: pager.batchSize,
     );
+    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+  }
 
+  Widget _heading(BuildContext context, bool tv) {
     if (tv) {
       final theme = Theme.of(context);
       return Padding(
@@ -523,7 +525,7 @@ class _MediaSectionState extends State<MediaSection> {
         child: Semantics(
           header: true,
           child: TextButton(
-            onPressed: openSection,
+            onPressed: _openSection,
             style: TextButton.styleFrom(
               foregroundColor: theme.colorScheme.onSurface,
               textStyle: theme.textTheme.headlineSmall,
@@ -558,7 +560,7 @@ class _MediaSectionState extends State<MediaSection> {
             ),
           ),
           TextButton(
-            onPressed: openSection,
+            onPressed: _openSection,
             child: Text(
               context.tr('查看全部'),
               style: const TextStyle(fontSize: 12),
@@ -577,7 +579,7 @@ class _MediaSectionState extends State<MediaSection> {
         : (widget.landscape ? 235.0 : 130.0);
     return _horizontalShelf(
       tv: tv,
-      storageKey: PageStorageKey(pager),
+      storageKey: _scrollKeys[pager] ??= PageStorageKey(Object()),
       controller: scroll,
       cardHeight: mediaCardExtent(context, width, landscape: widget.landscape),
       itemCount: items.length + (pager.complete || pager.refreshing ? 0 : 1),

@@ -219,6 +219,10 @@ void main() {
     final row = find.byKey(const ValueKey('shows'));
     final state = tester.state(row);
     final pager = tester.widget<MediaSection>(row).pager;
+    final list = find.descendant(of: row, matching: find.byType(ListView));
+    final storageKey =
+        tester.widget<ListView>(list).key! as PageStorageKey<Object>;
+    expect(storageKey.value, isNot(same(pager)));
     final scroll = find.descendant(of: row, matching: find.byType(Scrollable));
     double offset() => tester.state<ScrollableState>(scroll).position.pixels;
     await tester.drag(scroll, const Offset(-380, 0));
@@ -228,9 +232,10 @@ void main() {
 
     final renamed = MediaItem({...shows.data, 'Name': 'Series'});
     api.onViews = (_) async => MediaPage([renamed, library], 2);
-    await tester
+    final refresh = tester
         .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-        .onRefresh();
+        .onRefresh;
+    await refresh();
     await tester.pumpAndSettle();
 
     expect(tester.state(row), same(state));
@@ -238,11 +243,26 @@ void main() {
     expect(sections()[3].pager, same(pager));
     expect(sections()[3].title, 'Latest Series');
     expect(sections().last.title, 'Latest 电影');
+    // Force the lazy list to dispose the row, then restore it from PageStorage.
+    tester.view.physicalSize = const Size(800, 300);
+    await tester.pumpAndSettle();
+    expect(state.mounted, isFalse);
+    tester.view.physicalSize = const Size(800, 2000);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListView>(list).key, storageKey);
+    expect(offset(), closeTo(before, 0.1));
     expect(
       api.calls
           .lastWhere((call) => call.params['ParentId'] == 'shows')
           .params['IncludeItemTypes'],
       'Series',
     );
+
+    final changed = MediaItem({...renamed.data, 'CollectionType': 'movies'});
+    api.onViews = (_) async => MediaPage([changed, library], 2);
+    await refresh();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListView>(list).key, isNot(storageKey));
+    expect(offset(), 0);
   });
 }

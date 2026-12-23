@@ -45,6 +45,45 @@ void main() {
   });
 
   test(
+    'only a changed library query replaces its pager and drops old heroes',
+    () async {
+      final api = FixtureApi();
+      var view = library;
+      api.onViews = (_) async => MediaPage([view, collection('other')], 2);
+      api.onQuery = (params, _) async => params['ParentId'] == view.id
+          ? MediaPage([media('movie')], 1)
+          : MediaPage([], 0);
+      final home = HomeController(api);
+      addTearDown(home.dispose);
+      await home.refresh();
+      final movies = home.rows[view.id]!;
+      final other = home.rows['other'];
+
+      view = MediaItem({...view.data, 'Type': 'Folder'});
+      await home.refresh();
+      expect(home.rows[view.id], same(movies));
+      expect(home.heroes.single.id, 'movie');
+
+      view = MediaItem({...view.data, 'CollectionType': 'tvshows'});
+      final pending = Completer<MediaPage>();
+      api.onQuery = (params, _) async =>
+          params['ParentId'] == view.id ? pending.future : MediaPage([], 0);
+      final refresh = home.refresh();
+      await drain();
+      expect(movies.disposed, isTrue);
+      expect(home.rows[view.id], isNot(same(movies)));
+      expect(home.rows['other'], same(other));
+      expect(home.heroes, isEmpty);
+      final query = api.calls.lastWhere((c) => c.params['ParentId'] == view.id);
+      expect(query.params['IncludeItemTypes'], 'Series');
+      expect(query.params['StartIndex'], 0);
+      pending.complete(MediaPage([media('series')], 1));
+      await refresh;
+      expect(home.heroes.single.id, 'series');
+    },
+  );
+
+  test(
     'a superseded favorites refill cannot change the shelf or heroes',
     () async {
       final api = FixtureApi();

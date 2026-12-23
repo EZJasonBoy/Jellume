@@ -21,9 +21,12 @@ enum HomeFeed implements HomeSection {
 }
 
 final class LatestInLibrary implements HomeSection {
-  LatestInLibrary(this.library) : key = library.id;
+  LatestInLibrary(this.library)
+    : key = library.id,
+      _itemTypes = libraryTypes(library);
 
   final MediaItem library;
+  final String _itemTypes;
   @override
   final String key;
 }
@@ -86,14 +89,15 @@ class HomeController extends ChangeNotifier {
   MediaPager _createPager(HomeSection section) => switch (section) {
     HomeFeed.resume => MediaPager(resume ?? api.resume),
     HomeFeed.next => MediaPager(api.nextUp),
-    HomeFeed.favorites => _queryPager(const {
+    HomeFeed.favorites => _queryPager(api, const {
       'Filters': 'IsFavorite',
       'IncludeItemTypes': 'Movie,Series,Episode',
     }),
     LatestInLibrary() => _libraryPager(section),
   };
 
-  MediaPager _queryPager(Json filters) => MediaPager(
+  // BrowsePage can reuse this fetcher beyond the lifetime of the home row.
+  static MediaPager _queryPager(MediaApi api, Json filters) => MediaPager(
     (offset, scope) => api.query({
       ...filters,
       'StartIndex': offset,
@@ -105,9 +109,9 @@ class HomeController extends ChangeNotifier {
   );
 
   MediaPager _libraryPager(LatestInLibrary section) {
-    final pager = _queryPager({
+    final pager = _queryPager(api, {
       'ParentId': section.key,
-      'IncludeItemTypes': libraryTypes(section.library),
+      'IncludeItemTypes': section._itemTypes,
     });
     // MediaPager only replaces its items on a content change. Loading and
     // error notifications leave the carousel snapshot intact.
@@ -155,6 +159,14 @@ class HomeController extends ChangeNotifier {
     ]) {
       final key = section.key;
       if (rows.containsKey(key)) continue;
+      final oldIndex = _shelfIndices[key];
+      final old = oldIndex == null ? null : _shelves[oldIndex];
+      if (section is LatestInLibrary &&
+          old is LatestInLibrary &&
+          old._itemTypes != section._itemTypes) {
+        previous.remove(key)?.dispose();
+        _heroes = null;
+      }
       rows[key] = previous[key] ?? _createPager(section);
       if (section != HomeFeed.resume) {
         indices[key] = shelves.length;
