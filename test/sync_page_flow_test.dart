@@ -254,7 +254,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('WebDAV'));
+      await tester.pumpAndSettle();
       expect(find.text('已取消同步'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(fields.at(2)).controller!.text,
+        'synthetic-password',
+      );
       expect(app.preferences.getKeys(), before);
       expect(app.preferences.getString('cloudBackup/provider'), 'webDav');
       await tester.tap(find.text('iCloud'));
@@ -315,6 +321,37 @@ void main() {
   });
 
   const old = (directory: 'https://dav.invalid/old', user: 'previous');
+  testWidgets(
+    'reselecting WebDAV on a reopened page follows the pending iCloud write',
+    (tester) async {
+      final prefs = _DelayedPreferences();
+      await _open(tester, (_) async => true, preferences: prefs);
+      await tester.tap(find.text('iCloud'));
+      await tester.pumpAndSettle();
+      expect(prefs.writes, hasLength(1));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, (_) async => true, preferences: prefs);
+      expect(_action(tester, 'WebDAV').icon, isNotNull);
+      await tester.tap(find.text('WebDAV'));
+      await tester.pumpAndSettle();
+      expect(prefs.writes, hasLength(1));
+
+      prefs.writes.single.complete(true);
+      await tester.pumpAndSettle();
+      expect(prefs.restart().provider, BackupProvider.iCloud);
+      expect(prefs.writes, hasLength(2));
+      prefs.writes.last.complete(true);
+      await tester.pumpAndSettle();
+      expect(prefs.restart().provider, BackupProvider.webDav);
+      expect(prefs.restart().location, old);
+
+      await tester.tap(find.text('WebDAV'));
+      await tester.pumpAndSettle();
+      expect(prefs.writes, hasLength(2));
+    },
+  );
+
   test('an incomplete WebDAV record cannot fall back to a legacy account', () {
     for (final raw in ['{', '{"directory":"https://dav.invalid/new"}']) {
       final prefs = _DelayedPreferences({'cloudBackup/location': raw});
@@ -531,6 +568,9 @@ void main() {
       expect(error, findsOneWidget);
       expect(calls, ['read']);
 
+      await tester.tap(find.text('iCloud'));
+      await tester.pumpAndSettle();
+      expect(error, findsOneWidget);
       await tester.tap(find.text('Preview and upload'));
       await tester.pumpAndSettle();
       expect(error, findsNothing);

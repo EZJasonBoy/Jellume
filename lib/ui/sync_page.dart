@@ -53,14 +53,18 @@ class _SyncOperation {
 
 class _SyncFeedback {
   _SyncFeedback(this.kind, String key, {this.failures = const {}})
-    : message = AppMessage(key).resolve;
-  _SyncFeedback.error(Object error)
+    : message = AppMessage(key).resolve,
+      selectionFailed = false;
+  _SyncFeedback.error(Object error, {this.selectionFailed = false})
     : kind = StatusKind.error,
-      message = ((strings) => readableError(error, strings)),
+      message = error is PersistenceError
+          ? AppMessage(error.message).resolve
+          : ((strings) => readableError(error, strings)),
       failures = const {};
 
   static final cancelled = _SyncFeedback(StatusKind.info, '已取消同步');
   final StatusKind kind;
+  final bool selectionFailed;
   final String Function(AppStrings) message;
   final Map<Server, Object> failures;
 }
@@ -231,12 +235,10 @@ class _SyncPageState extends State<SyncPage> {
     _SyncFeedback result;
     try {
       result = await previewAndApply(work);
+    } on Cancelled {
+      result = _SyncFeedback.cancelled;
     } catch (error) {
-      result = switch (error) {
-        Cancelled() => _SyncFeedback.cancelled,
-        PersistenceError() => _SyncFeedback(StatusKind.error, error.message),
-        _ => _SyncFeedback.error(error),
-      };
+      result = _SyncFeedback.error(error);
     }
     finish(work, result);
   }
@@ -424,23 +426,25 @@ class _SyncPageState extends State<SyncPage> {
 
   Future<void> selectProvider(BackupProvider item) async {
     if (busy || !available(item)) return;
-    final prefs = AppScope.read(context).preferences;
-    if (provider == item && prefs.backupLocation(providers).provider == item) {
-      return;
-    }
     final revision = ++_providerRevision;
-    setState(() {
-      if (provider == BackupProvider.webDav && provider != item) {
-        password.clear();
-      }
-      provider = item;
-      status = null;
-    });
+    final changed = provider != item;
+    if (changed || status?.selectionFailed == true) {
+      setState(() {
+        if (changed && provider == BackupProvider.webDav) password.clear();
+        provider = item;
+        status = null;
+      });
+    }
     try {
-      await prefs.saveBackupLocation(provider: item);
+      // A previous page may still be saving a different provider. Only the
+      // write queue can tell whether a reselection is redundant.
+      await AppScope.read(context).preferences
+          .saveBackupLocation(provider: item);
     } on PersistenceError catch (error) {
       if (mounted && revision == _providerRevision && provider == item) {
-        setState(() => status = _SyncFeedback(StatusKind.error, error.message));
+        setState(
+          () => status = _SyncFeedback.error(error, selectionFailed: true),
+        );
       }
     }
   }
