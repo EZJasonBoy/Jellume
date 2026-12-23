@@ -153,6 +153,26 @@ void main() {
     expect(queue.seasonEpisodes(next).single.id, 'ep-10');
   });
 
+  test('a partial episode lookup cannot promote its series to a season', () {
+    final first = _episode(1, season: 1, data: {'SeasonId': 's1'});
+    final second = _episode(2, data: {'SeasonId': 's2'});
+    final third = _episode(3, data: {'SeasonId': 's2'});
+    for (final series in [<String, dynamic>{}, {'SeriesId': null}]) {
+      final partial = MediaItem({
+        'Type': 'Episode',
+        'Id': second.id,
+        'ParentId': 'show',
+        ...series,
+      });
+      final queue = PlaybackQueue(FixtureApi(), first, [first, second, third]);
+      addTearDown(queue.dispose);
+      for (final playing in [partial, third, partial]) {
+        queue.select(playing);
+        expect(queue.seasonEpisodes(playing).map((e) => e.id), ['ep-2', 'ep-3']);
+      }
+    }
+  });
+
   test(
     'empty playback season fields keep the queue season and current progress',
     () {

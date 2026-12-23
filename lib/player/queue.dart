@@ -34,7 +34,15 @@ class PlaybackQueue extends ChangeNotifier {
   void _rememberSeason(MediaItem item) {
     if (!item.isEpisode || item is EpisodeWithSeasonHint) return;
     final season = item.seasonId;
-    if (season.isNotEmpty) _confirmedSeasons[item.id] = season;
+    if (season.isEmpty) return;
+    // A partial lookup can give just ParentId for an episode directly
+    // under its series. In that case only the index knows the series ID.
+    if (item.seriesId.isEmpty &&
+        season == item.parentId &&
+        items.any((entry) => entry.id == item.id && entry.seriesId == season)) {
+      return;
+    }
+    _confirmedSeasons[item.id] = season;
   }
 
   String _seasonOf(MediaItem item) =>
@@ -49,7 +57,11 @@ class PlaybackQueue extends ChangeNotifier {
     final indexed = items.where((item) => item.id == playing.id).firstOrNull;
     final current = indexed == null || identical(playing, indexed)
         ? playing
-        : MediaItem({...indexed.data, ...playing.data});
+        : MediaItem({
+            ...indexed.data,
+            ...playing.data,
+            if (playing.seriesId.isEmpty) 'SeriesId': indexed.seriesId,
+          });
     // The merged record may have no season, even when the queue knows it
     // from the series' season list. Prefer any actual ID or parent.
     final resolved = _seasonOf(current);
