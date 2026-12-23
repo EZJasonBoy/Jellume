@@ -72,8 +72,6 @@ class CarouselPageControl extends StatefulWidget {
 
 class _CarouselPageControlState extends State<CarouselPageControl> {
   static const _capsuleHeight = 26.0;
-  static const _capsuleHorizontalPadding = 12.0;
-  static const _minTouchExtent = 44.0;
 
   bool _pressed = false;
   bool _scrubbing = false;
@@ -84,9 +82,12 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
   bool get _canInteract =>
       widget.interactive && widget.onPageSelected != null && widget.count > 1;
 
-  bool get _canScrub =>
-      _canInteract &&
-      widget.backgroundStyle != PageControlBackgroundStyle.minimal;
+  bool get _minimal =>
+      widget.backgroundStyle == PageControlBackgroundStyle.minimal;
+
+  bool get _canScrub => _canInteract && !_minimal;
+
+  int get _selectedPage => _scrubbedPage ?? widget.currentPage;
 
   bool get _isInteracting => _pressed || _scrubbing;
 
@@ -94,7 +95,7 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
     PageControlBackgroundStyle.prominent => true,
     PageControlBackgroundStyle.minimal => false,
     PageControlBackgroundStyle.automatic =>
-      _pressed || _scrubbing || _hovered || _focused,
+      _isInteracting || _hovered || _focused,
   };
 
   void _setInteracting({bool? pressed, bool? scrubbing}) {
@@ -121,8 +122,7 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
   void _selectPage(int target, {required bool animated}) {
     if (widget.count <= 0) return;
     final clamped = target.clamp(0, widget.count - 1);
-    final current = _scrubbedPage ?? widget.currentPage;
-    if (clamped == current) return;
+    if (clamped == _selectedPage) return;
     if (!animated) _scrubbedPage = clamped;
     _triggerSelectionHaptic();
     widget.onPageSelected?.call(clamped, animated: animated);
@@ -146,15 +146,11 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
     }
   }
 
-  double _currentFractionalPage() {
+  double _currentFractionalPage({required bool reduceMotion}) {
     if (widget.count <= 1) return 0;
-    if (TvMode.usesLightweightRendering(context) ||
-        MediaQuery.disableAnimationsOf(context)) {
-      return widget.currentPage.toDouble().clamp(0, widget.count - 1);
-    }
     final controller = widget.controller;
-    if (controller != null &&
-        controller.hasClients &&
+    if (!reduceMotion &&
+        controller != null &&
         controller.positions.length == 1 &&
         controller.position.hasContentDimensions) {
       final page = controller.page;
@@ -165,99 +161,57 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
     return widget.currentPage.toDouble().clamp(0, widget.count - 1);
   }
 
-  _DotWindow _computeWindow(double maxWidth, double fractionalPage) {
-    final count = widget.count;
-    final horizontalChrome = widget.backgroundStyle ==
-            PageControlBackgroundStyle.minimal
-        ? 0.0
-        : _capsuleHorizontalPadding * 2;
-    final availableForDots = math.max(
-      widget.dotPitch,
-      (maxWidth.isFinite ? maxWidth : count * widget.dotPitch + horizontalChrome) -
-          horizontalChrome,
-    );
-    final maxVisible = math.max(
-      1,
-      math.min(count, (availableForDots / widget.dotPitch).floor()),
-    );
-    final visibleCount = math.min(count, maxVisible);
-    final trackWidth = visibleCount * widget.dotPitch;
-
-    double scrollOffset = 0;
-    if (count > visibleCount) {
-      final center = (visibleCount - 1) / 2;
-      scrollOffset = (fractionalPage - center).clamp(
-        0.0,
-        (count - visibleCount).toDouble(),
+  Widget _withGestures(_DotWindow window, Widget child) {
+    void tapUp(TapUpDetails details) {
+      _setInteracting(pressed: false);
+      if (!_canInteract) return;
+      _selectPage(
+        window.pageForTap(details, widget.currentPage),
+        animated: true,
       );
     }
-    return _DotWindow(
-      count: count,
-      visibleCount: visibleCount,
-      scrollOffset: scrollOffset,
-      trackWidth: trackWidth,
-      capsuleWidth: trackWidth + horizontalChrome,
-      pitch: widget.dotPitch,
-    );
-  }
 
-  void _handleTapUp(TapUpDetails details, _DotWindow window, double boxWidth) {
-    _setInteracting(pressed: false);
-    if (!_canInteract) return;
-    final ltr = Directionality.of(context) == TextDirection.ltr;
-    final trackLeft = (boxWidth - window.trackWidth) / 2;
-    final dx = details.localPosition.dx;
-
-    final isPrecisionPointer =
-        details.kind == PointerDeviceKind.mouse ||
-        details.kind == PointerDeviceKind.trackpad ||
-        details.kind == PointerDeviceKind.stylus;
-
-    if (isPrecisionPointer) {
-      final rel = dx - trackLeft;
-      final visualSlot = (rel / window.pitch).floor().clamp(
-        0,
-        window.visibleCount - 1,
+    void updateScrub(PositionedGestureDetails details) {
+      if (!_canScrub) return;
+      _selectPage(
+        window.pageForScrub(details.localPosition.dx),
+        animated: false,
       );
-      final orderedSlot = ltr ? visualSlot : (window.visibleCount - 1 - visualSlot);
-      final target = (window.scrollOffset + orderedSlot).round().clamp(
-        0,
-        widget.count - 1,
-      );
-      _selectPage(target, animated: true);
-      return;
     }
 
-    // Touch tap: step toward the leading or trailing side of the current dot.
-    final activeSlot = widget.currentPage - window.scrollOffset;
-    final visualActiveSlot = ltr
-        ? activeSlot
-        : (window.visibleCount - 1 - activeSlot);
-    final activeCenterX = trackLeft + (visualActiveSlot + 0.5) * window.pitch;
+    void startScrub(PositionedGestureDetails details) {
+      final before = _selectedPage;
+      _setInteracting(pressed: true, scrubbing: true);
+      updateScrub(details);
+      if (details is LongPressStartDetails && _selectedPage == before) {
+        _triggerSelectionHaptic();
+      }
+    }
 
-    final deltaFromActive = dx - activeCenterX;
-    final stepForward = deltaFromActive.abs() > 0.5
-        ? (ltr ? deltaFromActive > 0 : deltaFromActive < 0)
-        : (ltr ? dx >= boxWidth / 2 : dx <= boxWidth / 2);
+    void endScrub() => _setInteracting(pressed: false, scrubbing: false);
 
-    _selectPage(
-      widget.currentPage + (stepForward ? 1 : -1),
-      animated: true,
+    final canScrub = _canScrub;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTapDown: (_) => _setInteracting(pressed: true),
+        onTapCancel: () => _setInteracting(pressed: false),
+        onTapUp: tapUp,
+        onHorizontalDragStart: canScrub ? startScrub : null,
+        onHorizontalDragUpdate: canScrub ? updateScrub : null,
+        onHorizontalDragEnd: canScrub ? (_) => endScrub() : null,
+        onHorizontalDragCancel: canScrub ? endScrub : null,
+        onLongPressStart: canScrub ? startScrub : null,
+        onLongPressMoveUpdate: canScrub ? updateScrub : null,
+        onLongPressEnd: canScrub ? (_) => endScrub() : null,
+        onLongPressCancel: canScrub ? endScrub : null,
+        child: child,
+      ),
     );
-  }
-
-  void _scrubAt(double localDx, _DotWindow window, double boxWidth) {
-    if (!_canScrub) return;
-    final ltr = Directionality.of(context) == TextDirection.ltr;
-    final trackLeft = (boxWidth - window.trackWidth) / 2;
-    final usableWidth = math.max(window.pitch, window.trackWidth);
-    final rawFraction = ((localDx - trackLeft) / usableWidth).clamp(0.0, 1.0);
-    final fraction = ltr ? rawFraction : 1.0 - rawFraction;
-    final target = (fraction * (widget.count - 1)).round().clamp(
-      0,
-      widget.count - 1,
-    );
-    _selectPage(target, animated: false);
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -288,161 +242,90 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (widget.count <= 0) return const SizedBox.shrink();
-
-    final dark = Theme.of(context).brightness == Brightness.dark;
+  Widget _buildTrack(BuildContext context, BoxConstraints constraints) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final reduceMotion =
         TvMode.usesLightweightRendering(context) ||
         MediaQuery.disableAnimationsOf(context);
     final ltr = Directionality.of(context) == TextDirection.ltr;
-
-    final resolvedActive =
+    final activeColor =
         widget.activeColor ??
         _resolveDynamic(
           CupertinoColors.label,
           dark: dark,
           highContrast: highContrast,
         );
-    final resolvedInactive =
+    final inactiveColor =
         widget.inactiveColor ??
-        resolvedActive.withValues(alpha: highContrast ? .65 : .42);
+        activeColor.withValues(alpha: highContrast ? .65 : .42);
+    final activeDiameter = highContrast ? widget.dotSize + 0.5 : widget.dotSize;
+    final visualHeight = _minimal
+        ? math.max(activeDiameter, 12.0)
+        : _capsuleHeight;
 
-    final activeDiameter = highContrast
-        ? widget.dotSize + 0.5
-        : widget.dotSize;
-    final inactiveDiameter = widget.inactiveDotSize;
-
-    final localizations = MaterialLocalizations.of(context);
-    final safeIndex = widget.currentPage.clamp(0, widget.count - 1);
-    final label = localizations.tabLabel(
-      tabIndex: safeIndex + 1,
-      tabCount: widget.count,
-    );
-
-    final listenable = widget.controller;
-
-    Widget buildTrack(double maxWidth) {
-      Widget paintDots(BuildContext context, Widget? _) {
-        final fractionalPage = _currentFractionalPage();
-        final window = _computeWindow(maxWidth, fractionalPage);
-        final minimal =
-            widget.backgroundStyle == PageControlBackgroundStyle.minimal;
-        final visualHeight = minimal
-            ? math.max(activeDiameter, 12.0)
-            : _capsuleHeight;
-
-        final dotsPainter = RepaintBoundary(
-          child: CustomPaint(
-            size: Size(window.trackWidth, visualHeight),
-            painter: _PageControlDotsPainter(
-              window: window,
-              fractionalPage: fractionalPage,
-              activeColor: resolvedActive,
-              inactiveColor: resolvedInactive,
-              activeDiameter: activeDiameter,
-              inactiveDiameter: inactiveDiameter,
-              ltr: ltr,
-            ),
+    Widget buildFrame(BuildContext context, Widget? _) {
+      final window = _DotWindow(
+        count: widget.count,
+        pitch: widget.dotPitch,
+        maxWidth: constraints.maxWidth,
+        minimal: _minimal,
+        ltr: ltr,
+        fractionalPage: _currentFractionalPage(reduceMotion: reduceMotion),
+      );
+      Widget visual = RepaintBoundary(
+        child: CustomPaint(
+          size: Size(window.trackWidth, visualHeight),
+          painter: _PageControlDotsPainter(
+            window: window,
+            activeColor: activeColor,
+            inactiveColor: inactiveColor,
+            activeDiameter: activeDiameter,
+            inactiveDiameter: widget.inactiveDotSize,
           ),
-        );
-
-        Widget visual = dotsPainter;
-        if (!minimal) {
-          visual = _CapsuleBackdrop(
-            visible: _showCapsule,
-            active: _isInteracting,
-            focused: _focused,
-            dark: dark,
-            highContrast: highContrast,
-            reduceMotion: reduceMotion,
-            width: window.capsuleWidth,
-            height: _capsuleHeight,
-            focusColor: Theme.of(context).colorScheme.primary,
-            child: Center(child: dotsPainter),
-          );
-        }
-
-        if (!_canInteract) {
-          return SizedBox(
-            width: minimal ? window.trackWidth : window.capsuleWidth,
-            height: visualHeight,
-            child: Center(child: visual),
-          );
-        }
-
-        final hitWidth = math.max(window.capsuleWidth, _minTouchExtent);
-        return MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onTapDown: (_) => _setInteracting(pressed: true),
-            onTapCancel: () => _setInteracting(pressed: false),
-            onTapUp: (details) => _handleTapUp(details, window, hitWidth),
-            onHorizontalDragStart: _canScrub
-                ? (details) {
-                    _setInteracting(pressed: true, scrubbing: true);
-                    _scrubAt(details.localPosition.dx, window, hitWidth);
-                  }
-                : null,
-            onHorizontalDragUpdate: _canScrub
-                ? (details) =>
-                      _scrubAt(details.localPosition.dx, window, hitWidth)
-                : null,
-            onHorizontalDragEnd: _canScrub
-                ? (_) => _setInteracting(pressed: false, scrubbing: false)
-                : null,
-            onHorizontalDragCancel: _canScrub
-                ? () => _setInteracting(pressed: false, scrubbing: false)
-                : null,
-            onLongPressStart: _canScrub
-                ? (details) {
-                    final before = _scrubbedPage ?? widget.currentPage;
-                    _setInteracting(pressed: true, scrubbing: true);
-                    _scrubAt(details.localPosition.dx, window, hitWidth);
-                    if ((_scrubbedPage ?? widget.currentPage) == before) {
-                      _triggerSelectionHaptic();
-                    }
-                  }
-                : null,
-            onLongPressMoveUpdate: _canScrub
-                ? (details) =>
-                      _scrubAt(details.localPosition.dx, window, hitWidth)
-                : null,
-            onLongPressEnd: _canScrub
-                ? (_) => _setInteracting(pressed: false, scrubbing: false)
-                : null,
-            onLongPressCancel: _canScrub
-                ? () => _setInteracting(pressed: false, scrubbing: false)
-                : null,
-            child: SizedBox(
-              width: hitWidth,
-              height: _minTouchExtent,
-              child: Center(child: visual),
-            ),
-          ),
+        ),
+      );
+      if (!_minimal) {
+        visual = _CapsuleBackdrop(
+          visible: _showCapsule,
+          active: _isInteracting,
+          focused: _focused,
+          dark: dark,
+          highContrast: highContrast,
+          reduceMotion: reduceMotion,
+          width: window.capsuleWidth,
+          height: visualHeight,
+          focusColor: theme.colorScheme.primary,
+          child: Center(child: visual),
         );
       }
 
-      if (listenable == null) {
-        return paintDots(context, null);
-      }
-      return AnimatedBuilder(animation: listenable, builder: paintDots);
+      final interactive = _canInteract;
+      final box = SizedBox(
+        width: interactive ? window.hitWidth : window.capsuleWidth,
+        height: interactive ? _DotWindow.minTouchExtent : visualHeight,
+        child: Center(child: visual),
+      );
+      return interactive ? _withGestures(window, box) : box;
     }
 
-    Widget control = LayoutBuilder(
-      builder: (context, constraints) => Center(
-        widthFactor: 1,
-        child: buildTrack(constraints.maxWidth),
-      ),
+    final controller = widget.controller;
+    return Center(
+      widthFactor: 1,
+      child: controller == null
+          ? buildFrame(context, null)
+          : AnimatedBuilder(animation: controller, builder: buildFrame),
     );
+  }
 
-    if (_canInteract) {
+  @override
+  Widget build(BuildContext context) {
+    if (widget.count <= 0) return const SizedBox.shrink();
+
+    final interactive = _canInteract;
+    Widget control = LayoutBuilder(builder: _buildTrack);
+    if (interactive) {
       control = Focus(
         onFocusChange: (focused) => setState(() => _focused = focused),
         onKeyEvent: _handleKeyEvent,
@@ -450,16 +333,15 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
       );
     }
 
-    final canStepBack = _canInteract && safeIndex > 0;
-    final canStepForward = _canInteract && safeIndex < widget.count - 1;
-
+    final safeIndex = widget.currentPage.clamp(0, widget.count - 1);
     return Semantics(
       container: true,
-      label: label,
-      onIncrease: canStepForward
+      label: MaterialLocalizations.of(context)
+          .tabLabel(tabIndex: safeIndex + 1, tabCount: widget.count),
+      onIncrease: interactive && safeIndex < widget.count - 1
           ? () => _selectPage(safeIndex + 1, animated: true)
           : null,
-      onDecrease: canStepBack
+      onDecrease: interactive && safeIndex > 0
           ? () => _selectPage(safeIndex - 1, animated: true)
           : null,
       child: control,
@@ -468,21 +350,89 @@ class _CarouselPageControlState extends State<CarouselPageControl> {
 }
 
 class _DotWindow {
-  const _DotWindow({
+  static const _capsuleHorizontalPadding = 12.0;
+  static const minTouchExtent = 44.0;
+
+  factory _DotWindow({
+    required int count,
+    required double pitch,
+    required double maxWidth,
+    required bool minimal,
+    required bool ltr,
+    required double fractionalPage,
+  }) {
+    final padding = minimal ? 0.0 : _capsuleHorizontalPadding * 2;
+    final width = maxWidth.isFinite ? maxWidth : count * pitch + padding;
+    final available = math.max(pitch, width - padding);
+    final visibleCount = (available / pitch).floor().clamp(1, count);
+    final center = (visibleCount - 1) / 2;
+    return _DotWindow._(
+      count: count,
+      pitch: pitch,
+      ltr: ltr,
+      fractionalPage: fractionalPage,
+      visibleCount: visibleCount,
+      scrollOffset: (fractionalPage - center).clamp(
+        0.0,
+        (count - visibleCount).toDouble(),
+      ),
+      padding: padding,
+    );
+  }
+
+  const _DotWindow._({
     required this.count,
+    required this.pitch,
+    required this.ltr,
+    required this.fractionalPage,
     required this.visibleCount,
     required this.scrollOffset,
-    required this.trackWidth,
-    required this.capsuleWidth,
-    required this.pitch,
+    required this.padding,
   });
 
   final int count;
+  final double pitch;
+  final bool ltr;
+  final double fractionalPage;
   final int visibleCount;
   final double scrollOffset;
-  final double trackWidth;
-  final double capsuleWidth;
-  final double pitch;
+  final double padding;
+
+  double get trackWidth => visibleCount * pitch;
+  double get capsuleWidth => trackWidth + padding;
+  double get hitWidth => math.max(capsuleWidth, minTouchExtent);
+  double get _trackLeft => (hitWidth - trackWidth) / 2;
+
+  double _mirrorForRtl(double slot) => ltr ? slot : visibleCount - 1 - slot;
+
+  double centerOfSlot(double slot) => (_mirrorForRtl(slot) + 0.5) * pitch;
+
+  int pageForTap(TapUpDetails details, int currentPage) {
+    final dx = details.localPosition.dx;
+    if (details.kind == PointerDeviceKind.mouse ||
+        details.kind == PointerDeviceKind.trackpad ||
+        details.kind == PointerDeviceKind.stylus) {
+      final slot = ((dx - _trackLeft) / pitch).floor().clamp(
+        0,
+        visibleCount - 1,
+      );
+      return (scrollOffset + _mirrorForRtl(slot.toDouble())).round();
+    }
+
+    // Touch taps step once relative to the active dot.
+    final activeCenter = _trackLeft + centerOfSlot(currentPage - scrollOffset);
+    final delta = dx - activeCenter;
+    final forward = delta.abs() > 0.5
+        ? (ltr ? delta > 0 : delta < 0)
+        : (ltr ? dx >= hitWidth / 2 : dx <= hitWidth / 2);
+    return currentPage + (forward ? 1 : -1);
+  }
+
+  // Scrubbing spans all pages even when only a few dots fit.
+  int pageForScrub(double dx) {
+    final fraction = ((dx - _trackLeft) / trackWidth).clamp(0.0, 1.0);
+    return ((ltr ? fraction : 1.0 - fraction) * (count - 1)).round();
+  }
 }
 
 Color _resolveDynamic(
@@ -603,21 +553,17 @@ class _CapsuleBackdrop extends StatelessWidget {
 class _PageControlDotsPainter extends CustomPainter {
   const _PageControlDotsPainter({
     required this.window,
-    required this.fractionalPage,
     required this.activeColor,
     required this.inactiveColor,
     required this.activeDiameter,
     required this.inactiveDiameter,
-    required this.ltr,
   });
 
   final _DotWindow window;
-  final double fractionalPage;
   final Color activeColor;
   final Color inactiveColor;
   final double activeDiameter;
   final double inactiveDiameter;
-  final bool ltr;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -634,10 +580,11 @@ class _PageControlDotsPainter extends CustomPainter {
       final slot = i - window.scrollOffset;
       if (slot < -0.5 || slot > window.visibleCount - 0.5) continue;
 
-      final visualSlot = ltr ? slot : (window.visibleCount - 1 - slot);
-      final cx = (visualSlot + 0.5) * window.pitch;
-
-      final activeWeight = (1.0 - (i - fractionalPage).abs()).clamp(0.0, 1.0);
+      final cx = window.centerOfSlot(slot);
+      final activeWeight = (1.0 - (i - window.fractionalPage).abs()).clamp(
+        0.0,
+        1.0,
+      );
       final baseDiameter = ui.lerpDouble(
         inactiveDiameter,
         activeDiameter,
@@ -679,10 +626,10 @@ class _PageControlDotsPainter extends CustomPainter {
       old.window.visibleCount != window.visibleCount ||
       old.window.scrollOffset != window.scrollOffset ||
       old.window.trackWidth != window.trackWidth ||
-      old.fractionalPage != fractionalPage ||
+      old.window.fractionalPage != window.fractionalPage ||
+      old.window.ltr != window.ltr ||
       old.activeColor != activeColor ||
       old.inactiveColor != inactiveColor ||
       old.activeDiameter != activeDiameter ||
-      old.inactiveDiameter != inactiveDiameter ||
-      old.ltr != ltr;
+      old.inactiveDiameter != inactiveDiameter;
 }
