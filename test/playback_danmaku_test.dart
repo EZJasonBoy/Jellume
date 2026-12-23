@@ -369,6 +369,11 @@ void main() {
       await controller.importFile(() async => null, menuCurrent: () => true);
       expect(api.requests.single.scope.cancelled, isFalse);
       await controller.importFile(
+        () async => utf8.encode('{}'),
+        menuCurrent: () => true,
+      );
+      expect(api.requests.single.scope.cancelled, isFalse);
+      await controller.importFile(
         () async => utf8.encode('[{"p":"1,1,1","m":"local"}]'),
         menuCurrent: () => true,
       );
@@ -400,6 +405,36 @@ void main() {
       expect(app.flag('danmakuEnabled'), isFalse);
     },
   );
+
+  test('a second picker survives the first file finishing its parse', () async {
+    final first = controller.importFile(
+      () async => utf8.encode(_xml),
+      menuCurrent: () => true,
+    );
+    // Let the first picker return and begin parsing in its isolate.
+    await Future<void>.value();
+    final picker = Completer<Uint8List?>();
+    final second = controller.importFile(
+      () => picker.future,
+      menuCurrent: () => true,
+    );
+    await first;
+    expect(controller.comments.single.text, 'server');
+    picker.complete(utf8.encode('[{"p":"1,1,1","m":"second"}]'));
+    await second;
+    expect(controller.comments.single.text, 'second');
+    expect(controller.error, isNull);
+  });
+
+  test('back-to-back selections commit only the newer parse', () async {
+    Future<void> pick(String text) => controller.importFile(
+      () async => utf8.encode(_xml.replaceFirst('server', text)),
+      menuCurrent: () => true,
+    );
+    await Future.wait([pick('first'), pick('second')]);
+    expect(controller.comments.single.text, 'second');
+    expect(trackChanges, 1);
+  });
 
   for (final appleTv in [false, true]) {
     testWidgets('live source menu keeps remote focus (Apple TV $appleTv)', (
@@ -468,10 +503,21 @@ void main() {
       reply.complete(_search);
       await tester.pumpAndSettle();
       expect(focused('搜索自定义 API 来源'), isTrue);
+      final refresh = Completer<String>();
+      respond = (_) => refresh.future;
+      await press(LogicalKeyboardKey.select);
       if (!appleTv) await press(LogicalKeyboardKey.arrowDown);
       await press(LogicalKeyboardKey.arrowDown);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(focused('Pilot'), isTrue);
+      final focus = FocusManager.instance.primaryFocus;
+      const extra = '{"episodeId":8,"episodeTitle":"Extra"}';
+      refresh.complete(
+        _search.replaceFirst(_episode, '$extra,$_episode,$_episode'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Pilot'), findsNWidgets(2));
+      expect(FocusManager.instance.primaryFocus, same(focus));
       final download = Completer<String>();
       respond = (_) => download.future;
       await press(LogicalKeyboardKey.select);

@@ -35,6 +35,14 @@ class DanmakuMenu extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final selected = controller.selectedChoice;
+        final occurrences = <String, int>{};
+        Key choiceKey(Json choice) {
+          final id = string(choice['id']);
+          final index = occurrences[id] ?? 0;
+          occurrences[id] = index + 1;
+          return ValueKey((id, index));
+        }
+
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -84,7 +92,7 @@ class DanmakuMenu extends StatelessWidget {
               ),
             for (final choice in controller.choices)
               ListTile(
-                key: ObjectKey(choice),
+                key: choiceKey(choice),
                 title: Text(string(choice['episode'])),
                 subtitle: Text(string(choice['title'])),
                 trailing: choice['id'] == selected?['id']

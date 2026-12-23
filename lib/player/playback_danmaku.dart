@@ -27,6 +27,7 @@ class PlaybackDanmaku extends ChangeNotifier {
   String? _approvedAddress;
   DanmakuService? _service;
   RequestScope _scope = RequestScope();
+  int _nextRequest = 0, _lastSelection = 0;
 
   List<DanmakuComment> comments = const [];
   List<Json> choices = const [];
@@ -63,6 +64,7 @@ class PlaybackDanmaku extends ChangeNotifier {
   // Only switch once the replacement player has taken ownership. HTTP
   // consent for the same address lasts for the lifetime of the player page.
   void select(MediaItem item) {
+    _lastSelection = ++_nextRequest;
     _replaceWork(newItem: true);
     _item = item;
     choices = const [];
@@ -85,6 +87,7 @@ class PlaybackDanmaku extends ChangeNotifier {
 
   Future<void> load({Json? choice, bool search = false}) async {
     if (!_current(_scope) || !canStart()) return;
+    _lastSelection = ++_nextRequest;
     final work = _replaceWork();
     final source = search || choice != null ? null : _app.text('danmakuSource');
     final base = source == 'server' ? null : _app.text('danmakuApiUrl');
@@ -158,16 +161,22 @@ class PlaybackDanmaku extends ChangeNotifier {
     Future<Uint8List?> Function() pick, {
     required bool Function() menuCurrent,
   }) async {
-    var owner = _scope;
-    bool current() => _current(owner) && canStart() && menuCurrent();
+    // Opening the picker reserves an order but cancellation changes nothing.
+    final request = ++_nextRequest;
+    bool current() =>
+        request >= _lastSelection &&
+        _current(_scope) &&
+        canStart() &&
+        menuCurrent();
     if (!current()) return;
     try {
       final bytes = await pick();
       if (bytes == null || !current()) return;
+      // Supersede older files now. Keep the network load until parsing succeeds.
+      _lastSelection = request;
       final parsed = await parseDanmakuFile(bytes);
       if (!current()) return;
-      // Cancelling the picker must leave a pending network load alone.
-      owner = _replaceWork();
+      _replaceWork();
       _setTrack(parsed);
       notifyListeners();
       await _app.setSetting('danmakuEnabled', true);
