@@ -789,16 +789,12 @@ class PlaybackSession extends ChangeNotifier {
     return write?.generation == _generation ? write?.pending : null;
   }
 
-  Future<bool> _switchTvAudio(
-    int index,
-    int revision, {
-    bool restoring = false,
-  }) async {
+  Future<bool> _switchTvAudio(int index, int revision) async {
     // An unconfirmed write can still change the decoder, even when the user
     // has already switched back to the last confirmed index.
     final generation = _generation;
     final previous = _pendingTvAudio;
-    if (!restoring && previous == null && _tvAudioIndex == index) return true;
+    if (previous == null && _tvAudioIndex == index) return true;
     bool current() =>
         generation == _generation &&
         revision == _audioChoiceRevision &&
@@ -810,7 +806,6 @@ class PlaybackSession extends ChangeNotifier {
       try {
         final option = _tvAudioOption(index);
         if (option == null) return false;
-        if (restoring && player.state.track.audio.id == option.id) return true;
         await player.setAudioTrack(option);
         return true;
       } catch (_) {
@@ -822,15 +817,7 @@ class PlaybackSession extends ChangeNotifier {
     _tvAudioWrite = (generation: generation, pending: pending);
     final applied = await pending;
     if (identical(_tvAudioWrite?.pending, pending)) _tvAudioWrite = null;
-    // A retired local decoder may publish its track after the next open.
-    // Repair only an idle player, without reporting or reopening the media.
-    if (applied && generation != _generation && ready && _sameAccount) {
-      final confirmed = _tvAudioIndex;
-      if (confirmed != null && _pendingTvAudio == null) {
-        await _switchTvAudio(confirmed, _audioChoiceRevision, restoring: true);
-      }
-    }
-    if (restoring || !current()) return false;
+    if (!current()) return false;
     if (applied) {
       _tvAudioIndex = index;
       reportProgress();

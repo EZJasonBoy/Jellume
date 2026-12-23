@@ -59,12 +59,14 @@ class _Player extends AppleTvPlayer {
   final releaseAudio = Completer<void>();
   final audioWrites = <String>[];
   String? failAudioOnce;
+  int _decoder = 0;
 
   @override
   Future<Json?> capabilities() async => null;
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
+    _decoder++;
     localAudioTracks.addAll(const {
       1: AudioTrack('1', 'English', 'eng'),
       3: AudioTrack('2', 'Japanese', 'jpn'),
@@ -75,6 +77,7 @@ class _Player extends AppleTvPlayer {
 
   @override
   Future<void> setAudioTrack(AudioTrack track) async {
+    final decoder = _decoder;
     audioWrites.add(track.id);
     if (track.id == '2' && !switchingAudio.isCompleted) {
       switchingAudio.complete();
@@ -84,7 +87,11 @@ class _Player extends AppleTvPlayer {
       failAudioOnce = null;
       throw const FormatException('Audio switch failed');
     }
-    state = state.copyWith(track: state.track.copyWith(audio: track));
+    // Mirror AppleTvPlayer's decoder ownership check, exercised separately
+    // with the real adapter in apple_tv_track_lifecycle_test.dart.
+    if (_decoder == decoder) {
+      state = state.copyWith(track: state.track.copyWith(audio: track));
+    }
   }
 
   void publishSubtitle() {
@@ -182,6 +189,28 @@ void main() {
     });
   }
 
+  test('switching away and back invalidates queued TV choices', () async {
+    await season.saveSubtitle(null);
+    await session.open();
+    await session.selectAudio(session.audioTracks.first);
+    final first = session.selectAudio(session.audioTracks[1]);
+    await player.switchingAudio.future;
+    final latest = session.selectAudio(session.audioTracks.last);
+    final other = Server.fromJson({...fixtureServer.toJson(), 'id': 'other'});
+    app.servers = [fixtureServer, other];
+    await app.select(other);
+    await app.select(fixtureServer);
+    await drain();
+    expect(session.error, isA<Cancelled>());
+    await session.retry();
+    expect(session.ready, isTrue);
+    expectAudio('1', 1, 'eng');
+    player.releaseAudio.complete();
+    await Future.wait([first, latest]);
+    expect(player.audioWrites, ['1', '2', '1']);
+    expectAudio('1', 1, 'eng');
+  });
+
   test('stop discards queued TV audio and a late native failure', () async {
     await season.saveSubtitle(null);
     await session.open();
@@ -213,8 +242,10 @@ void main() {
           .timeout(const Duration(seconds: 3));
       expectAudio('3', 4, 'chi');
 
+      final writes = [...player.audioWrites];
       player.releaseAudio.complete();
       await old;
+      expect(player.audioWrites, writes);
       expect(session.mediaGeneration, reopened);
       expectAudio('3', 4, 'chi');
     },
