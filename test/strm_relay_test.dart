@@ -518,4 +518,67 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 25));
     expect(calls.map((r) => r.uri.path), ['/strm']);
   });
+
+  test(
+    'HTTPS Emby follows HTTP STRM direct link and cross-origin HTTP 302 without credentials',
+    () async {
+      final httpsApi = MediaApi(
+        Server.fromJson({
+          'address': 'https://emby.example.org:8443/emby',
+          'userId': 'user',
+          'protocol': 'emby',
+          'id': 'https-emby',
+          'deviceId': 'mobile-device',
+          'token': 'login-token',
+        }),
+        identity: ClientIdentity(
+          (key) => key == customUserAgentSetting ? agent : null,
+        ),
+      );
+      addTearDown(httpsApi.close);
+      const strmSource = <String, dynamic>{
+        'Id': 'version-http',
+        'Protocol': 'Http',
+        'IsRemote': true,
+        'SupportsDirectPlay': true,
+        'Container': 'mp4',
+        'Path':
+            'http://strm.example.org:8080/d/sample.mp4?file=%C8%CB&api_key=login-token',
+      };
+      handler = (request) {
+        if (request.uri.path == '/d/sample.mp4') {
+          request.response.statusCode = 302;
+          request.response.headers.set(
+            'location',
+            'http://cdn.example.org/file.mp4?sig=ok&token=login-token',
+          );
+        } else {
+          _send(request);
+        }
+      };
+      final relay = MediaRelay.local(
+        httpsApi,
+        originalPlaybackUri(httpsApi, 'film', strmSource, 'play-session'),
+        strmSource,
+        strm: StrmPlayback.select(httpsApi, strmSource, _auto),
+      );
+      addTearDown(relay.close);
+      final response = await http.get(
+        await relay.open(),
+        headers: {'Range': 'bytes=0-127'},
+      );
+      expect(response.statusCode, 206);
+      expect(response.bodyBytes, _file.sublist(0, 128));
+      expect(relay.strmRoute, StrmRoute.direct);
+      expect(relay.strmFailure, isNull);
+      expect(calls.map((r) => r.uri.path), ['/d/sample.mp4', '/file.mp4']);
+      expect(calls.first.uri.query, 'file=%C8%CB');
+      expect(calls.last.uri.query, 'sig=ok');
+      for (final req in calls) {
+        expect(req.headers.value('x-emby-token'), isNull);
+        expect(req.headers.value('authorization'), isNull);
+        expect(req.headers.value('user-agent'), 'Fixture/1');
+      }
+    },
+  );
 }

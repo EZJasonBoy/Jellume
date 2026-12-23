@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/player/media_relay.dart';
 
 void main() {
@@ -249,6 +250,63 @@ void main() {
         HttpStatus.badGateway,
       );
       expect((await fetchPath('/playlist')).statusCode, HttpStatus.badGateway);
+    },
+  );
+
+  test(
+    'server route follows cross-origin public HTTP 302 for original media without credentials',
+    () async {
+      final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        AppNetwork.configure(NetworkProxy.off);
+        await proxy.close(force: true);
+      });
+      AppNetwork.configure(
+        NetworkProxy.tryParse('http://127.0.0.1:${proxy.port}', enabled: true)!,
+      );
+      String? cdnToken;
+      String? cdnHost;
+      proxy.listen((req) async {
+        if (req.uri.path == '/emby/Videos/1/stream') {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(
+            HttpHeaders.locationHeader,
+            'http://cdn.example.org:8080/direct/video.mp4?api_key=secret-token&k=v',
+          );
+        } else {
+          cdnHost = req.headers.value(HttpHeaders.hostHeader);
+          cdnToken = req.headers.value('x-emby-token');
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set('content-type', 'video/mp4');
+          req.response.headers.set('content-range', 'bytes 0-3/4');
+          req.response.contentLength = 4;
+          req.response.add([1, 2, 3, 4]);
+        }
+        await req.response.close();
+      });
+      final api = MediaApi(
+        Server.fromJson({
+          'id': 'test',
+          'address': 'http://192.168.1.27/emby',
+          'protocol': 'emby',
+          'token': 'secret-token',
+        }),
+      );
+      addTearDown(api.close);
+      final relay = MediaRelay.local(
+        api,
+        api.url('/Videos/1/stream', {'Static': true, 'api_key': 'secret-token'}),
+        {'Container': 'mp4'},
+      );
+      addTearDown(relay.close);
+      final response = await http.get(
+        await relay.open(),
+        headers: {'Range': 'bytes=0-3'},
+      );
+      expect(response.statusCode, HttpStatus.partialContent);
+      expect(response.bodyBytes, [1, 2, 3, 4]);
+      expect(cdnHost, 'cdn.example.org:8080');
+      expect(cdnToken, isNull);
     },
   );
 }

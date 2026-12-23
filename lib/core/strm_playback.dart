@@ -129,11 +129,9 @@ class StrmPlayback {
         uri.port > 65535 ||
         uri.hasFragment ||
         uri.path.toLowerCase().endsWith('.strm') ||
-        _playlist.hasMatch(uri.path) ||
-        (uri.scheme == 'http' && (from ?? api.base).scheme == 'https')) {
+        _playlist.hasMatch(uri.path)) {
       throw denied;
     }
-    checkHttpPolicy(uri);
     final ip = InternetAddress.tryParse(uri.host);
     if (ip == null) {
       if (!_domain.hasMatch(uri.host) ||
@@ -146,27 +144,41 @@ class StrmPlayback {
           ].any(uri.host.endsWith)) {
         throw denied;
       }
-    } else if (!allowedAddress(api.base, uri, ip)) {
+    } else if (!allowedAddress(api.base, uri, ip) ||
+        (isAllowedHttpHost(ip.address) &&
+            from != null &&
+            from.host != api.base.host)) {
       throw denied;
     }
     return api.mediaResourceTarget(uri, authenticate: false);
   }
 
-  static bool allowedAddress(Uri server, Uri target, InternetAddress address) {
+  static bool allowedAddress(
+    Uri server,
+    Uri target,
+    InternetAddress address, {
+    bool resolved = false,
+  }) {
     if (address.isLinkLocal || address.isLoopback || address.isMulticast) {
       return false;
     }
     if (isAllowedHttpHost(address.address)) {
-      return target.host == server.host && target.host == address.address;
+      return target.host == server.host &&
+          (resolved || target.host == address.address);
     }
     final bytes = address.rawAddress;
     if (bytes.length == 16) {
       // Global unicast only. In particular exclude IPv4-mapped addresses.
       return bytes.first & 0xe0 == 0x20;
     }
+    final isFakeIp = bytes.first == 198 && (bytes[1] == 18 || bytes[1] == 19);
+    if (isFakeIp) {
+      // System TUN proxies (e.g. Surge, Clash) map validated hostnames to
+      // 198.18.0.0/15 Fake IPs. Still reject literal 198.18/15 URLs.
+      return resolved && InternetAddress.tryParse(target.host) == null;
+    }
     return bytes.first != 0 &&
         bytes.first < 224 &&
-        !(bytes.first == 100 && bytes[1] >= 64 && bytes[1] <= 127) &&
-        !(bytes.first == 198 && (bytes[1] == 18 || bytes[1] == 19));
+        !(bytes.first == 100 && bytes[1] >= 64 && bytes[1] <= 127);
   }
 }

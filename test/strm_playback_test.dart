@@ -146,8 +146,22 @@ void main() {
       StrmPlayback.target(api, '$_address/asset?Token=login%2Dvalue&k=v').query,
       'k=v',
     );
+    expect(
+      StrmPlayback.target(
+        api,
+        'http://cdn.example.org:8080/d/item.mp4?f=%C8%CB&api_key=login-value&k=v',
+      ).query,
+      'f=%C8%CB&k=v',
+    );
+    expect(
+      StrmPlayback.target(
+        api,
+        'http://cdn.example.org/media?sig=1',
+        from: start,
+      ).scheme,
+      'http',
+    );
     for (final raw in [
-      'http://cdn.example.org/media',
       'https://name:pw@source.example.org/file',
       'https://@source.example.org/file',
       'https://%31%32%37.0.0.1/file',
@@ -162,6 +176,9 @@ void main() {
       'https://[fd00::1]/file',
       'https://192.168.1.9/file',
       'https://10.0.0.1/file',
+      'http://198.18.0.2/file',
+      'https://198.18.0.2/file',
+      'https://100.64.0.1/file',
       'https://223.1.1.1:0/file',
       'https://2130706433/file',
       'https://metadata.google.internal/file',
@@ -198,6 +215,59 @@ void main() {
     expect(
       StrmPlayback.allowedAddress(api.base, start, InternetAddress('10.1.1.1')),
       isFalse,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        start,
+        InternetAddress('10.1.1.1'),
+        resolved: true,
+      ),
+      isFalse,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        Uri.parse('https://media.example.org:8080/video'),
+        InternetAddress('192.168.1.10'),
+        resolved: true,
+      ),
+      isTrue,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        start,
+        InternetAddress('198.18.0.2'),
+      ),
+      isFalse,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        Uri.parse('http://198.18.0.2/video'),
+        InternetAddress('198.18.0.2'),
+        resolved: true,
+      ),
+      isFalse,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        start,
+        InternetAddress('198.18.0.2'),
+        resolved: true,
+      ),
+      isTrue,
+    );
+    expect(
+      StrmPlayback.allowedAddress(
+        api.base,
+        start,
+        InternetAddress('2001:db8::1'),
+        resolved: true,
+      ),
+      isTrue,
     );
     expect(
       StrmPlayback.allowedAddress(
