@@ -685,12 +685,27 @@ void main() {
     await openMenu(tester);
     FocusNode action(String title) =>
         Focus.of(tester.element(find.text(title)));
+    void expectHighlight(String title) {
+      final highlight = find.ancestor(
+        of: find.text(title),
+        matching: find.byType(TvFocusHighlight),
+      );
+      final decoration = tester.widget<DecoratedBox>(
+        find
+            .descendant(of: highlight, matching: find.byType(DecoratedBox))
+            .first,
+      );
+      expect((decoration.decoration as BoxDecoration).gradient, isNotNull);
+    }
+
     action('标记为已观看').requestFocus();
     await tester.pumpAndSettle();
     expect(action('标记为已观看').hasFocus, isTrue);
+    expectHighlight('标记为已观看');
     app.updateUserData(fixtureServer, MediaItem(_series), {'Played': true});
     await tester.pumpAndSettle();
     expect(action('标记为未观看').hasFocus, isTrue);
+    expectHighlight('标记为未观看');
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(api.calls.single.params['value'], isFalse);

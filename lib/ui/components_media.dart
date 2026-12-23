@@ -608,6 +608,32 @@ class _MediaActionsState extends State<_MediaActions> {
     }
   }
 
+  Widget _statusAction({
+    required bool favorite,
+    required bool selected,
+    required IconData icon,
+    required String label,
+  }) {
+    final tv = TvMode.of(context);
+    final tile = ListTile(
+      // A changed action must not receive the end of an old tap.
+      key: ValueKey((favorite, selected)),
+      focusNode: favorite ? _favoriteFocus : _playedFocus,
+      focusColor: tv ? Colors.transparent : null,
+      enabled: !busy,
+      leading: Icon(icon),
+      autofocus: favorite && widget.fromFavorites && tv,
+      title: Text(label),
+      onTap: () => save(favorite, selected),
+    );
+    if (!tv) return tile;
+    // The tile can change while the remote stays on the same action.
+    return Focus(
+      canRequestFocus: false,
+      child: TvFocusHighlight(radius: 18, child: tile),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final server = _login ?? _server;
@@ -630,33 +656,23 @@ class _MediaActionsState extends State<_MediaActions> {
             },
           ),
         if (widget.showFavorite)
-          ListTile(
-            // A changed action must not receive the end of an old tap.
-            key: ValueKey(('favorite', item.favorite)),
-            focusNode: _favoriteFocus,
-            enabled: !busy,
-            leading: Icon(
-              item.favorite ? CupertinoIcons.star_slash : CupertinoIcons.star,
-            ),
-            autofocus: widget.fromFavorites && TvMode.of(context),
-            title: Text(
-              item.favorite
-                  ? (widget.fromFavorites
-                        ? context.tr('移出收藏')
-                        : context.tr('取消收藏'))
-                  : context.tr('收藏'),
-            ),
-            onTap: () => save(true, item.favorite),
+          _statusAction(
+            favorite: true,
+            selected: item.favorite,
+            icon: item.favorite
+                ? CupertinoIcons.star_slash
+                : CupertinoIcons.star,
+            label: item.favorite
+                ? (widget.fromFavorites
+                      ? context.tr('移出收藏')
+                      : context.tr('取消收藏'))
+                : context.tr('收藏'),
           ),
-        ListTile(
-          key: ValueKey(('played', item.played)),
-          focusNode: _playedFocus,
-          enabled: !busy,
-          leading: const Icon(CupertinoIcons.checkmark_circle),
-          title: Text(
-            item.played ? context.tr('标记为未观看') : context.tr('标记为已观看'),
-          ),
-          onTap: () => save(false, item.played),
+        _statusAction(
+          favorite: false,
+          selected: item.played,
+          icon: CupertinoIcons.checkmark_circle,
+          label: item.played ? context.tr('标记为未观看') : context.tr('标记为已观看'),
         ),
         if (busy) const LinearProgressIndicator(),
         if (error != null)
