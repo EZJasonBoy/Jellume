@@ -1,5 +1,21 @@
 part of 'session.dart';
 
+// Keep the playback checkpoint fixed across decoder retries. Only the
+// negotiated source and audio selection are updated for the next attempt.
+typedef _TvOpen = ({
+  RequestScope scope,
+  bool Function() current,
+  int? maxBitrate,
+  Duration resume,
+  bool initial,
+  bool play,
+  SubtitleTrack? subtitle,
+  int? subtitleIndex,
+  ServerSubtitle? pendingSubtitle,
+});
+
+typedef _TvSelection = ({String? id, Json? source, int? audioIndex});
+
 extension _TvPlayback on PlaybackSession {
   void _tvDiagnostic(String message) {
     if (closed) return;
@@ -72,9 +88,7 @@ extension _TvPlayback on PlaybackSession {
     if (!sameSource) _syncSources.clear();
     final known = sameSource
         ? source
-        : item.sources
-              .where((s) => target == null || s['Id'] == target)
-              .firstOrNull;
+        : _findPlaybackSource(item.sources, target);
     final resume =
         position ?? (sameSource ? lastPosition : _initialPosition(known));
     final remembered = app.flag('rememberAudioTrack')
@@ -87,11 +101,18 @@ extension _TvPlayback on PlaybackSession {
             ? int.tryParse(remembered!.substring(7))
             : null) ??
         _preferredAudioIndex(known);
-    final subtitle = sameSource ? _tvSubtitle : null;
-    final subIndex = sameSource ? selectedServerSubtitle : null;
-    final pendingSub = sameSource ? _tvPendingSubtitle : null;
-    final shouldPlay = source == null || appleTvPlayer!.playbackRequested;
-    bool current() => !closed && _generation == generation;
+    final selection = (id: target, source: known, audioIndex: selectedAudio);
+    final request = (
+      scope: work,
+      current: () => _isCurrentOpen(generation),
+      maxBitrate: maxBitrate,
+      resume: resume,
+      initial: position == null && !sameSource,
+      play: source == null || appleTvPlayer!.playbackRequested,
+      subtitle: sameSource ? _tvSubtitle : null,
+      subtitleIndex: sameSource ? selectedServerSubtitle : null,
+      pendingSubtitle: sameSource ? _tvPendingSubtitle : null,
+    );
     ready = false;
     loading = true;
     error = null;
@@ -99,163 +120,179 @@ extension _TvPlayback on PlaybackSession {
     _subtitleScope?.cancel();
     _subtitleGeneration++;
     _notifyPlaybackChanged();
-    return _opening = _opening.then((_) async {
-      if (_syncWrite != null) await _syncWrite;
+    return _queueOpen(
+      generation,
+      () => _openTv(
+        request,
+        selection,
+        minimumStage,
+        softwareOnly,
+        terminalCause,
+      ),
+    );
+  }
+
+  Future<void> _openTv(
+    _TvOpen request,
+    _TvSelection selection,
+    TvPlaybackStage? stage,
+    bool softwareOnly,
+    Object? terminalCause,
+  ) async {
+    final current = request.current;
+    try {
+      await _retireTvRoute();
       if (!current()) return;
-      try {
-        await _retireTvRoute();
-        if (!current()) return;
-        final capabilities = await (_tvCapabilities ??= appleTvPlayer!
-            .capabilities());
-        var stage = minimumStage;
-        var metadata = known;
-        var preferredAudio = selectedAudio;
-        var pinned = target;
-        while (stage != null && current()) {
-          final plan = await negotiateTvPlayback(
-            api: app.api(server),
-            itemId: item.id,
-            scope: work,
-            sourceId: pinned,
-            knownSource: metadata,
-            capabilities: capabilities,
-            maxBitrate: maxBitrate,
-            preferredAudioIndex: preferredAudio,
-            preferredAudioLanguage: app.text('preferredAudioLanguage'),
-            minimumStage: stage,
-          );
-          if (!current()) {
-            // Retire any fixed-bitrate session that became stale during negotiation.
-            await _finishReport({
-              'PlaySessionId': plan.playSessionId,
-            }, plan.requiresEncodingCleanup);
-            return;
-          }
-          _tvPlan = plan;
-          source = metadata = plan.source;
-          pinned = plan.source['Id'] as String?;
-          playSessionId = plan.playSessionId;
-          transcode = plan.playMethod == 'Transcode';
-          bitrate = maxBitrate;
-          _tvAudioIndex = preferredAudio = plan.audioIndex;
-          _tvSubtitle = subtitle;
-          selectedServerSubtitle = subIndex;
-          serverSubtitleIndices.clear();
-          lastPosition = resume;
-          final tv = appleTvPlayer!;
-          _diagnostic.backend = plan.stage == TvPlaybackStage.local
-              ? PlaybackBackend.mpv
-              : PlaybackBackend.avPlayer;
-          _diagnostic.decoder = plan.stage != TvPlaybackStage.local
-              ? DecoderMode.unknown
-              : softwareOnly || !app.flag('preferHwDecode')
-              ? DecoderMode.software
-              : DecoderMode.hardwareRequested;
-          _diagnostic.relayStatus = null;
-          tv.onDecoder = (mode, fallback) {
-            if (!current() || !identical(_tvPlan, plan)) return;
-            _diagnostic.observeDecoder(mode, fallback: fallback);
-          };
-          tv.onDiagnostic = (message) {
-            if (current()) _tvDiagnostic('${plan.stage.name} $message');
-          };
-          tv.onTerminalError = (cause) {
-            if (!current() || !identical(_tvPlan, plan)) return;
-            final decision = _tvFailure(cause, plan);
-            if (decision.cause == null && plan.nextStage != null) {
-              _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
-            }
-            unawaited(
-              _scheduleTvOpen(
-                sourceId: pinned,
-                maxBitrate: maxBitrate,
-                position: lastPosition,
-                minimumStage: decision.retry
-                    ? TvPlaybackStage.local
-                    : (decision.cause == null ? plan.nextStage : null),
-                softwareOnly: decision.retry,
-                terminalCause: decision.cause,
-                audioIndex: _tvAudioIndex,
-              ),
-            );
-          };
-          _tvDiagnostic(plan.diagnostic);
-          try {
-            await _openTvPlayer(
-              plan,
-              resume,
-              shouldPlay,
-              current,
-              softwareOnly,
-              initial: position == null && !sameSource,
-              work: work,
-            );
-          } catch (failure) {
-            if (!current()) {
-              await _retireTvRoute();
-              return;
-            }
-            final decision = _tvFailure(failure, plan);
-            final strmError = _originalRelay?.strmError;
-            await _retireTvRoute();
-            if (strmError != null) throw strmError;
-            if (decision.retry) {
-              softwareOnly = true;
-              stage = TvPlaybackStage.local;
-              continue;
-            }
-            if (!identical(decision.cause, failure)) throw decision.cause!;
-            if (failure is Cancelled ||
-                failure is ApiException ||
-                failure is SocketException ||
-                failure is TimeoutException) {
-              rethrow;
-            }
-            stage = plan.nextStage;
-            if (stage == null) rethrow;
-            _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
-            continue;
-          }
-          if (!current()) return;
-          await _restoreRate();
-          if (!current()) return;
-          await _restoreSubtitleDelay();
-          if (!current()) return;
-          ready = true;
-          _lastDuration = player.state.duration;
-          loading = false;
-          _reportStarted();
-          _audioPending = false;
-          await _restoreTvSubtitle(subtitle, subIndex, pendingSub, current);
-          if (current()) _notifyPlaybackChanged();
+      final capabilities = await (_tvCapabilities ??= appleTvPlayer!
+          .capabilities());
+      while (stage != null && current()) {
+        final plan = await negotiateTvPlayback(
+          api: app.api(server),
+          itemId: item.id,
+          scope: request.scope,
+          sourceId: selection.id,
+          knownSource: selection.source,
+          capabilities: capabilities,
+          maxBitrate: request.maxBitrate,
+          preferredAudioIndex: selection.audioIndex,
+          preferredAudioLanguage: app.text('preferredAudioLanguage'),
+          minimumStage: stage,
+        );
+        if (!current()) {
+          // Retire any fixed-bitrate session that became stale during negotiation.
+          await _finishReport({
+            'PlaySessionId': plan.playSessionId,
+          }, plan.requiresEncodingCleanup);
           return;
         }
-        if (current()) throw terminalCause ?? const _DecoderFailure();
-      } catch (e, stack) {
-        if (current()) {
-          _diagnostic.stack = stack;
-          error = e;
-          loading = false;
-          _notifyPlaybackChanged();
+        final preferHardware = !softwareOnly && app.flag('preferHwDecode');
+        selection = _bindTvPlan(plan, request, preferHardware);
+        try {
+          await _openTvPlayer(plan, request, preferHardware);
+        } catch (failure) {
+          if (!current()) {
+            await _retireTvRoute();
+            return;
+          }
+          final decision = _tvFailure(failure, plan);
+          final strmError = _originalRelay?.strmError;
+          await _retireTvRoute();
+          if (strmError != null) throw strmError;
+          if (decision.retry) {
+            softwareOnly = true;
+            stage = TvPlaybackStage.local;
+            continue;
+          }
+          if (!identical(decision.cause, failure)) throw decision.cause!;
+          if (failure is Cancelled ||
+              failure is ApiException ||
+              failure is SocketException ||
+              failure is TimeoutException) {
+            rethrow;
+          }
+          stage = plan.nextStage;
+          if (stage == null) rethrow;
+          _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
+          continue;
         }
+        await _restoreOpenTiming(current);
+        if (!current()) return;
+        ready = true;
+        _lastDuration = player.state.duration;
+        loading = false;
+        _reportStarted();
+        _audioPending = false;
+        await _restoreTvSubtitle(
+          request.subtitle,
+          request.subtitleIndex,
+          request.pendingSubtitle,
+          current,
+        );
+        if (current()) _notifyPlaybackChanged();
+        return;
       }
-    });
+      if (current()) throw terminalCause ?? const _DecoderFailure();
+    } catch (e, stack) {
+      if (current()) {
+        _diagnostic.stack = stack;
+        error = e;
+        loading = false;
+        _notifyPlaybackChanged();
+      }
+    }
+  }
+
+  _TvSelection _bindTvPlan(
+    TvPlaybackPlan plan,
+    _TvOpen request,
+    bool preferHardware,
+  ) {
+    _tvPlan = plan;
+    source = plan.source;
+    final pinned = plan.source['Id'] as String?;
+    playSessionId = plan.playSessionId;
+    transcode = plan.playMethod == 'Transcode';
+    bitrate = request.maxBitrate;
+    _tvAudioIndex = plan.audioIndex;
+    _tvSubtitle = request.subtitle;
+    selectedServerSubtitle = request.subtitleIndex;
+    serverSubtitleIndices.clear();
+    lastPosition = request.resume;
+    // Decoder retries share a generation but each has its own callbacks.
+    bool active() => request.current() && identical(_tvPlan, plan);
+    final tv = appleTvPlayer!;
+    final local = plan.stage == TvPlaybackStage.local;
+    _diagnostic.backend = local
+        ? PlaybackBackend.mpv
+        : PlaybackBackend.avPlayer;
+    _diagnostic.decoder = !local
+        ? DecoderMode.unknown
+        : preferHardware
+        ? DecoderMode.hardwareRequested
+        : DecoderMode.software;
+    _diagnostic.relayStatus = null;
+    tv.onDecoder = (mode, fallback) {
+      if (!active()) return;
+      _diagnostic.observeDecoder(mode, fallback: fallback);
+    };
+    tv.onDiagnostic = (message) {
+      if (request.current()) _tvDiagnostic('${plan.stage.name} $message');
+    };
+    tv.onTerminalError = (cause) {
+      if (!active()) return;
+      final decision = _tvFailure(cause, plan);
+      if (decision.cause == null && plan.nextStage != null) {
+        _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
+      }
+      unawaited(
+        _scheduleTvOpen(
+          sourceId: pinned,
+          maxBitrate: request.maxBitrate,
+          position: lastPosition,
+          minimumStage: decision.retry
+              ? TvPlaybackStage.local
+              : (decision.cause == null ? plan.nextStage : null),
+          softwareOnly: decision.retry,
+          terminalCause: decision.cause,
+          audioIndex: _tvAudioIndex,
+        ),
+      );
+    };
+    _tvDiagnostic(plan.diagnostic);
+    return (id: pinned, source: plan.source, audioIndex: plan.audioIndex);
   }
 
   Future<void> _openTvPlayer(
     TvPlaybackPlan plan,
-    Duration resume,
-    bool shouldPlay,
-    bool Function() current,
-    bool softwareOnly, {
-    required bool initial,
-    required RequestScope work,
-  }) async {
+    _TvOpen request,
+    bool preferHardware,
+  ) async {
+    final current = request.current;
     final streams = objects(plan.source['MediaStreams'])
         .where((s) => s['Type'] == 'Audio');
     final local = plan.stage == TvPlaybackStage.local;
     appleTvPlayer!.useLocalDecoder = local;
-    appleTvPlayer!.preferHardware = !softwareOnly && app.flag('preferHwDecode');
+    appleTvPlayer!.preferHardware = preferHardware;
     TvDiskCache? cache;
     if (local) {
       final forward = PlayerCachePolicy.clampMB(
@@ -280,10 +317,10 @@ extension _TvPlayback on PlaybackSession {
     if (!current()) return;
     await _openMedia(
       url,
-      resume,
-      play: shouldPlay && directAudio == null,
-      initial: initial,
-      work: work,
+      request.resume,
+      play: request.play && directAudio == null,
+      initial: request.initial,
+      work: request.scope,
     );
     if (directAudio == null || !current()) return;
     var selected = directAudio;
@@ -316,7 +353,7 @@ extension _TvPlayback on PlaybackSession {
     if (saved == track.id) {
       await app.preferences.setString(key, 'server:$selected');
     }
-    if (shouldPlay && current()) await player.play();
+    if (request.play && current()) await player.play();
   }
 
   Future<void> _restoreTvSubtitle(
@@ -404,19 +441,15 @@ extension _TvPlayback on PlaybackSession {
     return candidates.length == 1 ? candidates.single : null;
   }
 
-  Future<void> _retireTvRoute() async {
+  Future<void> _retireTvRoute() {
     final plan = _tvPlan;
-    if (plan == null) return;
+    if (plan == null) return Future.value();
     final body = reportBody();
     _originalRelay?.close();
     _originalRelay = null;
     _tvPlan = null;
     appleTvPlayer!.onTerminalError = null;
     appleTvPlayer!.onDecoder = null;
-    try {
-      await player.stop();
-    } finally {
-      await _finishReport(body, plan.requiresEncodingCleanup);
-    }
+    return _stopAndFinishReport(body, plan.requiresEncodingCleanup);
   }
 }

@@ -1,0 +1,460 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/api.dart';
+import 'package:jellume/core/models.dart';
+import 'package:jellume/core/playback_quality.dart';
+import 'package:jellume/core/series_preferences.dart';
+import 'package:jellume/core/subtitles.dart';
+import 'package:jellume/player/apple_tv_player.dart';
+import 'package:jellume/player/session.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fixture_api.dart';
+
+enum _OpenStep { negotiation, decoder, rate }
+
+Json _source(String id, int index) => {
+  'Id': id,
+  'Container': 'mp4',
+  'SupportsDirectPlay': true,
+  'SupportsTranscoding': true,
+  'TranscodingUrl':
+      '/master.m3u8?SegmentContainer=mp4&VideoCodec=h264'
+      '&AudioCodec=aac&AllowVideoStreamCopy=false',
+  'MediaStreams': [
+    {'Type': 'Video', 'Codec': 'h264', 'Index': 0},
+    {'Type': 'Audio', 'Codec': 'aac', 'Index': index, 'Language': 'eng'},
+  ],
+};
+
+class _Api extends FixtureApi {
+  _Api(String protocol)
+    : connection = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'protocol': protocol,
+      });
+
+  final Server connection;
+  @override
+  Server get server => connection;
+
+  final sources = [_source('first', 2), _source('second', 9)];
+  final requests =
+      <({String path, Json params, Json body, RequestScope scope})>[];
+  final reports = <Json>[];
+  final events = <String>[];
+  Future<void> Function()? onRequest;
+  bool allowTranscode = true;
+
+  @override
+  Future<bool> allowsVideoTranscoding(RequestScope scope) async =>
+      allowTranscode;
+
+  @override
+  Future<Object?> post(
+    String path, {
+    Object? body,
+    Json params = const {},
+    RequestScope? scope,
+  }) async {
+    final data = object(body);
+    if (path.endsWith('/PlaybackInfo')) {
+      events.add('request ${data['MediaSourceId']}');
+      requests.add((path: path, params: params, body: data, scope: scope!));
+      await onRequest?.call();
+      return {'PlaySessionId': 's${requests.length}', 'MediaSources': sources};
+    }
+    events.add('$path ${data['PlaySessionId']}');
+    reports.add(data);
+    return {};
+  }
+
+  @override
+  Future<String> request(
+    String method,
+    String path, {
+    Json params = const {},
+    Object? body,
+    RequestScope? scope,
+    bool redirects = true,
+    int maxBytes = 32 * 1024 * 1024,
+  }) async {
+    events.add('$method $path ${params['PlaySessionId']}');
+    return '';
+  }
+}
+
+class _Player extends AppleTvPlayer {
+  _Player(PlayerConfiguration configuration, this.events)
+    : super(configuration: configuration);
+
+  final List<String> events;
+  final starts = <Media>[];
+  Future<void> Function()? onOpen;
+  Future<void> Function()? onRate;
+  Object? stopError;
+
+  @override
+  Future<Json?> capabilities() async => null;
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    starts.add(playable as Media);
+    events.add('open');
+    await onOpen?.call();
+    playbackRequested = play;
+    state = PlayerState(playing: play, duration: const Duration(minutes: 20));
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    await onRate?.call();
+    await super.setRate(rate);
+  }
+
+  @override
+  Future<void> stop() async {
+    events.add('stop');
+    if (stopError case final error?) throw error;
+    state = PlayerState();
+  }
+}
+
+// Inject the same in-memory backend for both routes. After construction,
+// let PlaybackSession.open select the mobile route without loading libmpv.
+class _MobileSession extends PlaybackSession {
+  _MobileSession({
+    required super.app,
+    required super.server,
+    required super.item,
+    required super.appleTvPlayerFactory,
+  }) : super(appleTv: true, requestedSource: 'second') {
+    _mobile = true;
+  }
+
+  bool _mobile = false;
+  @override
+  AppleTvPlayer? get appleTvPlayer => _mobile ? null : super.appleTvPlayer;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Api api;
+  late _Player player;
+  late FixtureApp app;
+  late PlaybackSession session;
+
+  Future<void> setup({bool tv = false, String protocol = 'jellyfin'}) async {
+    SharedPreferences.setMockInitialValues({});
+    api = _Api(protocol);
+    app = FixtureApp(await SharedPreferences.getInstance(), api)
+      ..servers = [api.server];
+    final item = MediaItem({
+      'Id': 'episode/a b',
+      'Type': 'Episode',
+      'SeriesId': 'show',
+      'MediaSources': [...api.sources],
+    });
+    _Player create(PlayerConfiguration config) =>
+        player = _Player(config, api.events);
+    session = tv
+        ? PlaybackSession(
+            app: app,
+            server: api.server,
+            item: item,
+            appleTv: true,
+            appleTvPlayerFactory: create,
+          )
+        : _MobileSession(
+            app: app,
+            server: api.server,
+            item: item,
+            appleTvPlayerFactory: create,
+          );
+    addTearDown(() async {
+      await session.stop();
+      session.dispose();
+      app.dispose();
+    });
+  }
+
+  for (final protocol in ['emby', 'jellyfin']) {
+    test(
+      'mobile $protocol preserves original and fixed PlaybackInfo payloads',
+      () async {
+        await setup(protocol: protocol);
+        await SeriesPreferences.forItem(
+          app.preferences,
+          api.server,
+          session.item,
+        )!.saveAudio(TrackFeatures('eng', null));
+        for (final limit in [5000000, null]) {
+          final fixed = limit != null;
+          await session.open(maxBitrate: limit, sourceId: fixed ? null : '');
+          expect(session.error, isNull);
+          final request = api.requests.last;
+          final options = {
+            ...playbackQualityOptions(limit),
+            'UserId': api.server.userId,
+            if (fixed) 'MediaSourceId': 'second',
+            if (fixed) 'AudioStreamIndex': 9,
+            'SubtitleStreamIndex': -1,
+          };
+          expect(request.path, '/Items/episode%2Fa%20b/PlaybackInfo');
+          expect(
+            jsonEncode(request.params),
+            jsonEncode(protocol == 'emby' ? options : {}),
+          );
+          expect(
+            jsonEncode(request.body),
+            jsonEncode({
+              ...options,
+              'DeviceProfile': {
+                'Name': 'Jellume mpv Mobile',
+                'MaxStreamingBitrate': limit ?? 2147483647,
+                'MaxStaticBitrate': 2147483647,
+                'DirectPlayProfiles': originalPlayProfiles,
+                'TranscodingProfiles': [
+                  if (fixed)
+                    {
+                      'Container': 'ts',
+                      'Type': 'Video',
+                      'VideoCodec': 'h264',
+                      'AudioCodec': 'aac,mp3',
+                      'Protocol': 'hls',
+                      'Context': 'Streaming',
+                      'MaxAudioChannels': '6',
+                    },
+                ],
+                'SubtitleProfiles': mobileSubtitleProfiles(directPlay: !fixed),
+              },
+            }),
+          );
+          expect(session.source?['Id'], fixed ? 'second' : 'first');
+          final media = player.starts.last;
+          expect(Uri.parse(media.uri).host, '127.0.0.1');
+          expect(media.uri, isNot(contains(api.server.token)));
+          expect(
+            media.httpHeaders,
+            fixed ? {'User-Agent': api.userAgent} : null,
+          );
+        }
+      },
+    );
+  }
+
+  test('mobile reuses the network preset but rechecks permission on version changes', () async {
+    await setup();
+    const network = MethodChannel('app.altriayu.jellume/playback_network');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var queries = 0;
+    messenger.setMockMethodCallHandler(network, (_) async {
+      queries++;
+      return 'wifi';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(network, null));
+    app.settings[defaultWifiBitrateSetting] = 5000000;
+    await session.open(useBitratePreset: true);
+    expect(session.bitrate, 5000000);
+    api.allowTranscode = false;
+    await session.selectSource('first', const Duration(seconds: 31));
+    expect(session.bitrate, isNull);
+    expect(session.transcode, isFalse);
+    api.allowTranscode = true;
+    await session.retry();
+    expect(session.error, isNull);
+    expect(session.source?['Id'], 'first');
+    expect(session.bitrate, 5000000);
+    expect(player.starts.last.start, const Duration(seconds: 31));
+    expect(queries, 1);
+  });
+
+  test(
+    'mobile rejects a missing version or unusable transcode before opening',
+    () async {
+      await setup();
+      await session.open(sourceId: 'missing');
+      expect((session.error as FormatException).message, '服务器没有返回可用的媒体版本');
+      final selected = api.sources.last;
+      final url = selected.remove('TranscodingUrl');
+      await session.open(sourceId: 'second', maxBitrate: 5000000);
+      expect((session.error as FormatException).message, '服务器无法提供所选码率，请检查转码权限');
+      expect(player.starts, isEmpty);
+      expect(api.reports, isEmpty);
+      selected['TranscodingUrl'] = url;
+      await session.retry();
+      expect(session.ready, isTrue);
+      expect(session.transcode, isTrue);
+      expect(api.reports.single['MediaSourceId'], 'second');
+    },
+  );
+
+  test(
+    'mobile retires the negotiated encoder if URL validation fails',
+    () async {
+      await setup();
+      api.sources.last['TranscodingUrl'] = 'ftp://fixture.invalid/master.m3u8';
+      await session.open(maxBitrate: 5000000);
+      expect(session.error, isA<FormatException>());
+      await session.open(sourceId: 'first');
+      expect(session.ready, isTrue);
+      expect(api.events, [
+        'request second',
+        'stop',
+        'DELETE /Videos/ActiveEncodings s1',
+        'request first',
+        'open',
+        '/Sessions/Playing s2',
+      ]);
+    },
+  );
+
+  test(
+    'tvOS fallback pins the plan and ignores callbacks from the failed decoder',
+    () async {
+      await setup(tv: true);
+      api.sources.last = _source('second', 19);
+      late void Function(Object?) staleFailure;
+      final hardware = <bool>[];
+      player.onOpen = () async {
+        hardware.add(player.preferHardware);
+        if (!player.useLocalDecoder) {
+          staleFailure = player.onTerminalError!;
+          throw const FormatException('decoder');
+        }
+        if (player.preferHardware) {
+          throw TvLocalFailure.from(
+            PlatformException(
+              code: 'local-playback',
+              details: {'stage': 'output'},
+            ),
+            'open',
+          );
+        }
+        player.localAudioTracks[19] = AudioTrack('1', 'English', 'eng');
+      };
+      const resume = Duration(seconds: 38);
+      await session.open(sourceId: 'second', position: resume);
+      expect(session.error, isNull);
+      expect(player.useLocalDecoder, isTrue);
+      expect(hardware, [true, true, false]);
+      expect(app.flag('preferHwDecode'), isTrue);
+      expect(player.starts.map((media) => media.start), everyElement(resume));
+      expect(api.requests.map((r) => r.body['MediaSourceId']), [
+        'second',
+        'second',
+        'second',
+      ]);
+      expect(api.requests.map((r) => r.body['AudioStreamIndex']), [9, 19, 19]);
+      expect(api.reports.single['PlaySessionId'], 's3');
+      staleFailure(const ApiException(403));
+      expect(session.ready, isTrue);
+      expect(session.mediaGeneration, 1);
+    },
+  );
+
+  test(
+    'tvOS does not retry an authorization failure with another decoder',
+    () async {
+      await setup(tv: true);
+      const denied = ApiException(403);
+      player.onOpen = () async => throw denied;
+      await session.open(sourceId: 'second');
+      expect(session.error, same(denied));
+      expect(api.events, ['request second', 'open', 'stop']);
+    },
+  );
+
+  for (final tv in [false, true]) {
+    final route = tv ? 'tvOS' : 'mobile';
+    for (final step in _OpenStep.values) {
+      test(
+        '$route supersedes an open while waiting for ${step.name}',
+        () async {
+          await setup(tv: tv);
+          final started = Completer<void>(), release = Completer<void>();
+          Future<void> block() {
+            if (!started.isCompleted) started.complete();
+            return release.future;
+          }
+
+          switch (step) {
+            case _OpenStep.negotiation:
+              api.onRequest = block;
+            case _OpenStep.decoder:
+              player.onOpen = block;
+            case _OpenStep.rate:
+              await SeriesPreferences.forItem(
+                app.preferences,
+                api.server,
+                session.item,
+              )!.saveRate(1.25);
+              player.onRate = block;
+          }
+          final encoded = step != _OpenStep.negotiation;
+          final first = session.open(
+            maxBitrate: encoded ? 5000000 : null,
+            sourceId: 'second',
+          );
+          await Future.any([started.future, first]);
+          expect(started.isCompleted, isTrue, reason: '${session.error}');
+          final skipped = session.open(sourceId: 'missing');
+          const position = Duration(seconds: 42);
+          final latest = session.open(sourceId: 'first', position: position);
+          release.complete();
+          expect(api.requests.single.scope.cancelled, isTrue);
+          await Future.wait([first, skipped, latest]);
+          expect(session.ready, isTrue);
+          expect(session.error, isNull);
+          expect(player.starts.last.start, position);
+          expect(api.events, [
+            'request second',
+            if (encoded) ...[
+              'open',
+              'stop',
+              'DELETE /Videos/ActiveEncodings s1',
+            ],
+            'request first',
+            'open',
+            '/Sessions/Playing s2',
+          ]);
+          expect(api.reports.single['MediaSourceId'], 'first');
+        },
+      );
+    }
+
+    test('$route preserves the old report even when stopping fails', () async {
+      await setup(tv: tv);
+      await session.open(
+        maxBitrate: 5000000,
+        sourceId: 'second',
+        position: const Duration(seconds: 17),
+      );
+      player.stopError = StateError('failed to stop');
+      await session.open(sourceId: 'first');
+      expect(session.error, same(player.stopError));
+      player.stopError = null;
+      expect(api.reports.last, containsPair('PositionTicks', 170000000));
+      expect(api.reports.last, containsPair('MediaSourceId', 'second'));
+      expect(api.reports.last, containsPair('PlayMethod', 'Transcode'));
+      await session.retry();
+      expect(session.ready, isTrue);
+      expect(api.events, [
+        'request second',
+        'open',
+        '/Sessions/Playing s1',
+        'stop',
+        '/Sessions/Playing/Stopped s1',
+        'DELETE /Videos/ActiveEncodings s1',
+        'request first',
+        'open',
+        '/Sessions/Playing s2',
+      ]);
+    });
+  }
+}
