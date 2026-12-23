@@ -80,15 +80,17 @@ class _SettingField extends StatefulWidget {
 }
 
 class _SettingFieldState extends State<_SettingField> {
-  late final controller = TextEditingController(text: widget.value);
+  late final TextEditingController controller;
   final focus = FocusNode();
-  late String _confirmed = widget.value;
+  late String _confirmed;
   ({String value, Future<bool> request})? _pending;
   String get _submitted => _pending?.value ?? _confirmed;
 
   @override
   void initState() {
     super.initState();
+    _confirmed = widget.value;
+    controller = TextEditingController(text: _confirmed);
     focus.addListener(changedFocus);
   }
 

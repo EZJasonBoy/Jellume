@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/models.dart' show customUserAgentSetting;
 import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/l10n/strings.dart';
@@ -148,6 +150,60 @@ void main() {
     expect(app.networkProxy.enabled, isTrue);
   });
 
+  testWidgets('a later proxy type replaces a failed type selection', (
+    tester,
+  ) async {
+    final (app, storage) = await showProxy(tester);
+    await app.setNetworkProxyEnabled(true);
+    await tester.pumpAndSettle();
+    final https = storage.holdWrite();
+    final socks = storage.holdWrite();
+    selectProxyType(tester, ProxyType.https);
+    selectProxyType(tester, ProxyType.socks5);
+    await tester.pump();
+    https.completeError(StateError('failed'));
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, proxyA);
+    expect(app.settingsWriteError, isA<PersistenceError>());
+    socks.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, 'socks5://a.invalid:8000');
+    expect(app.networkProxy.enabled, isTrue);
+    expect(find.text(app.networkProxy.url), findsOneWidget);
+    expect(app.settingsWriteError, isNull);
+  });
+
+  testWidgets('a failed address invalidates queued type changes and enable', (
+    tester,
+  ) async {
+    final (app, storage) = await showProxy(tester);
+    final revision = app.settingsRevision;
+    final address = storage.holdWrite();
+    final retry = storage.holdWrite();
+    submitProxy(tester, proxyB);
+    selectProxyType(tester, ProxyType.https);
+    selectProxyType(tester, ProxyType.socks5);
+    // An intervening disable must not let the next enable reuse proxy A.
+    final disable = app.setNetworkProxyEnabled(false);
+    await tester.tap(find.text('Use proxy'));
+    submitProxy(tester, proxyB);
+    selectProxyType(tester, ProxyType.socks5);
+    address.completeError(StateError('failed'));
+    await tester.pumpAndSettle();
+    expect(app.settingsRevision, revision);
+    expect(app.networkProxy.url, proxyA);
+    expect(app.networkProxy.enabled, isFalse);
+    expect(app.settingsWriteError, isA<PersistenceError>());
+
+    retry.complete();
+    await tester.pumpAndSettle();
+    await disable;
+    expect(app.networkProxy.url, 'socks5://b.invalid');
+    expect(app.networkProxy.enabled, isFalse);
+    expect(app.settingsRevision, revision + 2); // Only the retry and its type.
+    expect(app.settingsWriteError, isNull);
+  });
+
   for (final (input, expected) in [
     ('B.invalid:8443', 'https://b.invalid:8443'),
     ('HTTP://B.invalid:8443/', 'http://b.invalid:8443'),
@@ -227,15 +283,20 @@ void main() {
 
   testWidgets('failed or cleared edits cancel queued enable', (tester) async {
     final (app, storage) = await showProxy(tester);
-    final write = storage.holdWrite();
-    submitProxy(tester, proxyB);
-    await tester.tap(find.text('Use proxy'));
-    write.completeError(StateError('private storage error'));
-    await tester.pumpAndSettle();
-    expect(app.settingsWriteError?.message, '设置保存失败');
-    expect(app.networkProxy.url, proxyA);
-    expect(app.networkProxy.enabled, isFalse);
-    expect(find.text(proxyA), findsOneWidget);
+    for (final edit in [
+      () => submitProxy(tester, proxyB),
+      () => selectProxyType(tester, ProxyType.https),
+    ]) {
+      final write = storage.holdWrite();
+      edit();
+      await tester.tap(find.text('Use proxy'));
+      write.completeError(StateError('private storage error'));
+      await tester.pumpAndSettle();
+      expect(app.settingsWriteError?.message, '设置保存失败');
+      expect(app.networkProxy.url, proxyA);
+      expect(app.networkProxy.enabled, isFalse);
+      expect(find.text(proxyA), findsOneWidget);
+    }
 
     final clear = storage.holdWrite();
     submitProxy(tester, '');
@@ -246,9 +307,7 @@ void main() {
     expect(app.settingsWriteError, isNull);
   });
 
-  testWidgets('confirming an empty field leaves an unreadable proxy blocked', (
-    tester,
-  ) async {
+  Future<AppState> showUnreadableProxy(WidgetTester tester) async {
     FlutterSecureStorage.setMockInitialValues({'network.proxy.v1': 'invalid'});
     addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
     SharedPreferences.setMockInitialValues({});
@@ -261,10 +320,39 @@ void main() {
     await app.load();
     await show(tester, app, 'network', tv: true);
     expect(app.networkProxy.blocked, isTrue);
+    return app;
+  }
+
+  testWidgets('an unreadable proxy needs a valid URL or explicit clearing', (
+    tester,
+  ) async {
+    final app = await showUnreadableProxy(tester);
     submitProxy(tester, ' ');
     await tester.pumpAndSettle();
     expect(app.networkProxy.blocked, isTrue);
     expect(app.settingsWriteError, isA<PersistenceError>());
+    submitProxy(tester, proxyB);
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.blocked, isFalse);
+    expect(app.networkProxy.url, proxyB);
+    expect(app.settingsWriteError, isNull);
+  });
+
+  testWidgets('a type change cannot clear an unreadable proxy', (tester) async {
+    final app = await showUnreadableProxy(tester);
+    selectProxyType(tester, ProxyType.https);
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.blocked, isTrue);
+    expect(AppNetwork.mediaClient, throwsA(isA<SocketException>()));
+    expect(app.settingsWriteError, isA<PersistenceError>());
+    expect(await app.secure.read(key: 'network.proxy.v1'), 'invalid');
+    Focus.of(tester.element(find.text('Clear'))).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+    expect(await app.secure.read(key: 'network.proxy.v1'), isNull);
+    expect(app.settingsWriteError, isNull);
   });
 
   testWidgets('TV reset starts on cancel and returns to the trigger', (
@@ -399,19 +487,29 @@ void main() {
     expect(app.settingsWriteError, isNull);
   });
 
-  testWidgets('an untouched focused field does not undo an external reset', (
-    tester,
-  ) async {
-    final (app, _) = await showIdentity(tester);
-    await submitUserAgent(tester, 'Example/1.0');
-    await tester.showKeyboard(userAgent);
-    await app.resetSettings();
-    await tester.pumpAndSettle();
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextFormField>(userAgent).controller!.text, isEmpty);
-    expect(app.clientIdentity.userAgent, isNot('Example/1.0'));
-  });
+  for (final prefilled in [true, false]) {
+    final source = prefilled ? 'preloaded' : 'submitted';
+    testWidgets('external reset clears a focused field with a $source value', (
+      tester,
+    ) async {
+      final app = await createApp();
+      const value = 'Example/1.0';
+      if (prefilled) await app.setSetting(customUserAgentSetting, value);
+      await show(tester, app, 'identity');
+      if (!prefilled) await submitUserAgent(tester, value);
+      await tester.showKeyboard(userAgent);
+      final field = tester.widget<TextFormField>(userAgent).controller!;
+      expect(field.text, value);
+      await app.resetSettings();
+      await tester.pumpAndSettle();
+      final revision = app.settingsRevision;
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(field.text, isEmpty);
+      expect(app.clientIdentity.userAgent, isNot(value));
+      expect(app.settingsRevision, revision);
+    });
+  }
 
   testWidgets('translated choices persist their original IDs and types', (
     tester,

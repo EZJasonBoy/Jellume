@@ -49,12 +49,12 @@ class AppState extends ChangeNotifier {
     if (!_disposed) AppNetwork.configure(value);
   }
 
-  Future<void>? _pendingProxyWrite;
+  Future<void>? _pendingProxyAuthority, _pendingProxyUrl;
 
   String? normalizeProxyAddress(String text) {
     final next = NetworkProxy.tryParse(text, type: _proxy.type, enabled: false);
     // A queued type change or pasted URL can still change the default scheme.
-    return _pendingProxyWrite != null && !text.contains('://')
+    return _pendingProxyUrl != null && !text.contains('://')
         ? next?.authority
         : next?.url;
   }
@@ -68,16 +68,16 @@ class AppState extends ChangeNotifier {
   Future<void> setNetworkProxyType(ProxyType type) => _saveProxy(type: type);
 
   Future<void> _saveProxy({String? url, bool? enabled, ProxyType? type}) {
-    final previous = _pendingProxyWrite;
-    final write = _pendingProxyWrite = _enqueue(() async {
+    // Changing the scheme only needs the host and port. Enabling needs the
+    // entire URL, including the last selected scheme.
+    final dependency = type != null ? _pendingProxyAuthority : _pendingProxyUrl;
+    final write = _enqueue(() async {
       if (!supportsNetworkProxy) throw UnsupportedError('TV only');
       var address = url;
       if (address == null) {
-        // The queue survives failures. A dependent edit must not silently
-        // enable or change the old address after a failed save.
-        if (enabled != false && previous != null) await previous;
+        if (enabled != false && dependency != null) await dependency;
         final authority = _proxy.authority;
-        if (enabled != null && authority.isEmpty) return;
+        if (_proxy.blocked || (enabled != null && authority.isEmpty)) return;
         address = type == null || authority.isEmpty
             ? _proxy.url
             : '${type.name}://$authority';
@@ -101,8 +101,14 @@ class AppState extends ChangeNotifier {
       settingsRevision++;
       if (!_disposed) notifyListeners();
     });
+    // A switch cannot replace a failed address or scheme in the queue.
+    if (url == null && type == null) return write;
+    if (url != null) _pendingProxyAuthority = write;
+    _pendingProxyUrl = write;
     return write.whenComplete(() {
-      if (identical(_pendingProxyWrite, write)) _pendingProxyWrite = null;
+      if (identical(_pendingProxyUrl, write)) {
+        _pendingProxyAuthority = _pendingProxyUrl = null;
+      }
     });
   }
 
