@@ -163,13 +163,7 @@ class DlnaPlaybackState extends State<DlnaPlayback> {
     final session = widget.session, server = session.server;
     if (_ended ||
         (session.app.activeId == _initialActive &&
-            session.app.servers.any(
-              (s) =>
-                  s.id == server.id &&
-                  s.token == server.token &&
-                  s.userId == server.userId &&
-                  s.address == server.address,
-            ))) {
+            session.app.servers.any(server.sameLogin))) {
       return;
     }
     _close();

@@ -70,13 +70,7 @@ class _LibraryPosterExportPageState extends State<LibraryPosterExportPage>
   }
 
   void _accountChanged() {
-    final server = _app?.active;
-    final valid =
-        server?.id == widget.server.id &&
-        server?.userId == widget.server.userId &&
-        server?.address == widget.server.address &&
-        server?.token == widget.server.token;
-    if (valid || !_validAccount) return;
+    if (widget.server.sameLogin(_app?.active) || !_validAccount) return;
     _scope?.cancel();
     _discardResult();
     if (mounted) {

@@ -73,14 +73,7 @@ class PlaybackSession extends ChangeNotifier {
     bool allowAudio = true,
   }) => _preview(target, allowAudio);
 
-  bool get _sameAccount {
-    final active = app.active;
-    return !closed &&
-        active?.id == server.id &&
-        active?.address == server.address &&
-        active?.userId == server.userId &&
-        active?.token == server.token;
-  }
+  bool get _sameAccount => !closed && server.sameLogin(app.active);
 
   void _checkPlayingAccount() {
     if (closed || _sameAccount) return;

@@ -64,7 +64,8 @@ extension _PlayerPageView on _PlayerPageState {
           if (s.app.flag('danmakuEnabled') && comments.isNotEmpty)
             _danmakuLayer(s),
           if (touchControls) _gestureSurface(context, s),
-          if (switching || s.loading || s.player.state.buffering)
+          if (s.error == null &&
+              (switching || s.loading || s.player.state.buffering))
             Center(child: PlaybackLoadingIndicator(cacheSpeed: s.cacheSpeed)),
           if (_heldRate case final double rate when touchControls)
             _rateIndicator(rate),

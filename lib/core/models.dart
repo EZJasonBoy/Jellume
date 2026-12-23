@@ -180,6 +180,14 @@ class Server {
     this.clientName = '',
   });
 
+  // A display name change does not invalidate work for this login.
+  bool sameLogin(Server? other) =>
+      other != null &&
+      id == other.id &&
+      address == other.address &&
+      userId == other.userId &&
+      token == other.token;
+
   bool get blockedHttp => isBlockedHttpAddress(address);
 
   // Consent is local to this saved connection and never exported in backups.

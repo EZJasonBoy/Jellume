@@ -177,6 +177,19 @@ class _MobileSession extends PlaybackSession {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('login comparison includes the endpoint, server, user and token', () {
+    expect(fixtureServer.sameLogin(null), isFalse);
+    for (final key in ['id', 'userId', 'address', 'token']) {
+      final other = Server.fromJson({
+        ...fixtureServer.toJson(),
+        key: 'changed',
+      });
+      expect(fixtureServer.sameLogin(other), isFalse, reason: key);
+    }
+    final renamed = Server.fromJson({...fixtureServer.toJson(), 'name': 'new'});
+    expect(fixtureServer.sameLogin(renamed), isTrue);
+  });
+
   late _Api api;
   late _Player player;
   late _App app;

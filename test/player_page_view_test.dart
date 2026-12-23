@@ -83,11 +83,15 @@ Future<PlaybackSession> _mount(
         appleTv: true,
         reduceMotion: true,
         child: MaterialApp(
-          home: PlayerPage(
-            server: fixtureServer,
-            item: episodes[episodeIndex],
-            queue: episodes,
-          ),
+          initialRoute: '/player',
+          home: const SizedBox.shrink(),
+          routes: {
+            '/player': (_) => PlayerPage(
+              server: fixtureServer,
+              item: episodes[episodeIndex],
+              queue: episodes,
+            ),
+          },
         ),
       ),
     ),
@@ -121,6 +125,46 @@ Future<void> _back(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'renaming a server keeps the player, rotating the login closes it',
+    (tester) async {
+      final session = await _mount(tester, tv: true);
+      final app = session.app;
+      Future<void> replace(Json patch) async {
+        final server = Server.fromJson({...fixtureServer.toJson(), ...patch});
+        app.servers = [server];
+        await app.select(server);
+        await tester.pump(); // The account change schedules exit after layout.
+        await tester.pumpAndSettle();
+      }
+
+      await replace({'name': 'Renamed'});
+      expect(session.closed, isFalse);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      await replace({'token': 'replacement'});
+      // media_kit cancels its stream subscriptions on the platform event loop.
+      await tester.runAsync(drain);
+      await tester.pumpAndSettle();
+      expect(session.closed, isTrue);
+      expect(find.byType(PlayerPage), findsNothing);
+    },
+  );
+
+  testWidgets('a buffering decoder does not obscure the retry action', (
+    tester,
+  ) async {
+    final session = await _mount(tester);
+    session.appleTvPlayer!.state = session.player.state.copyWith(
+      buffering: true,
+    );
+    session.error = const Cancelled();
+    tester.element(find.byType(PlayerPage)).markNeedsBuild();
+    await tester.pump();
+    expect(find.byType(PlaybackLoadingIndicator), findsNothing);
+    expect(find.byType(FeedbackPane), findsOneWidget);
+    expect(find.text('重试').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('phone shortcuts follow available bar width and live settings', (
     tester,
   ) async {

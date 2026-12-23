@@ -235,8 +235,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : base;
     }
 
-    AppScope.select(context, (s) => (s.active, s.flag('smartContinuation')));
-    if (session != null) return;
+    final state = AppScope.select(
+      context,
+      (s) => (s.active, s.flag('smartContinuation')),
+    )!;
+    if (session != null) {
+      if (!widget.server.sameLogin(state.active)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !widget.server.sameLogin(state.active)) {
+            unawaited(exit());
+          }
+        });
+      }
+      return;
+    }
     _tv = television;
     _appleTv = TvMode.isAppleTv(context);
     _fullscreen = PlaybackFullscreen(television: TvMode.isTelevision(context))
