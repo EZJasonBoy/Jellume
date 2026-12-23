@@ -421,20 +421,29 @@ void main() {
     expect(prefs.saved['subtitle.ai.target'], 'English');
   });
 
-  for (final key in ['activeServer', 'subtitle.ai.target']) {
+  for (final (key, target) in const [
+    ('activeServer', 'Deutsch'),
+    ('subtitle.ai.target', null),
+    ('subtitle.ai.target', 'Deutsch'),
+  ]) {
     for (final restartPending in [false, true]) {
       test(
-        'retry $key rollback (restart while pending=$restartPending)',
+        'retry $key rollback (target=$target, restartPending=$restartPending)',
         () async {
           final selection = key == 'activeServer';
           await app.saveServers([fixtureServer, other]);
           if (selection) await app.select(fixtureServer);
+          if (target != null) await app.saveAiTarget(target);
           final previous = prefs.saved[key];
           final scope = RequestScope();
+          final duringRollback = <String?>[];
           prefs.failReload = true;
           prefs.accept = (name) {
             if (name != key) return true;
-            if (scope.cancelled) return false;
+            if (scope.cancelled) {
+              duringRollback.add(app.aiTarget);
+              return false;
+            }
             scope.cancel();
             return true;
           };
@@ -452,19 +461,31 @@ void main() {
           );
           expect(prefs.get(key), previous);
           expect(prefs.saved[key], selection ? other.id : 'English');
+          expect(duringRollback, [target]);
+          expect(app.aiTarget, target);
           await expectLater(app.readAiServices(), failed);
           final reopened = create(prefs);
+          expect(reopened.aiTarget, target);
           await reopened.load();
+          expect(reopened.aiTarget, target);
           expect(secure, contains('backupRollback'));
 
-          if (!restartPending) {
+          if (restartPending) {
+            // Reloading can still return the cancelled import from disk.
+            prefs.failReload = false;
+            await expectLater(reopened.readAiServices(), failed);
+            expect(prefs.get(key), prefs.saved[key]);
+            expect(reopened.aiTarget, target);
+          } else {
             prefs.accept = null;
             await reopened.readAiServices();
+            expect(prefs.saved[key], previous);
             expect(secure, isNot(contains('backupRollback')));
           }
           final restarted = await restart();
           expect(prefs.saved[key], previous);
           expect(restarted.preferences.get(key), previous);
+          expect(restarted.aiTarget, target);
           expect(secure, isNot(contains('backupRollback')));
         },
       );

@@ -255,14 +255,25 @@ final class _StateStorage {
     await _clearRollback();
   }
 
+  // Until the rollback reaches disk, readers sharing this cache should see
+  // the snapshot even if a reload confirmed the cancelled import.
+  void _retainRollbackTarget(Json? previous) {
+    if (previous case {'aiServices': _, 'aiTarget': final String? target}
+        when !_matchesPreference(_aiTargetKey, target)) {
+      _pendingWrites[_aiTargetKey] = target;
+    }
+  }
+
   // A missing key predates that field or leaves it untouched. An explicit
   // null restores the absence of a previously unset selection, proxy or AI.
   Future<bool> recover() async {
     if (_storageUnavailable) throw PersistenceError(_unavailable);
     final pending = _pendingRollback;
     if (pending == null) return false;
+    Json? previous;
     try {
-      final previous = jsonDecode(pending) as Json;
+      previous = jsonDecode(pending) as Json;
+      _retainRollbackTarget(previous);
       await secure.write(key: 'servers', value: previous['servers'] as String);
       if (previous.containsKey('aiServices')) {
         await secure.write(
@@ -284,6 +295,7 @@ final class _StateStorage {
       await _clearRollback();
       return true;
     } catch (_) {
+      _retainRollbackTarget(previous);
       throw PersistenceError('备份回滚未完成，将在下次写入或启动时重试');
     }
   }
