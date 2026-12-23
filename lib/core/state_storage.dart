@@ -152,7 +152,14 @@ final class _StateStorage {
     return _writePreference(key, () => value, reportReloadFailure: false);
   }
 
-  String? get aiTarget => _confirmedAiPreference(_aiTargetKey);
+  // The target may reach disk before the rest of a backup. All readers of
+  // this cache must see the previous value (including null) until commit.
+  static final _backupTargets = Expando<({String? value})>();
+  String? get aiTarget {
+    final prior = _backupTargets[preferences];
+    return prior == null ? _confirmedAiPreference(_aiTargetKey) : prior.value;
+  }
+
   Future<void> writeAiTarget(String? target) async {
     if (_matchesPreference(_aiTargetKey, target)) return;
     await _writeAiPreference(_aiTargetKey, target);
@@ -230,7 +237,7 @@ final class _StateStorage {
       await _reloadPreferences();
     }
     // Only secure storage may hold the previous account credentials.
-    final undo = jsonEncode({
+    final snapshot = <String, dynamic>{
       'servers': _encodeServers(previousServers),
       'settings': previousSettings,
       if (selection != null) 'activeServer': selection.previous,
@@ -239,10 +246,12 @@ final class _StateStorage {
         'aiServices': await readAiServices(),
         'aiTarget': aiTarget,
       },
-    });
+    };
+    final undo = jsonEncode(snapshot);
     scope?.check();
     await secure.write(key: _rollbackKey, value: undo);
     _pendingRollback = undo;
+    _retainBackupTarget(snapshot);
     if (servers != null) await writeServers(servers);
     if (ai != null) {
       await writeAiServices(ai.services);
@@ -255,12 +264,9 @@ final class _StateStorage {
     await _clearRollback();
   }
 
-  // Until the rollback reaches disk, readers sharing this cache should see
-  // the snapshot even if a reload confirmed the cancelled import.
-  void _retainRollbackTarget(Json? previous) {
-    if (previous case {'aiServices': _, 'aiTarget': final String? target}
-        when !_matchesPreference(_aiTargetKey, target)) {
-      _pendingWrites[_aiTargetKey] = target;
+  void _retainBackupTarget(Json snapshot) {
+    if (snapshot.containsKey('aiServices')) {
+      _backupTargets[preferences] = (value: snapshot['aiTarget'] as String?);
     }
   }
 
@@ -270,10 +276,9 @@ final class _StateStorage {
     if (_storageUnavailable) throw PersistenceError(_unavailable);
     final pending = _pendingRollback;
     if (pending == null) return false;
-    Json? previous;
     try {
-      previous = jsonDecode(pending) as Json;
-      _retainRollbackTarget(previous);
+      final previous = jsonDecode(pending) as Json;
+      _retainBackupTarget(previous);
       await secure.write(key: 'servers', value: previous['servers'] as String);
       if (previous.containsKey('aiServices')) {
         await secure.write(
@@ -295,7 +300,6 @@ final class _StateStorage {
       await _clearRollback();
       return true;
     } catch (_) {
-      _retainRollbackTarget(previous);
       throw PersistenceError('备份回滚未完成，将在下次写入或启动时重试');
     }
   }
@@ -304,5 +308,6 @@ final class _StateStorage {
   Future<void> _clearRollback() async {
     await secure.delete(key: _rollbackKey);
     _pendingRollback = null;
+    _backupTargets[preferences] = null;
   }
 }

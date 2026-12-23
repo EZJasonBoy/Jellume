@@ -421,6 +421,46 @@ void main() {
     expect(prefs.saved['subtitle.ai.target'], 'English');
   });
 
+  for (final cancel in [true, false]) {
+    test(
+      'AI target is visible only after the entire backup commits (cancel=$cancel)',
+      () async {
+        await app.saveAiTarget('English');
+        final writing = Completer<void>();
+        final finish = Completer<bool>();
+        prefs.accept = (key) {
+          if (key != 'settings' || writing.isCompleted) return true;
+          writing.complete();
+          return finish.future;
+        };
+        final scope = RequestScope();
+        final operation = app.restoreBackup(
+          [],
+          nextSettings: {'showResolution': true},
+          nextAi: (services: '[]', target: 'Deutsch'),
+          scope: scope,
+        );
+        await writing.future;
+        if (cancel) scope.cancel();
+        final visible = app.aiTarget;
+        final reopened = create(prefs);
+        final shared = reopened.aiTarget;
+        final stored = prefs.saved['subtitle.ai.target'];
+        finish.complete(true);
+        if (cancel) {
+          await expectLater(operation, throwsA(isA<Cancelled>()));
+        } else {
+          await operation;
+        }
+        expect(stored, 'Deutsch');
+        expect(visible, 'English');
+        expect(shared, 'English');
+        expect(app.aiTarget, cancel ? 'English' : 'Deutsch');
+        expect(reopened.aiTarget, app.aiTarget);
+      },
+    );
+  }
+
   for (final (key, target) in const [
     ('activeServer', 'Deutsch'),
     ('subtitle.ai.target', null),
