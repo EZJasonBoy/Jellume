@@ -41,6 +41,7 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
   String? preferredAudioLanguage,
   Json? knownSource,
   Json? capabilities,
+  Future<void> Function(String playSessionId)? onDiscardEncoding,
 }) async {
   final caps = TvDecoderCapabilities(capabilities);
   TvMediaCompatibility inspect(Json raw) => TvMediaCompatibility(
@@ -73,14 +74,19 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
       scope: scope,
     ),
   );
-  scope.check();
-  final source = objects(result['MediaSources'])
-      .where((s) => id.isEmpty || s['Id'] == id)
-      .firstOrNull;
-  if (source == null) throw const FormatException('服务器没有返回可用的媒体版本');
-  final media = inspect(source);
   final sessionId = string(result['PlaySessionId']);
+  TvMediaCompatibility selectMedia() {
+    scope.check();
+    final source = objects(result['MediaSources'])
+        .where((s) => id.isEmpty || s['Id'] == id)
+        .firstOrNull;
+    if (source == null) throw const FormatException('服务器没有返回可用的媒体版本');
+    return inspect(source);
+  }
+
   if (maxBitrate == null) {
+    final media = selectMedia();
+    final source = media.raw;
     final stage = minimumStage == TvPlaybackStage.local
         ? TvPlaybackStage.local
         : media.minimumStage;
@@ -94,23 +100,30 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
       'DirectPlay',
     );
   }
-  final address = string(source['TranscodingUrl']);
-  if (source['SupportsTranscoding'] == true &&
-      address.isNotEmpty &&
-      sessionId.isNotEmpty) {
-    final plan = _fixedBitratePlan(api.resolveMedia(address), media, sessionId);
+  // A fixed-bitrate response can allocate an encoder before cancellation or
+  // validation rejects it. A successful plan takes over cleanup.
+  final hasSessionId = sessionId.trim().isNotEmpty;
+  try {
+    final media = selectMedia();
+    final plan = hasSessionId ? _fixedBitratePlan(api, media, sessionId) : null;
     if (plan != null) return plan;
+    throw const FormatException('服务器无法提供所选码率，请检查转码权限');
+  } catch (_) {
+    if (hasSessionId) await onDiscardEncoding?.call(sessionId);
+    rethrow;
   }
-  throw const FormatException('服务器无法提供所选码率，请检查转码权限');
 }
 
 TvPlaybackPlan? _fixedBitratePlan(
-  Uri uri,
+  MediaApi api,
   TvMediaCompatibility media,
   String sessionId,
 ) {
-  if (!uri.path.toLowerCase().endsWith('.m3u8')) return null;
   final source = media.raw;
+  final address = string(source['TranscodingUrl']);
+  if (source['SupportsTranscoding'] != true || address.isEmpty) return null;
+  final uri = api.resolveMedia(address);
+  if (!uri.path.toLowerCase().endsWith('.m3u8')) return null;
   final query = {
     for (final kv in uri.queryParameters.entries)
       kv.key.toLowerCase(): kv.value.toLowerCase(),

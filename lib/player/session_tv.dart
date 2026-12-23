@@ -160,6 +160,7 @@ extension _TvPlayback on PlaybackSession {
           preferredAudioIndex: selection.audioIndex,
           preferredAudioLanguage: app.text('preferredAudioLanguage'),
           minimumStage: stage,
+          onDiscardEncoding: (id) => _discardPlaybackInfo(id, true),
         );
         if (!current()) {
           await _discardPlaybackInfo(
