@@ -145,6 +145,12 @@ class _Player extends AppleTvPlayer {
   }
 
   @override
+  Future<void> pause() async {
+    playbackRequested = false;
+    state = state.copyWith(playing: false);
+  }
+
+  @override
   Future<void> stop() async {
     events.add('stop');
     if (stopError case final error?) throw error;
@@ -410,7 +416,7 @@ void main() {
     expect(session.source, isNull);
     expect(session.playSessionId, isNull);
     expect(session.transcode, isFalse);
-    expect(session.error, isNull);
+    expect(session.error, isA<Cancelled>());
   }
 
   Future<void> switchAccount() async {
@@ -527,7 +533,30 @@ void main() {
       await session.open(sourceId: 'second');
       expect(session.ready, isTrue);
       expect(api.reports.single['MediaSourceId'], 'second');
+      await session.stop();
       expect(app.listening, isFalse);
+    });
+
+    test('$route retires active playback when the account changes', () async {
+      await setup(tv: tv);
+      await session.open(sourceId: 'first', maxBitrate: 5000000);
+      final generation = session.mediaGeneration;
+      final retired = Completer<void>();
+      session.addListener(() {
+        if (session.error is Cancelled && !retired.isCompleted) {
+          retired.complete();
+        }
+      });
+      await switchAccount();
+      await app.select(api.server);
+      await retired.future.timeout(const Duration(seconds: 2));
+      expect(session.mediaGeneration, greaterThan(generation));
+      expectRetired();
+      expect(player.state.playing, isFalse);
+      expect(api.events.where((e) => e == 'stop'), hasLength(1));
+      await session.stop();
+      expect(api.events.where((e) => e.endsWith('Stopped s1')), hasLength(1));
+      expect(api.events.where((e) => e.endsWith('Encodings s1')), hasLength(1));
     });
 
     test(
@@ -674,6 +703,7 @@ void main() {
         app.servers = [];
         player.stopError = StateError('failed to stop');
         await pending;
+        expect(player.state.playing, isFalse);
         player.stopError = null;
         expect(api.events, [
           'request first',
@@ -691,6 +721,52 @@ void main() {
         expect(api.reports.last['MediaSourceId'], 'second');
       },
     );
+
+    if (tv) {
+      test(
+        'TV retries the current paused position after a login change',
+        () async {
+          await setup(tv: true);
+          await session.open(sourceId: 'second');
+          player.emitPosition(33);
+          await pumpEventQueue();
+          await player.pause();
+          await switchAccount();
+          await app.select(api.server);
+          await pumpEventQueue();
+          expectRetired();
+          await session.retry();
+          expect(session.ready, isTrue);
+          expect(player.starts.last.start, const Duration(seconds: 33));
+          expect(player.playbackRequested, isFalse);
+          expect(session.source?['Id'], 'second');
+        },
+      );
+
+      test(
+        'TV retry retains a paused checkpoint without a signed source',
+        () async {
+          await setup(tv: true);
+          await session.open(
+            sourceId: 'first',
+            position: const Duration(seconds: 42),
+          );
+          await player.pause();
+          api.onRequest = () async {
+            await switchAccount();
+            await app.select(api.server);
+          };
+          await session.open(maxBitrate: 5000000);
+          expectRetired();
+          api.onRequest = null;
+          await session.retry();
+          expect(session.ready, isTrue);
+          expect(player.starts.last.start, const Duration(seconds: 42));
+          expect(player.playbackRequested, isFalse);
+          expect(api.reports.last['PositionTicks'], 420000000);
+        },
+      );
+    }
 
     test(
       '$route retires a decoder that finishes opening after account change',

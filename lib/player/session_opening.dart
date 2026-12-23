@@ -9,22 +9,29 @@ extension _PlaybackOpening on PlaybackSession {
   bool _isCurrentOpen(int generation) =>
       generation == _generation && _sameAccount;
 
+  int _invalidatePlayback() {
+    _generation++;
+    _audioChoiceRevision++;
+    _reporter?.pauseTimer();
+    _errorTimer?.cancel();
+    _cancelSubtitleSelection();
+    // Fixed-bitrate negotiation must still return an ID for encoder cleanup.
+    if (appleTvPlayer case final tv?) {
+      if (_tvRequest?.bitrate == null || _tvPlan != null) _tvScope?.cancel();
+      tv.cancelOpening();
+    } else if (bitrate == null || playSessionId != null) {
+      _mobileScope.cancel();
+    }
+    return _generation;
+  }
+
   Future<void> _queueOpen(int generation, Future<void> Function() start) {
     if (closed || generation != _generation) return Future.value();
+    app.removeListener(_checkPlayingAccount);
     int? invalidatedAt;
     void checkAccount() {
       if (closed || generation != _generation || _sameAccount) return;
-      // Switching back before PlaybackInfo returns must not revive this open.
-      invalidatedAt = ++_generation;
-      _reporter?.pauseTimer();
-      _cancelSubtitleSelection();
-      // Only fixed-bitrate PlaybackInfo needs to return an ID for cleanup.
-      if (appleTvPlayer case final tv?) {
-        if (_tvRequestedBitrate == null || _tvPlan != null) _tvScope?.cancel();
-        tv.cancelOpening();
-      } else if (bitrate == null || playSessionId != null) {
-        _mobileScope.cancel();
-      }
+      invalidatedAt = _invalidatePlayback();
     }
 
     // Invalidate a queued open even if the user switches back to this
@@ -41,12 +48,18 @@ extension _PlaybackOpening on PlaybackSession {
         .whenComplete(() async {
           app.removeListener(checkAccount);
           checkAccount();
-          // A newer open or stop owns teardown if the generation changed again.
-          if (invalidatedAt == _generation) await _retireChangedAccount();
+          if (invalidatedAt case final retired?) {
+            await _retireChangedAccount(retired);
+          } else if (_isCurrentOpen(generation) &&
+              (ready || _mobileOpened || transcode || _tvPlan != null)) {
+            app.addListener(_checkPlayingAccount);
+          }
         });
   }
 
-  Future<void> _retireChangedAccount() async {
+  Future<void> _retireChangedAccount(int generation) async {
+    // A newer open or stop owns teardown if the generation changed again.
+    if (closed || generation != _generation) return;
     try {
       if (appleTvPlayer != null) {
         ready = loading = false;
@@ -62,6 +75,10 @@ extension _PlaybackOpening on PlaybackSession {
     source = null;
     playSessionId = null;
     transcode = false;
+    if (closed || generation != _generation) return;
+    ready = loading = false;
+    error = const Cancelled();
+    _notifyPlaybackChanged();
   }
 
   Future<void> _discardPlaybackInfo(String sessionId, bool encoded) async {
@@ -79,6 +96,10 @@ extension _PlaybackOpening on PlaybackSession {
   Future<void> _stopAndFinishReport(Json body, bool encoded) async {
     try {
       await player.stop();
+    } catch (_) {
+      // Some backends leave buffered audio running if teardown fails.
+      await player.pause().catchError((Object _) {});
+      rethrow;
     } finally {
       await _finishReport(body, encoded);
     }

@@ -65,6 +65,7 @@ extension _TvPlayback on PlaybackSession {
     int? maxBitrate,
     String? sourceId,
     Duration? position,
+    bool? play,
     TvPlaybackStage? minimumStage = TvPlaybackStage.direct,
     int? audioIndex,
     Object? terminalCause,
@@ -80,8 +81,6 @@ extension _TvPlayback on PlaybackSession {
     _tvScope?.cancel();
     final work = _tvScope = RequestScope();
     final target = sourceId ?? (source?['Id'] as String?) ?? requestedSource;
-    _tvRequestedSource = target;
-    _tvRequestedBitrate = maxBitrate;
     final sameSource = source != null && target == source?['Id'];
     if (!sameSource) _syncSources.clear();
     final known = sameSource
@@ -106,10 +105,17 @@ extension _TvPlayback on PlaybackSession {
       maxBitrate: maxBitrate,
       resume: resume,
       initial: position == null && !sameSource,
-      play: source == null || appleTvPlayer!.playbackRequested,
+      play: play ?? (source == null || appleTvPlayer!.playbackRequested),
       subtitle: sameSource ? _tvSubtitle : null,
       subtitleIndex: sameSource ? selectedServerSubtitle : null,
       pendingSubtitle: sameSource ? _tvPendingSubtitle : null,
+    );
+    // Keep retry intent independent of signed sources and decoder lifetime.
+    _tvRequest = (
+      sourceId: target,
+      bitrate: maxBitrate,
+      position: request.initial ? null : request.resume,
+      play: request.play,
     );
     ready = false;
     loading = true;

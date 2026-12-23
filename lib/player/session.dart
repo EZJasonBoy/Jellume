@@ -82,6 +82,21 @@ class PlaybackSession extends ChangeNotifier {
         active?.token == server.token;
   }
 
+  void _checkPlayingAccount() {
+    if (closed || _sameAccount) return;
+    app.removeListener(_checkPlayingAccount);
+    if (appleTvPlayer case final tv?) {
+      _tvRequest = (
+        sourceId: (source?['Id'] as String?) ?? _tvRequest?.sourceId,
+        bitrate: bitrate,
+        position: lastPosition,
+        play: tv.playbackRequested,
+      );
+    }
+    final generation = _invalidatePlayback();
+    _opening = _opening.then((_) => _retireChangedAccount(generation));
+  }
+
   void _checkSyncAccount() {
     if (!_sameAccount) cancelSync();
   }
@@ -227,8 +242,7 @@ class PlaybackSession extends ChangeNotifier {
   Duration _lastDuration = Duration.zero;
   SubtitleTrack? _tvSubtitle;
   ServerSubtitle? _tvPendingSubtitle;
-  String? _tvRequestedSource;
-  int? _tvRequestedBitrate;
+  ({String? sourceId, int? bitrate, Duration? position, bool play})? _tvRequest;
   Duration lastPosition = Duration.zero;
   bool hasValidPosition = false;
   bool? _remotePaused;
@@ -599,14 +613,24 @@ class PlaybackSession extends ChangeNotifier {
     _trakt?.update(lastPosition, _traktDuration, playing: player.state.playing);
   }
 
-  Future<void> retry() => appleTvPlayer == null
-      ? open(
-          sourceId: _mobileRequest.sourceId,
-          maxBitrate: _mobileRequest.bitrate,
-          position: hasValidPosition ? lastPosition : _mobileRequest.position,
-          useBitratePreset: _mobileRequest.usePreset,
-        )
-      : open(sourceId: _tvRequestedSource, maxBitrate: _tvRequestedBitrate);
+  Future<void> retry() {
+    if (appleTvPlayer == null) {
+      return open(
+        sourceId: _mobileRequest.sourceId,
+        maxBitrate: _mobileRequest.bitrate,
+        position: hasValidPosition ? lastPosition : _mobileRequest.position,
+        useBitratePreset: _mobileRequest.usePreset,
+      );
+    }
+    _diagnostic = PlaybackDiagnostics();
+    final request = _tvRequest;
+    return _scheduleTvOpen(
+      sourceId: request?.sourceId,
+      maxBitrate: request?.bitrate,
+      position: source == null ? request?.position : null,
+      play: source == null ? request?.play : null,
+    );
+  }
 
   Future<void> applyTrackPreferences() async {
     if (!_sameAccount || (!_audioPending && !_subtitlePending)) return;
@@ -1138,6 +1162,7 @@ class PlaybackSession extends ChangeNotifier {
     final wasReady = ready;
     final body = reportBody();
     closed = true;
+    app.removeListener(_checkPlayingAccount);
     resetCaptions();
     scope.cancel();
     _originalRelay?.close();
