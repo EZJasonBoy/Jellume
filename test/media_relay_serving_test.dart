@@ -516,6 +516,88 @@ void main() {
     ]);
   });
 
+  Future<void> stallFallback(String prefix, String? suffix) {
+    final resuming = Completer<void>();
+    final release = Completer<void>();
+    addTearDown(release.complete);
+    respond = (request) async {
+      final out = request.response;
+      switch (request.headers.value('range')) {
+        case 'bytes=0-':
+          return; // Ignoring Range forces a direct GET.
+        case null:
+          out.statusCode = 206;
+          out.headers.set('content-range', 'bytes 0-6/7');
+          out.add(prefix.codeUnits);
+        case 'bytes=4-6':
+          if (suffix != null) {
+            out.bufferOutput = false;
+            out.statusCode = 206;
+            out.headers.set('content-range', 'bytes 4-6/7');
+            out.add(suffix.codeUnits);
+            await out.flush();
+          }
+          resuming.complete();
+          await release.future;
+        default:
+          out.statusCode = 403;
+      }
+    };
+    return resuming.future.timeout(const Duration(seconds: 5));
+  }
+
+  for (final (stage, prefix, suffix) in [
+    ('headers', '#EXT', null),
+    ('body', 'data', 'a'),
+    ('terminator', '#EXT', 'abc'),
+  ]) {
+    test('a seek aborts a chunked fallback awaiting retry $stage', () async {
+      final relay = await cachedRelay();
+      final url = await relay.open();
+      final resuming = stallFallback(prefix, suffix);
+      final old = http.get(url);
+      await resuming;
+      final current = http.get(url, headers: {'Range': 'bytes=5-'});
+      await Future.wait([
+        expectLater(
+          old.timeout(const Duration(seconds: 5)),
+          throwsA(isA<http.ClientException>()),
+        ),
+        expectLater(current.then((r) => r.statusCode), completion(403)),
+      ]);
+      expect(relay.upstreamStatus, 'HTTP-403');
+      expect(relay.firstRead.isCompleted, prefix == 'data');
+      expect(requests, [
+        'GET /video bytes=0-',
+        'GET /video full',
+        'GET /video bytes=4-6',
+        'GET /video bytes=5-',
+      ]);
+    });
+  }
+
+  test('a player can disconnect before a fallback retry is replaced', () async {
+    final relay = await cachedRelay();
+    final url = await relay.open();
+    final resuming = stallFallback('#EXT', null);
+    final player = http.Client();
+    addTearDown(player.close);
+    final old = player.get(url);
+    await resuming;
+    player.close();
+    await expectLater(
+      old.timeout(const Duration(seconds: 5)),
+      throwsA(isA<http.ClientException>()),
+    );
+    expect(
+      (await http.get(url, headers: {'Range': 'bytes=5-'})).statusCode,
+      403,
+    );
+    expect(relay.upstreamStatus, 'HTTP-403');
+    expect(relay.firstRead.isCompleted, isFalse);
+    expect(requests, hasLength(4));
+  });
+
   for (final (lateStatus, latestStatus) in [(403, 206), (206, 403)]) {
     test(
       'a late cache $lateStatus cannot overwrite a newer direct $latestStatus',

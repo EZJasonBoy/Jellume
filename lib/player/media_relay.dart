@@ -503,7 +503,8 @@ class MediaRelay {
     final total = int.parse(bounds.size);
     final etag = response.headers.value('etag');
     final probe = PlaylistProbe();
-    bool current() => _current(request) && !request.detached;
+    // A seek can close the upstream client while the player is still reading.
+    bool disconnected() => _closed || request.out.connectionInfo == null;
     var retries = 0;
     var requestStop = stop;
     while (true) {
@@ -520,7 +521,8 @@ class MediaRelay {
         await for (final chunk in probe.check(
           response.timeout(_rangeIdleTimeout),
           expectedBytes: requestStop - cursor,
-          allowInterruptedEnd: () => requestStop == stop && current(),
+          allowInterruptedEnd: () =>
+              requestStop == stop && _current(request) && !disconnected(),
         )) {
           yield chunk;
         }
@@ -528,9 +530,10 @@ class MediaRelay {
         if (!isRangeInterruption(error)) rethrow;
       }
       cursor += probe.received;
-      // A seek can tear down the player socket before response.done fires.
-      // Only resume a truncated upstream range for a still-connected player.
-      if (!current() || cursor == stop) return;
+      if (cursor == stop && probe.pending == 0) return;
+      if (disconnected()) return;
+      // A normal end would make a truncated chunked response look complete.
+      if (!_current(request)) throw const Cancelled();
       if (cursor < requestStop) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to
@@ -547,7 +550,7 @@ class MediaRelay {
       } catch (error) {
         // A seek or exit can cancel addStream while we wait for headers.
         // The cancelled subscription can no longer receive the socket error.
-        if (request.detached &&
+        if (disconnected() &&
             (error is IOException ||
                 error is Cancelled ||
                 error is TimeoutException)) {
