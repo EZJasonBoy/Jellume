@@ -119,6 +119,13 @@ class _Player extends AppleTvPlayer {
   Future<void> Function()? onRate;
   Object? stopError;
 
+  void emitPosition(int seconds) {
+    state = state.copyWith(position: Duration(seconds: seconds));
+    positionController.add(state.position);
+  }
+
+  void emitError(String message) => errorController.add(message);
+
   @override
   Future<Json?> capabilities() async => null;
 
@@ -202,6 +209,47 @@ void main() {
       app.dispose();
     });
   }
+
+  test(
+    'decoder ticks update progress but never overwrite a cast position',
+    () async {
+      await setup();
+      await session.open();
+      var rebuilds = 0;
+      session.addListener(() => rebuilds++);
+      final progress = session.progress.value;
+      player.emitPosition(14);
+      await pumpEventQueue();
+      expect(session.lastPosition, const Duration(seconds: 14));
+      expect(session.hasValidPosition, isTrue);
+      expect(session.progress.value, greaterThan(progress));
+      expect(rebuilds, 0);
+
+      session.recordRemotePosition(const Duration(seconds: 23), paused: true);
+      player.emitPosition(15);
+      await pumpEventQueue();
+      expect(session.lastPosition, const Duration(seconds: 23));
+      session.releaseCastPosition();
+      player.emitPosition(16);
+      await pumpEventQueue();
+      expect(session.lastPosition, const Duration(seconds: 16));
+    },
+  );
+
+  test('decoder diagnostics stay bounded and redact native errors', () async {
+    await setup();
+    await session.open();
+    for (var i = 0; i < 24; i++) {
+      player.emitError('e$i https://media.invalid/test ${api.server.token}');
+    }
+    await pumpEventQueue();
+    expect(session.diagnostics, hasLength(20));
+    expect(session.diagnostics.first, startsWith('e4 '));
+    expect(session.diagnostics.last, startsWith('e23 '));
+    expect(session.diagnostics.join(), isNot(contains(api.server.token)));
+    expect(session.diagnostics.join(), isNot(contains('media.invalid')));
+    expect(session.error, isNull);
+  });
 
   for (final protocol in ['emby', 'jellyfin']) {
     test(

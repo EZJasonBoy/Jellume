@@ -19,9 +19,7 @@ typedef _TvSelection = ({String? id, Json? source, int? audioIndex});
 extension _TvPlayback on PlaybackSession {
   void _tvDiagnostic(String message) {
     if (closed) return;
-    diagnostics.add(message);
-    if (diagnostics.length > 20) diagnostics.removeAt(0);
-    debugPrint('Jellume tvOS: $message');
+    debugPrint('Jellume tvOS: ${_recordDiagnostic(message)}');
   }
 
   // Snapshot the relay before teardown. Never attach a URL or raw native log.

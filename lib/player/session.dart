@@ -343,30 +343,8 @@ class PlaybackSession extends ChangeNotifier {
       platformPlayer: appleTvPlayer,
     );
     if (!appleTv) {
-      final config = videoConfiguration ?? playbackVideoConfiguration(app);
-      final display = androidTvDisplay;
-      final backend = player.platform;
-      if (display != null &&
-          app.supportsDirectMediaCodec &&
-          config.hwdec == 'mediacodec,auto-safe' &&
-          config.vo == null &&
-          backend is NativePlayer) {
-        _tvSurface = AndroidTvSurface(
-          write: backend.setProperty,
-          read: backend.getProperty,
-          captionTime: () => captionTimeMs,
-          restoreFrame: () async {
-            if (closed || !ready || player.state.completed) return;
-            await player.seek(player.state.position);
-          },
-        );
-        progress.addListener(_tvSurface!.updateCaption);
-      }
-      _video = VideoController(
-        display == null
-            ? player
-            : AndroidTvVideoOutput(player, display, surface: _tvSurface),
-        configuration: config,
+      _video = _createVideoOutput(
+        videoConfiguration ?? playbackVideoConfiguration(app),
       );
     }
     _cacheSpeedMonitor = CacheSpeedMonitor.forPlayer(player);
@@ -374,119 +352,139 @@ class PlaybackSession extends ChangeNotifier {
       player,
       onCodec: _tvSurface?.selectSubtitle,
     );
-    subscriptions.add(
-      player.stream.position.listen((position) {
-        if (closed) return;
-        if (ready &&
-            _remotePaused == null &&
-            player.state.duration > Duration.zero &&
-            position > Duration.zero) {
-          lastPosition = position;
-          hasValidPosition = true;
-          _lastDuration = player.state.duration;
-          if (error is _DecoderFailure) {
-            error = null;
-            notifyListeners();
-          }
-        }
-        progress.value++;
-      }),
+    _listenToPlayer();
+  }
+
+  VideoController _createVideoOutput(VideoControllerConfiguration config) {
+    final display = androidTvDisplay;
+    final backend = player.platform;
+    if (display != null &&
+        app.supportsDirectMediaCodec &&
+        config.hwdec == 'mediacodec,auto-safe' &&
+        config.vo == null &&
+        backend is NativePlayer) {
+      _tvSurface = AndroidTvSurface(
+        write: backend.setProperty,
+        read: backend.getProperty,
+        captionTime: () => captionTimeMs,
+        restoreFrame: () async {
+          if (closed || !ready || player.state.completed) return;
+          await player.seek(player.state.position);
+        },
+      );
+      progress.addListener(_tvSurface!.updateCaption);
+    }
+    return VideoController(
+      display == null
+          ? player
+          : AndroidTvVideoOutput(player, display, surface: _tvSurface),
+      configuration: config,
     );
-    subscriptions.add(
-      player.stream.duration.listen((duration) {
-        if (!closed &&
-            ready &&
-            _reporter != null &&
-            _trakt == null &&
-            traktPlan?.needsRuntime == true &&
-            duration > Duration.zero &&
-            !player.state.completed) {
-          _startTrakt();
-        }
-        if (!closed && app.flag('skipSegmentButton')) notifyListeners();
-      }),
-    );
-    subscriptions.add(
-      player.stream.completed.listen((done) {
-        if (closed) return;
-        if (done) {
-          reportProgress();
-          if (ready && _remotePaused == null && error == null) {
-            _trakt?.finish(lastPosition, _traktDuration, completed: true);
-          }
-        }
-        notifyListeners();
-      }),
-    );
-    subscriptions.add(
-      player.stream.playing.listen((playing) {
-        if (!playing) reportProgress();
-        if (ready &&
-            !closed &&
-            _remotePaused == null &&
-            !player.state.completed) {
-          _trakt?.update(lastPosition, _traktDuration, playing: playing);
-        }
-        if (!closed) notifyListeners();
-      }),
-    );
-    subscriptions.add(
-      player.stream.buffering.listen((_) {
-        if (!closed) notifyListeners();
-      }),
-    );
-    if (appleTvPlayer != null) {
+  }
+
+  void _listenToPlayer() {
+    void listen<T>(Stream<T> stream, void Function(T) handle) {
       subscriptions.add(
-        player.stream.rate.listen((_) {
-          if (!closed) progress.value++;
+        stream.listen((event) {
+          if (!closed) handle(event);
         }),
       );
     }
-    subscriptions.add(
-      player.stream.buffer.listen((_) {
-        if (!closed) progress.value++;
-      }),
-    );
-    subscriptions.add(
-      player.stream.tracks.listen((_) {
-        if (closed) return;
-        if (ready) {
-          unawaited(applyTrackPreferences().catchError((Object _) {}));
-          unawaited(_subtitleVisibility.sync().catchError((Object _) {}));
-        }
+
+    final events = player.stream;
+    listen(events.position, _onPosition);
+    listen(events.duration, _onDuration);
+    listen(events.playing, _onPlaying);
+    listen(events.completed, _onCompleted);
+    listen(events.error, _onDecoderError);
+    listen(events.buffering, (_) => notifyListeners());
+    // Buffer progress and the Apple TV clock only affect the timeline.
+    listen(events.buffer, (_) => progress.value++);
+    if (appleTvPlayer != null) listen(events.rate, (_) => progress.value++);
+    listen(events.tracks, (_) {
+      if (ready) {
+        unawaited(applyTrackPreferences().catchError((Object _) {}));
+        unawaited(_subtitleVisibility.sync().catchError((Object _) {}));
+      }
+      notifyListeners();
+    });
+  }
+
+  void _onPosition(Duration position) {
+    final duration = player.state.duration;
+    if (ready &&
+        _remotePaused == null &&
+        duration > Duration.zero &&
+        position > Duration.zero) {
+      lastPosition = position;
+      hasValidPosition = true;
+      _lastDuration = duration;
+      if (error is _DecoderFailure) {
+        error = null;
         notifyListeners();
-      }),
-    );
-    subscriptions.add(
-      player.stream.error.listen((message) {
-        if (closed) return;
-        // libmpv can emit an error while falling back from a hardware decoder.
-        // A log line alone is not evidence that playback has terminated.
-        diagnostics.add(
-          message
-              .replaceAll(RegExp(r'https?://\S+'), '[media]')
-              .replaceAll(
-                server.token.isEmpty ? '\u0000' : server.token,
-                '[credential]',
-              ),
-        );
-        if (diagnostics.length > 20) diagnostics.removeAt(0);
-        final position = player.state.position;
-        final generation = _generation;
-        _errorTimer?.cancel();
-        _errorTimer = Timer(const Duration(seconds: 2), () {
-          if (!closed &&
-              generation == _generation &&
-              !player.state.completed &&
-              player.state.position <= position &&
-              (!ready || player.state.playing)) {
-            error = _originalRelay?.strmError ?? const _DecoderFailure();
-            loading = false;
-            notifyListeners();
-          }
-        });
-      }),
-    );
+      }
+    }
+    progress.value++;
+  }
+
+  void _onDuration(Duration duration) {
+    if (ready &&
+        _reporter != null &&
+        _trakt == null &&
+        traktPlan?.needsRuntime == true &&
+        duration > Duration.zero &&
+        !player.state.completed) {
+      _startTrakt();
+    }
+    if (app.flag('skipSegmentButton')) notifyListeners();
+  }
+
+  void _onPlaying(bool playing) {
+    if (!playing) reportProgress();
+    if (ready && _remotePaused == null && !player.state.completed) {
+      _trakt?.update(lastPosition, _traktDuration, playing: playing);
+    }
+    notifyListeners();
+  }
+
+  void _onCompleted(bool done) {
+    if (done) {
+      reportProgress();
+      if (ready && _remotePaused == null && error == null) {
+        _trakt?.finish(lastPosition, _traktDuration, completed: true);
+      }
+    }
+    notifyListeners();
+  }
+
+  String _recordDiagnostic(String message) {
+    final redacted = message.replaceAll(RegExp(r'https?://\S+'), '[media]');
+    final safe = server.token.isEmpty
+        ? redacted
+        : redacted.replaceAll(server.token, '[credential]');
+    diagnostics.add(safe);
+    if (diagnostics.length > 20) diagnostics.removeAt(0);
+    return safe;
+  }
+
+  void _onDecoderError(String message) {
+    // libmpv can emit an error during hardware decoder fallback. Only a
+    // stalled playback position after the grace period indicates failure.
+    _recordDiagnostic(message);
+    final position = player.state.position;
+    final generation = _generation;
+    _errorTimer?.cancel();
+    _errorTimer = Timer(const Duration(seconds: 2), () {
+      if (!closed &&
+          generation == _generation &&
+          !player.state.completed &&
+          player.state.position <= position &&
+          (!ready || player.state.playing)) {
+        error = _originalRelay?.strmError ?? const _DecoderFailure();
+        loading = false;
+        notifyListeners();
+      }
+    });
   }
 
   void _checkCaptionAccount() {
