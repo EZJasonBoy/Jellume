@@ -235,6 +235,9 @@ class PlaybackSession extends ChangeNotifier {
   Future<void>? _stopJob;
   RequestScope? _subtitleScope;
   int _subtitleGeneration = 0;
+  // Recovery follows player writes. A new download only supersedes requests.
+  int _subtitleWriteRevision = 0;
+  Future<void>? _subtitleAdd;
   late final _series = SeriesPreferences.forItem(app.preferences, server, item);
   bool get hasSeason => _preferences?.hasSeason == true;
   bool get remembersSeasonSubtitles =>
@@ -697,6 +700,18 @@ class PlaybackSession extends ChangeNotifier {
     _subtitleGeneration++;
   }
 
+  bool Function()? _beginSubtitleSelection({bool overlay = false}) {
+    if (!ready || !_sameAccount) return null;
+    if (overlay) {
+      cancelSync();
+    } else {
+      resetCaptions();
+    }
+    _subtitlePending = false;
+    _cancelSubtitleSelection();
+    return _subtitleGuard();
+  }
+
   bool Function() _subtitleGuard() {
     final generation = _generation;
     final revision = _subtitleGeneration;
@@ -706,19 +721,33 @@ class PlaybackSession extends ChangeNotifier {
         _sameAccount;
   }
 
-  Future<void> _applySubtitleTrack(
+  Future<SubtitleTrack?> _applySubtitleTrack(
     SubtitleTrack track, {
     bool Function()? current,
   }) async {
     // Sync rollback can still restore the previous track after cancellation.
     bool valid() => current?.call() ?? !closed;
+    if ((track.uri || track.data) && appleTvPlayer == null) {
+      return _attachSubtitleFile(track, valid);
+    }
+    if (!await _writeSubtitleTrack(track, valid)) return null;
+    // The Apple TV adapter publishes the submitted URI directly.
+    if (track.uri && !player.state.tracks.subtitle.contains(track)) return null;
+    return track;
+  }
+
+  // A submitted command can still publish a track after the choice changes.
+  Future<bool> _writeSubtitleTrack(
+    SubtitleTrack track,
+    bool Function() valid,
+  ) async {
     if (_isKnownNonBitmapTrack(track)) {
       await _subtitleVisibility.hide();
-      if (!valid()) return;
+      if (!valid()) return false;
     }
     await player.setSubtitleTrack(track);
-    if (!valid()) return;
-    await _subtitleVisibility.sync();
+    if (valid()) await _subtitleVisibility.sync();
+    return true;
   }
 
   // A remux or transcode may omit tracks that exist in the original file.
@@ -856,26 +885,41 @@ class PlaybackSession extends ChangeNotifier {
     bool overlay = false,
     bool restoring = false,
   }) async {
-    cancelSync();
-    if (!overlay) resetCaptions();
-    if (closed || !ready) return;
-    _subtitlePending = false;
-    _cancelSubtitleSelection();
-    final current = _subtitleGuard();
+    final current = _beginSubtitleSelection(overlay: overlay);
+    if (current == null) return;
+    await _selectPlayerSubtitle(track, current, refresh: !restoring);
+    if (!current()) return;
+    if (!overlay && !restoring && !track.data && !track.uri) {
+      await _rememberSubtitle(
+        selectedServerSubtitle == null
+            ? track.id
+            : 'server:$selectedServerSubtitle',
+        () => track.id == 'no' ? null : _trackSelection.nativeFeatures(track),
+      );
+    }
+    if (current()) notifyListeners();
+  }
+
+  Future<void> _selectPlayerSubtitle(
+    SubtitleTrack track,
+    bool Function() current, {
+    bool refresh = false,
+  }) async {
+    _subtitleWriteRevision++;
     if (_syncWrite != null) await _syncWrite;
     if (!current()) return;
-    if (!restoring &&
+    if (refresh &&
         app.supportsDirectMediaCodec &&
         _usesSourceTracks &&
         source?['IsInfiniteStream'] != true &&
         source?['LiveStreamId'] == null) {
       final state = player.state;
-      final refresh = await _subtitleVisibility.needsPausedRefresh(
+      final needsRefresh = await _subtitleVisibility.needsPausedRefresh(
         state,
         track,
       );
       if (!current()) return;
-      if (refresh &&
+      if (needsRefresh &&
           !player.state.playing &&
           player.state.position == state.position) {
         // Avoid reporting a user-initiated seek.
@@ -892,44 +936,31 @@ class PlaybackSession extends ChangeNotifier {
             ? _streamIndex('Subtitle', track.id)
             : null);
     if (appleTvPlayer != null) _tvSubtitle = track;
-    if (!overlay && !restoring && !track.data && !track.uri) {
-      await _rememberSubtitle(
-        selectedServerSubtitle == null
-            ? track.id
-            : 'server:$selectedServerSubtitle',
-        () => track.id == 'no' ? null : _trackSelection.nativeFeatures(track),
-      );
-    }
-    if (current()) notifyListeners();
   }
 
   Future<void> selectServerSubtitle(
     ServerSubtitle subtitle, {
     bool restoring = false,
   }) async {
-    resetCaptions();
-    if (closed || !ready) return;
-    _subtitlePending = false;
-    final cached = subtitle.index == null
-        ? null
-        : player.state.tracks.subtitle
-              .where((t) => serverSubtitleIndices[t.id] == subtitle.index)
-              .firstOrNull;
+    final current = _beginSubtitleSelection();
+    if (current == null) return;
+    final cached = _cachedServerSubtitle(subtitle.index);
     if (cached != null) {
-      await selectSubtitle(cached, restoring: true);
-      if (!restoring && selectedServerSubtitle == subtitle.index) {
-        await _rememberServerSubtitle(subtitle);
-      }
-      return;
+      await _selectPlayerSubtitle(cached, current);
+      if (current()) notifyListeners();
+    } else {
+      if (appleTvPlayer != null) _tvPendingSubtitle = subtitle;
+      await _loadSubtitleFile(
+        subtitle.title,
+        subtitle.language,
+        (work) => app.api(server).subtitleBytes(subtitle.uri, work),
+        current,
+        serverTrack: subtitle,
+      );
     }
-    if (appleTvPlayer != null) _tvPendingSubtitle = subtitle;
-    await _loadSubtitleFile(
-      subtitle.title,
-      subtitle.language,
-      (work) => app.api(server).subtitleBytes(subtitle.uri, work),
-      serverTrack: subtitle,
-      restoring: restoring,
-    );
+    if (!restoring && current() && selectedServerSubtitle == subtitle.index) {
+      await _rememberServerSubtitle(subtitle);
+    }
   }
 
   Future<void> importSubtitle(
@@ -937,11 +968,10 @@ class PlaybackSession extends ChangeNotifier {
     String language,
     Uint8List bytes,
   ) async {
-    if (closed || !ready) return;
-    resetCaptions();
-    _subtitlePending = false;
+    final current = _beginSubtitleSelection();
+    if (current == null) return;
     _tvPendingSubtitle = null;
-    await _loadSubtitleFile(title, language, (_) async => bytes);
+    await _loadSubtitleFile(title, language, (_) async => bytes, current);
   }
 
   Future<(SubtitleTrack, File)> _installSubtitle(
@@ -971,7 +1001,8 @@ class PlaybackSession extends ChangeNotifier {
       title: title,
       language: language,
     );
-    final added = await _attachSubtitleFile(track, current);
+    _subtitleWriteRevision++;
+    final added = await _applySubtitleTrack(track, current: current);
     if (!current()) throw const Cancelled();
     if (added == null) throw const FormatException('字幕加载失败，请重试');
     return (added, file);
@@ -983,14 +1014,42 @@ class PlaybackSession extends ChangeNotifier {
     SubtitleTrack track,
     bool Function() current,
   ) async {
-    final previous = player.state.tracks.subtitle.map((t) => t.id).toSet();
-    await _applySubtitleTrack(track, current: current);
-    for (var attempt = 0; attempt < 30 && current(); attempt++) {
+    final previous = _subtitleAdd;
+    final done = Completer<void>();
+    _subtitleAdd = done.future;
+    final wait = RequestScope.linked([_openScope]);
+    try {
+      if (previous != null) await previous;
+      if (!current()) return null;
+      return await Future.any([
+        _addMpvSubtitle(track, current, wait),
+        wait.delay(const Duration(seconds: 3)).then((_) => null),
+      ]);
+    } on Cancelled {
+      return null;
+    } finally {
+      wait.cancel();
+      if (identical(_subtitleAdd, done.future)) _subtitleAdd = null;
+      done.complete();
+    }
+  }
+
+  Future<SubtitleTrack?> _addMpvSubtitle(
+    SubtitleTrack track,
+    bool Function() current,
+    RequestScope wait,
+  ) async {
+    final known = player.state.tracks.subtitle.map((t) => t.id).toSet();
+    bool valid() => !wait.cancelled && current();
+    if (!await _writeSubtitleTrack(track, valid)) return null;
+    final title = track.title ?? 'external'; // media_kit's sub-add default.
+    // Wait for the ID before another file with the same title takes a snapshot.
+    while (!wait.cancelled) {
       final added = player.state.tracks.subtitle
-          .where((t) => !previous.contains(t.id) && t.title == track.title)
+          .where((t) => !known.contains(t.id) && t.title == title)
           .firstOrNull;
       if (added != null) return added;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await wait.delay(const Duration(milliseconds: 100));
     }
     return null;
   }
@@ -998,15 +1057,12 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _loadSubtitleFile(
     String name,
     String language,
-    Future<Uint8List> Function(RequestScope) read, {
+    Future<Uint8List> Function(RequestScope) read,
+    bool Function() selected, {
     ServerSubtitle? serverTrack,
-    bool restoring = false,
   }) async {
-    final account = app.active;
-    _cancelSubtitleSelection();
     final work = _subtitleScope = RequestScope();
-    final selected = _subtitleGuard();
-    bool current() => !work.cancelled && account == app.active && selected();
+    bool current() => !work.cancelled && selected();
     try {
       final bytes = await read(work);
       if (!current()) return;
@@ -1033,12 +1089,6 @@ class PlaybackSession extends ChangeNotifier {
       }
       selectedServerSubtitle = serverTrack?.index;
       if (appleTvPlayer != null) _tvSubtitle = added;
-      if (serverTrack?.index != null) {
-        serverSubtitleIndices[added.id] = serverTrack!.index!;
-      }
-      if (!restoring && serverTrack != null) {
-        await _rememberServerSubtitle(serverTrack);
-      }
     } catch (_) {
       if (!current()) return;
       rethrow;

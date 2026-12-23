@@ -471,12 +471,17 @@ extension _MobilePlayback on PlaybackSession {
         await _syncWrite;
         if (!current()) return;
       }
+      // Finish identifying a submitted file before mpv discards its ID.
+      if (_subtitleAdd != null) {
+        await _subtitleAdd;
+        if (!current()) return;
+      }
       final state = player.state;
       final checkpoint = lastPosition;
       final audioRevision = _audioChoiceRevision;
-      final subtitleCurrent = _subtitleGuard();
-      // A download started before the snapshot already owns the next write.
-      final loadingSubtitle = _subtitleScope?.cancelled == false;
+      final subtitleRevision = _subtitleWriteRevision;
+      bool subtitleCurrent() =>
+          current() && subtitleRevision == _subtitleWriteRevision;
       final cached = _syncSources[state.track.subtitle.id];
       _beginVideoRetry(retry);
       if (captions == null) cancelSync();
@@ -511,10 +516,10 @@ extension _MobilePlayback on PlaybackSession {
         state,
         current: current,
         audioCurrent: () => audioRevision == _audioChoiceRevision,
-        subtitleCurrent: () => !loadingSubtitle && subtitleCurrent(),
+        subtitleCurrent: subtitleCurrent,
         subtitleFile: cached?.activeFile,
         setSubtitle: cached == null
-            ? null
+            ? (track) => _applySubtitleTrack(track, current: subtitleCurrent)
             : (track) => _reattachSubtitle(track, cached, subtitleCurrent),
       );
       if (!current()) return;

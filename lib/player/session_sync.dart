@@ -57,6 +57,19 @@ Uint8List _rewrite((String, SyncResult) input) =>
     utf8.encode(rewriteSubtitle(input.$1, input.$2.mapMs));
 
 extension _SubtitleSync on PlaybackSession {
+  SubtitleTrack? _cachedServerSubtitle(int? index) {
+    if (index == null) return null;
+    // After a reload the correction can precede the original added by undo.
+    // Keep both IDs associated with the server, but prefer the original.
+    SubtitleTrack? correction;
+    for (final track in player.state.tracks.subtitle) {
+      if (serverSubtitleIndices[track.id] != index) continue;
+      if (_syncSources[track.id]?.adjusted != true) return track;
+      correction ??= track;
+    }
+    return correction;
+  }
+
   void _rememberSyncSource(SubtitleTrack track, File file, _SyncSource source) {
     _syncSources[track.id] = _syncSources[file.uri.toString()] = source;
     if (source.index case final index?) serverSubtitleIndices[track.id] = index;
@@ -67,7 +80,7 @@ extension _SubtitleSync on PlaybackSession {
     _SyncSource cached,
     bool Function() current,
   ) async {
-    final added = await _attachSubtitleFile(track, current);
+    final added = await _applySubtitleTrack(track, current: current);
     if (added == null || !current()) return false;
     final file = cached.activeFile!;
     _rememberSyncSource(
@@ -86,9 +99,13 @@ extension _SubtitleSync on PlaybackSession {
     bool Function() current,
   ) async {
     final original = native.original;
-    if (native.file == null) return _applySubtitleTrack(original);
-    final loaded = _syncSources[native.originalId];
-    if (loaded != null) return _applySubtitleTrack(loaded.original);
+    final loaded = native.file == null
+        ? original
+        : _syncSources[native.originalId]?.original;
+    if (loaded != null) {
+      await _applySubtitleTrack(loaded);
+      return;
+    }
     // A video reload only reattached the correction. The original's old ID
     // might now select the correction itself, so load the original by URI.
     final restored = await _reattachSubtitle(

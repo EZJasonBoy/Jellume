@@ -17,6 +17,24 @@ import 'support/fixture_api.dart';
 const _text = '1\n00:00:01,000 --> 00:00:02,000\nHello\n';
 const _audio = [AudioTrack('1', null, 'en'), AudioTrack('2', null, 'fr')];
 
+class _Preferences extends Fake implements SharedPreferences {
+  final _values = <String, String>{};
+  Future<void> Function()? onWrite;
+
+  @override
+  Object? get(String key) => _values[key];
+
+  @override
+  String? getString(String key) => _values[key];
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    _values[key] = value;
+    await onWrite?.call();
+    return true;
+  }
+}
+
 class _Api extends FixtureApi {
   final downloads = <Uri>[];
   final posts = <String>[];
@@ -83,7 +101,10 @@ class _Mpv extends Fake implements NativePlayer {
   PlayerState state = const PlayerState();
   int opens = 0;
   bool rejectFile = false;
+  void Function()? onVideoCheck;
   Future<void> Function()? duringReopen;
+  Future<void> Function()? onCachedSelection;
+  FutureOr<void> Function(void Function())? onAdd;
   final writes = <Object>[];
 
   @override
@@ -117,7 +138,11 @@ class _Mpv extends Fake implements NativePlayer {
     writes.add(track);
     // media_kit keeps the URI selected but mpv enumerates numeric IDs afresh.
     state = state.copyWith(track: state.track.copyWith(subtitle: track));
-    if (!track.uri || rejectFile) return;
+    if (!track.uri) {
+      await onCachedSelection?.call();
+      return;
+    }
+    if (rejectFile) return;
     void publish() {
       final tracks = state.tracks;
       final id = '${tracks.subtitle.length - 1}';
@@ -133,7 +158,9 @@ class _Mpv extends Fake implements NativePlayer {
       );
     }
 
-    if (opens == 2) {
+    if (onAdd case final add?) {
+      await add(publish);
+    } else if (opens == 2) {
       Timer.run(publish);
     } else {
       publish();
@@ -144,7 +171,11 @@ class _Mpv extends Fake implements NativePlayer {
   Future<String> getProperty(
     String name, {
     bool waitForInitialization = true,
-  }) async => name == 'hwdec' ? 'auto' : 'no';
+  }) async {
+    if (name == 'vid') onVideoCheck?.call();
+    return name == 'hwdec' ? 'auto' : 'no';
+  }
+
   @override
   Future<void> setProperty(
     String name,
@@ -169,22 +200,23 @@ class _Mpv extends Fake implements NativePlayer {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Api api;
+  late _Preferences prefs;
   late FixtureApp app;
   late _Mpv mpv;
   late PlaybackSession session;
 
-  ServerSubtitle sidecar(int index) => ServerSubtitle(
+  ServerSubtitle sidecar(int index, {String? title}) => ServerSubtitle(
     index: index,
     isExternal: true,
-    title: 'Track $index',
+    title: title ?? 'Track $index',
     language: 'en',
     uri: Uri.parse('https://fixture.invalid/$index'),
   );
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
     api = _Api();
-    app = FixtureApp(await SharedPreferences.getInstance(), api);
+    prefs = _Preferences();
+    app = FixtureApp(prefs, api);
     mpv = _Mpv();
     session = _MobileSession(app, mpv);
     await session.open();
@@ -201,7 +233,9 @@ void main() {
   Future<void> recover() async {
     final done = Completer<void>();
     void changed() {
-      if (mpv.opens == 2 || session.error != null) done.complete();
+      if (!done.isCompleted && (mpv.opens == 2 || session.error != null)) {
+        done.complete();
+      }
     }
 
     session.addListener(changed);
@@ -211,6 +245,14 @@ void main() {
     session.removeListener(changed);
     expect(session.error, isNull);
     expect(api.posts, ['/Items/film/PlaybackInfo', '/Sessions/Playing']);
+  }
+
+  Future<void> correctSubtitle() async {
+    session.subtitleMatcher = (s, t, i, w, {required allowAudio}) async => (
+      result: SyncResult(scale: 1, offsetMs: 1000, confidence: .9),
+      referenceLabel: 'Ref',
+    );
+    await session.applySync((await session.previewSync(0))!);
   }
 
   test(
@@ -242,11 +284,7 @@ void main() {
       await session.selectServerSubtitle(sidecar(9));
       await session.importSubtitle('Imported', 'en', utf8.encode(_text));
       final original = mpv.state.track.subtitle;
-      session.subtitleMatcher = (s, t, i, w, {required allowAudio}) async => (
-        result: SyncResult(scale: 1, offsetMs: 1000, confidence: .9),
-        referenceLabel: 'Ref',
-      );
-      await session.applySync((await session.previewSync(0))!);
+      await correctSubtitle();
       final corrected = mpv.state.track.subtitle;
       await recover();
       expect(mpv.writes, [corrected]);
@@ -266,6 +304,237 @@ void main() {
       expect(mpv.state.tracks.subtitle, hasLength(4));
     },
   );
+
+  test(
+    'undo after recovery keeps the original on server reselection',
+    () async {
+      final original = mpv.state.track.subtitle;
+      await correctSubtitle();
+      await recover();
+      await session.selectSubtitle(SubtitleTrack.no());
+      await session.selectServerSubtitle(sidecar(7));
+      expect(mpv.state.track.subtitle.id, '1');
+      expect(session.canUndoSync(0), isTrue);
+      await session.undoSync(0);
+      expect(mpv.state.track.subtitle, original);
+      await session.selectSubtitle(SubtitleTrack.no());
+      await session.selectServerSubtitle(sidecar(7));
+      expect(mpv.state.track.subtitle.id, '2');
+      expect(session.canUndoSync(0), isFalse);
+      expect(session.reportBody()['SubtitleStreamIndex'], 7);
+      expect(api.downloads, [sidecar(7).uri]);
+    },
+  );
+
+  test('an installed file survives a pending preference write', () async {
+    final saving = Completer<void>();
+    final saved = Completer<void>();
+    prefs.onWrite = () {
+      saving.complete();
+      return saved.future;
+    };
+    final selection = session.selectServerSubtitle(sidecar(9));
+    await saving.future;
+    final active = mpv.state.track.subtitle;
+    await recover();
+    final targets = session.syncTargets;
+    saved.complete();
+    await selection;
+    expect(mpv.writes, [active]);
+    expect(session.serverSubtitleIndices, {'1': 9});
+    expect(targets, ['Track 9']);
+    expect(session.reportBody()['SubtitleStreamIndex'], 9);
+  });
+
+  test(
+    'recovery waits for the previous file to confirm its last addition',
+    () async {
+      final submitted = Completer<void Function()>();
+      mpv.onAdd = submitted.complete;
+      final selection = session.selectServerSubtitle(sidecar(9));
+      mpv.onVideoCheck = await submitted.future;
+      mpv.onAdd = null;
+      final active = mpv.state.track.subtitle;
+      await Future.wait([recover(), selection]);
+      expect(mpv.writes, [active]);
+      expect(session.serverSubtitleIndices, {'1': 9});
+      expect(session.syncTargets, ['Track 9']);
+      expect(session.reportBody()['SubtitleStreamIndex'], 9);
+    },
+  );
+
+  for (final when in ['before', 'during']) {
+    test(
+      'a failed download started $when recovery keeps the previous file',
+      () async {
+        final active = mpv.state.track.subtitle;
+        api.pending = Completer<void>();
+        late Future<void> selection;
+        void start() {
+          selection = expectLater(
+            session.selectServerSubtitle(sidecar(9)),
+            throwsA(isA<ApiException>()),
+          );
+        }
+
+        if (when == 'before') {
+          start();
+        } else {
+          mpv.duringReopen = () async => start();
+        }
+        await recover();
+        api.pending!.completeError(const ApiException(503));
+        await selection;
+        expect(mpv.writes, [active]);
+        expect(session.serverSubtitleIndices, {'1': 7});
+        expect(session.syncTargets, ['Track 7']);
+        expect(session.reportBody()['SubtitleStreamIndex'], 7);
+        expect(prefs.getString('subtitle/fixture/disc'), 'server:7');
+      },
+    );
+  }
+
+  for (final local in [false, true]) {
+    test(
+      'a same-title replacement cannot claim the recovering ${local ? 'local' : 'server'} ID',
+      () async {
+        if (local) {
+          await session.selectSubtitle(
+            SubtitleTrack.uri(
+              'file:///fixture/subtitle',
+              title: 'Track 7',
+              language: 'en',
+            ),
+          );
+        }
+        final first = Completer<void Function()>();
+        final second = Completer<void Function()>();
+        mpv.onAdd = (publish) {
+          (first.isCompleted ? second : first).complete(publish);
+        };
+        final recovery = recover();
+        final publishFirst = await first.future;
+        final replacement = sidecar(9, title: 'Track 7');
+        final selection = session.selectServerSubtitle(replacement);
+        // Give an overlapping sub-add a chance to observe an empty track list.
+        await Future.any([
+          second.future,
+          Future<void>.delayed(const Duration(milliseconds: 150)),
+        ]);
+        publishFirst();
+        (await second.future)();
+        await Future.wait([recovery, selection]);
+        expect(mpv.state.tracks.subtitle.skip(2).map((t) => t.title), [
+          'Track 7',
+          'Track 7',
+        ]);
+        expect(session.serverSubtitleIndices['2'], 9);
+        expect(session.serverSubtitleIndices['1'], isNot(9));
+        await session.selectServerSubtitle(replacement);
+        expect(mpv.state.track.subtitle.id, '2');
+        expect(session.reportBody()['SubtitleStreamIndex'], 9);
+        expect(prefs.getString('subtitle/fixture/disc'), 'server:9');
+      },
+    );
+  }
+
+  for (final waitFor in ['command', 'ID']) {
+    test(
+      'a source change interrupts the wait for the old sub-add $waitFor',
+      () async {
+        final submitted = Completer<void>();
+        final release = Completer<void>();
+        mpv.onAdd = (_) async {
+          submitted.complete();
+          if (waitFor == 'command') await release.future;
+        };
+        mpv.events.failVideo();
+        await submitted.future.timeout(const Duration(seconds: 5));
+        mpv.onAdd = null;
+        try {
+          await session
+              .selectSource('other', Duration.zero)
+              .timeout(const Duration(seconds: 2));
+        } finally {
+          release.complete();
+        }
+        await session.selectServerSubtitle(sidecar(9, title: 'Track 7'));
+        expect(session.serverSubtitleIndices, {'1': 9});
+        expect(session.reportBody()['SubtitleStreamIndex'], 9);
+        expect(prefs.getString('subtitle/fixture/other'), 'server:9');
+        expect(prefs.getString('subtitle/fixture/disc'), 'server:7');
+      },
+    );
+  }
+
+  test(
+    'a late cached selection cannot save the same index on another source',
+    () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      mpv.onCachedSelection = () {
+        started.complete();
+        return release.future;
+      };
+      final selection = session.selectServerSubtitle(sidecar(7));
+      await started.future;
+      await session.selectSource('other', Duration.zero);
+      await session.selectServerSubtitle(sidecar(7), restoring: true);
+      release.complete();
+      await selection;
+      expect(session.reportBody()['SubtitleStreamIndex'], 7);
+      expect(prefs.getString('subtitle/fixture/other'), isNull);
+      expect(prefs.getString('subtitle/fixture/disc'), 'server:7');
+    },
+  );
+
+  test(
+    'renaming the server during import keeps Download B as the sync target',
+    () async {
+      final importing = session.importSubtitle(
+        'Download B',
+        'en',
+        utf8.encode(_text),
+      );
+      final renamed = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'name': 'Renamed',
+      });
+      app.servers = [renamed];
+      await app.select(renamed);
+      await importing;
+      expect(session.syncTargets, ['Download B']);
+      expect(
+        mpv.state.track.subtitle.id,
+        session.importedCaptions['Download B']?.uri.toString(),
+      );
+      await correctSubtitle();
+      expect(session.canUndoSync(0), isTrue);
+      expect(session.syncTargets, ['Download B']);
+      expect(session.reportBody()['SubtitleStreamIndex'], isNull);
+    },
+  );
+
+  for (final rename in [true, false]) {
+    test(
+      'pending download checks login after changing ${rename ? 'name' : 'token'}',
+      () async {
+        api.pending = Completer<void>();
+        final selection = session.selectServerSubtitle(sidecar(9));
+        app.servers = [
+          Server.fromJson({
+            ...fixtureServer.toJson(),
+            if (rename) 'name': 'Renamed' else 'token': 'new-session',
+          }),
+        ];
+        api.pending!.complete();
+        await selection;
+        final expected = rename ? 9 : 7;
+        expect(session.reportBody()['SubtitleStreamIndex'], expected);
+        expect(prefs.getString('subtitle/fixture/disc'), 'server:$expected');
+      },
+    );
+  }
 
   test('a new sidecar can claim the old ID while audio is restored', () async {
     await session.selectAudio(_audio.first);
