@@ -297,12 +297,16 @@ void main() {
         'third-movie',
         'first-movie',
       ]);
-      expect(home.hero!.id, 'third-movie');
+      // The surviving film became the visible selection when the old one
+      // disappeared. Prepending a library must keep that film selected.
+      expect(home.hero, same(home.heroes.last));
+      expect(home.heroId, 'first-movie');
 
       libraries = [];
       await home.refresh();
       expect(home.heroes, isEmpty);
       expect(home.hero, isNull);
+      expect(home.heroId, isNull);
     },
   );
 

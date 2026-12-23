@@ -70,6 +70,9 @@ class HomeController extends ChangeNotifier {
       if (byId.length == _heroLimit) break;
     }
     _heroesById = byId;
+    // Remember the visible fallback even before the first swipe. A later
+    // refresh may move that item away from the first position.
+    if (!byId.containsKey(heroId)) heroId = byId.keys.firstOrNull;
     // Keep a stable snapshot while a row loads, fails, or the carousel changes
     // selection. Callers must not be able to mutate this cached collection.
     return _heroes = List.unmodifiable(byId.values);

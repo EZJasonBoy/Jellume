@@ -16,7 +16,8 @@ class HeroCarousel extends StatefulWidget {
   State<HeroCarousel> createState() => _HeroCarouselState();
 }
 
-class _HeroCarouselState extends State<HeroCarousel> {
+class _HeroCarouselState extends State<HeroCarousel>
+    with WidgetsBindingObserver {
   // The enclosing home view already uses its PageStorageKey for vertical scroll.
   final _pages = PageController(keepPage: false);
   late PageView _images = _buildImages();
@@ -28,6 +29,18 @@ class _HeroCarouselState extends State<HeroCarousel> {
   bool get _canAnimate =>
       !TvMode.usesLightweightRendering(context) &&
       MediaQuery.maybeDisableAnimationsOf(context) != true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  // HomePage can leave and return to the foreground between two builds.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.inactive) _syncTimer();
+  }
 
   @override
   void didChangeDependencies() {
@@ -78,7 +91,13 @@ class _HeroCarouselState extends State<HeroCarousel> {
   void _alignPage() {
     _pendingPage = null;
     if (widget.items.isEmpty || !_pages.hasClients) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    // Stop the animation now, before the first frame on resume can advance it.
+    if (!binding.framesEnabled) {
+      _pages.jumpToPage(_index);
+      return;
+    }
+    binding.addPostFrameCallback((_) {
       if (mounted && _pages.hasClients && _pendingPage == null) {
         _pages.jumpToPage(_index);
       }
@@ -92,6 +111,7 @@ class _HeroCarouselState extends State<HeroCarousel> {
 
   void _syncTimer() {
     if (!_autoEnabled ||
+        !WidgetsBinding.instance.framesEnabled ||
         !widget.active ||
         _interacting ||
         widget.items.length < 2) {
@@ -193,6 +213,7 @@ class _HeroCarouselState extends State<HeroCarousel> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _pages.dispose();
     super.dispose();

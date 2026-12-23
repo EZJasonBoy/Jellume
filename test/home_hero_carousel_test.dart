@@ -145,6 +145,43 @@ void main() {
     expect(changes, ['Beta', 'Gamma']);
   });
 
+  void backgroundAndResume(WidgetTester tester) {
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.paused);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+  }
+
+  testWidgets('a background round trip without a frame resets auto advance', (
+    tester,
+  ) async {
+    await show(tester);
+    await elapse(tester, 6);
+    backgroundAndResume(tester);
+    await elapse(tester, 7);
+    expect(changes, isEmpty);
+    expect(pages(tester).page, 0);
+    await elapse(tester, 1);
+    expect(changes, ['Beta']);
+  });
+
+  testWidgets('backgrounding cancels a running auto advance before resuming', (
+    tester,
+  ) async {
+    await show(tester);
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(pages(tester).page, inExclusiveRange(0, .5));
+    backgroundAndResume(tester);
+    expect(pages(tester).page, 0);
+    await elapse(tester, 1);
+    expect(changes, isEmpty);
+    expect(pages(tester).page, 0);
+  });
+
   testWidgets('hiding mid-advance keeps the last visible film on resume', (
     tester,
   ) async {

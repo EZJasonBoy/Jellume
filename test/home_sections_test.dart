@@ -9,6 +9,7 @@ import 'package:jellume/l10n/strings.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/home.dart';
 import 'package:jellume/ui/library_cover_collage.dart';
+import 'package:jellume/ui/page_control.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -149,6 +150,51 @@ void main() {
       'Series',
       'Movie',
     ]);
+  });
+
+  testWidgets('inserting a hero keeps the initial caption, page and backdrop', (
+    tester,
+  ) async {
+    final app = await createApp();
+    final api = app.fixture;
+    MediaItem film(String id) => MediaItem({
+      ...media(id).data,
+      'BackdropImageTags': ['art-$id'],
+    });
+    var films = [film('A'), film('B')];
+    api.onQuery = (params, _) async => params['ParentId'] == library.id
+        ? MediaPage(films, films.length)
+        : MediaPage([], 0);
+    await show(tester, app);
+
+    void expectHero(String id, int page) {
+      expect(find.widgetWithText(HeroCarousel, id), findsOneWidget);
+      final dots = tester.widget<CarouselPageControl>(
+        find.byType(CarouselPageControl),
+      );
+      expect(dots.currentPage, page);
+      expect(dots.controller!.page, page);
+      expect(
+        tester.widget<Ambient>(find.byType(Ambient)).image,
+        api.artwork(film(id), 'Backdrop', 480)!,
+      );
+    }
+
+    Future<void> refresh(List<String> ids) async {
+      films = ids.map(film).toList();
+      await tester
+          .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+          .onRefresh();
+      await tester.pumpAndSettle();
+    }
+
+    expectHero('A', 0);
+    await refresh(['X', 'A', 'B']);
+    expectHero('A', 1);
+    await refresh(['X', 'B']);
+    expectHero('X', 0);
+    await refresh(['A', 'X', 'B']);
+    expectHero('X', 1);
   });
 
   testWidgets('server selection drops a late response from the old home', (
