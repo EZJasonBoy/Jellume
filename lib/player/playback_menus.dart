@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -11,11 +12,14 @@ import '../core/xunlei_subtitles.dart';
 import '../core/playback_quality.dart';
 import '../l10n/strings.dart';
 import '../ui/components.dart';
+import '../ui/tv_mode.dart';
 import 'caption_panel.dart';
 import 'session.dart';
 import 'subtitle_search.dart';
 import 'subtitle_sync_dialog.dart';
 import 'subtitle_timing.dart';
+
+typedef _MenuChoice<T> = ({T value, String title, String? subtitle});
 
 class PlaybackMenus {
   final BuildContext context;
@@ -34,10 +38,12 @@ class PlaybackMenus {
 
   Widget _choice(
     String title, {
+    Key? key,
     String? subtitle,
     required bool selected,
     required VoidCallback? onTap,
   }) => ListTile(
+    key: key,
     title: Text(title),
     subtitle: subtitle == null ? null : Text(subtitle),
     trailing: selected ? const Icon(CupertinoIcons.checkmark) : null,
@@ -55,42 +61,141 @@ class PlaybackMenus {
     _ => name ?? context.tr(audio ? '音轨 {0}' : '字幕 {0}', [id]),
   };
 
-  VoidCallback _selectAndClose(Future<void> Function() select) {
-    final current = _mediaGuard(session);
-    return () {
-      if (!current()) return;
-      Future<void>.sync(select).catchError((Object error) {
-        if (context.mounted && current()) {
-          toast(context, readableError(error, context.strings));
+  void _selectionMenu<T>(
+    String title,
+    BuildContext? trigger, {
+    required List<_MenuChoice<T>> Function(BuildContext) choices,
+    required bool Function(T) selected,
+    required Future<void> Function(T) select,
+  }) {
+    final account = session.app.active;
+    var displayed = <_MenuChoice<T>>[];
+    ({int generation, int checked})? previous;
+    var rows = const Column(mainAxisSize: MainAxisSize.min);
+
+    Widget build(BuildContext sheet, Widget? _) {
+      // The decoder can temporarily clear all tracks. Keep focus and scroll
+      // on the old rows until the replacement is ready, without allowing taps.
+      if (session.closed ||
+          session.app.active != account ||
+          (!session.ready && previous != null)) {
+        return rows;
+      }
+      final options = choices(sheet);
+      final state = (
+        generation: session.mediaGeneration,
+        checked: options.indexWhere((option) => selected(option.value)),
+      );
+      final sameOptions = listEquals(displayed, options);
+      if (sameOptions && state == previous) return rows;
+
+      final current = _mediaGuard(session, requireReady: true);
+      void choose(int index) {
+        if (!current() ||
+            !identical(displayed, options) ||
+            !sheet.mounted ||
+            ModalRoute.of(sheet)?.isCurrent != true) {
+          return;
         }
-      });
-      Navigator.pop(context);
-    };
+        // The track list may have changed before the next frame.
+        final live = choices(sheet).elementAtOrNull(index);
+        if (live == null || live != options[index]) return;
+        Future<void>.sync(() => select(live.value)).catchError((Object error) {
+          if (context.mounted && current()) {
+            toast(context, readableError(error, context.strings));
+          }
+        });
+        Navigator.pop(sheet);
+      }
+
+      if (!sameOptions) _keepChoiceVisible(sheet, displayed, options);
+      displayed = options;
+      previous = state;
+      return rows = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (index, option) in options.indexed)
+            _choice(
+              option.title,
+              key: ValueKey(option),
+              subtitle: option.subtitle,
+              selected: state.checked == index,
+              onTap: () => choose(index),
+            ),
+        ],
+      );
+    }
+
+    menu(title, [
+      ListenableBuilder(listenable: session, builder: build),
+    ], trigger);
   }
 
-  void speeds([BuildContext? trigger]) => menu(context.tr('播放速度'), [
-    for (final rate in [.5, .75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0])
-      _choice(
-        '$rate×',
-        selected: session.player.state.rate == rate,
-        onTap: _selectAndClose(() => session.selectRate(rate)),
-      ),
-  ], trigger);
+  // A replacement row must cancel an in-flight tap, but TV focus follows
+  // the track ID even if the decoder updates its title or language.
+  void _keepChoiceVisible<T>(
+    BuildContext sheet,
+    List<_MenuChoice<T>> before,
+    List<_MenuChoice<T>> after,
+  ) {
+    if (before.isEmpty || after.isEmpty || !TvMode.of(sheet)) return;
+    final group = Focus.maybeOf(sheet, createDependency: false);
+    if (group == null || !group.hasFocus) return;
+    Key? rowKey(FocusNode? node) =>
+        node?.context?.findAncestorWidgetOfExactType<ListTile>()?.key;
+    final focused = rowKey(FocusManager.instance.primaryFocus);
+    if (focused is! ValueKey<_MenuChoice<T>>) return;
+    final index = before.indexOf(focused.value);
+    if (index < 0) return;
+    final match = after.indexWhere((row) => row.value == before[index].value);
+    final target = ValueKey(
+      after[match < 0 ? index.clamp(0, after.length - 1) : match],
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!sheet.mounted || ModalRoute.isCurrentOf(sheet) != true) return;
+      final node = group.traversalDescendants
+          .where((n) => rowKey(n) == target)
+          .firstOrNull;
+      if (node == null) return;
+      final bounds = group.rect;
+      if (!node.hasPrimaryFocus ||
+          node.rect.top < bounds.top ||
+          node.rect.bottom > bounds.bottom) {
+        tvRequestFocus(node, alignment: .5);
+      }
+    });
+  }
 
-  void audio([BuildContext? trigger]) => menu(context.tr('音轨'), [
-    for (final track in session.audioTracks)
-      _choice(
-        _trackTitle(
-          context,
-          track.id,
-          track.title ?? track.language,
-          audio: true,
+  void speeds([BuildContext? trigger]) => _selectionMenu<double>(
+    context.tr('播放速度'),
+    trigger,
+    choices: (_) => [
+      for (final rate in const [.5, .75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0])
+        (value: rate, title: '$rate×', subtitle: null),
+    ],
+    selected: (rate) => session.player.state.rate == rate,
+    select: session.selectRate,
+  );
+
+  void audio([BuildContext? trigger]) => _selectionMenu<AudioTrack>(
+    context.tr('音轨'),
+    trigger,
+    choices: (sheet) => [
+      for (final track in session.audioTracks)
+        (
+          value: track,
+          title: _trackTitle(
+            sheet,
+            track.id,
+            track.title ?? track.language,
+            audio: true,
+          ),
+          subtitle: track.language,
         ),
-        subtitle: track.language,
-        selected: session.audioTrackId == track.id,
-        onTap: _selectAndClose(() => session.selectAudio(track)),
-      ),
-  ], trigger);
+    ],
+    selected: (track) => session.audioTrackId == track.id,
+    select: session.selectAudio,
+  );
 
   // A selection can outlive the sheet that started it. A reopened list must
   // unlock on completion even when the session itself emits no change.

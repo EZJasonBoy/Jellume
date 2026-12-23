@@ -14,6 +14,23 @@ import 'package:jellume/player/translated_subtitles.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fixture_api.dart';
+
+// Use the real selectRate extension and an Apple TV player without a decoder.
+class _RateSession extends PlaybackSession {
+  _RateSession(AppState app)
+    : super(
+        app: app,
+        server: fixtureServer,
+        item: media('film'),
+        appleTv: true,
+      );
+
+  @override
+  int mediaGeneration = 0;
+}
 
 class _Player extends Fake implements Player {
   @override
@@ -81,12 +98,12 @@ class _Session extends ChangeNotifier with Fake implements PlaybackSession {
   }
 
   @override
-  List<AudioTrack> get audioTracks => [
-    ...player.state.tracks.audio,
+  List<AudioTrack> audioTracks = [
+    ...const Tracks().audio,
     const AudioTrack('3', null, null),
   ];
   @override
-  String get audioTrackId => '3';
+  String audioTrackId = '3';
   @override
   Future<void> selectAudio(AudioTrack track) => _select(track.id);
   @override
@@ -118,16 +135,16 @@ void main() {
   late _Session session;
   late PlaybackMenus menus;
 
-  Future<void> open(
-    WidgetTester tester, {
+  Future<PlaybackMenus> mount(
+    WidgetTester tester,
+    PlaybackSession session, {
     bool tv = false,
-    bool audio = false,
+    bool appleTv = false,
   }) async {
-    session = _Session();
-    addTearDown(session.dispose);
     await tester.pumpWidget(
       TvMode(
-        enabled: tv,
+        enabled: tv || appleTv,
+        appleTv: appleTv,
         child: const MaterialApp(
           localizationsDelegates: [AppStrings.delegate],
           home: Scaffold(),
@@ -135,7 +152,7 @@ void main() {
       ),
     );
     final context = tester.element(find.byType(Scaffold));
-    menus = PlaybackMenus(
+    return PlaybackMenus(
       context,
       session,
       (title, children, [trigger]) => showPlaybackMenuSheet(
@@ -147,6 +164,16 @@ void main() {
       () => true,
       (_) async {},
     );
+  }
+
+  Future<void> open(
+    WidgetTester tester, {
+    bool tv = false,
+    bool audio = false,
+  }) async {
+    session = _Session();
+    addTearDown(session.dispose);
+    menus = await mount(tester, session, tv: tv);
     if (audio) {
       menus.audio();
     } else {
@@ -157,6 +184,12 @@ void main() {
 
   ListTile row(WidgetTester tester, String title) =>
       tester.widget(find.widgetWithText(ListTile, title));
+
+  Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+    final tv = tester.widget<TvMode>(find.byType(TvMode));
+    await tester.sendKeyEvent(key, platform: tv.appleTv ? 'ios' : 'android');
+    await tester.pumpAndSettle();
+  }
 
   testWidgets(
     'audio closes immediately and reports a late error on the player',
@@ -191,8 +224,173 @@ void main() {
     await tester.tap(find.text('1.25×'));
     await tester.pumpAndSettle();
     expect(find.text('1.25×'), findsOneWidget);
+    session.mediaGeneration++;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.25×'));
+    await tester.pumpAndSettle();
+    expect(find.text('1.25×'), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
   });
+
+  testWidgets('TV speed selection survives a decoder restart in place', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
+    final playback = _RateSession(app)..ready = true;
+    addTearDown(app.dispose);
+    menus = await mount(tester, playback, appleTv: true);
+    menus.speeds();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    final focus = FocusManager.instance.primaryFocus;
+    final old = row(tester, '0.75×');
+    playback.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(row(tester, '0.75×'), same(old));
+
+    playback.mediaGeneration++;
+    playback.ready = false;
+    playback.notifyListeners();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.select);
+    expect(playback.player.state.rate, 1);
+    playback.ready = true;
+    playback.notifyListeners();
+    await tester.pumpAndSettle();
+    old.onTap!();
+    await tester.pumpAndSettle();
+    expect(playback.player.state.rate, 1);
+    expect(FocusManager.instance.primaryFocus, focus);
+    await press(tester, LogicalKeyboardKey.select);
+    expect(playback.player.state.rate, .75);
+    expect(find.byType(ListTile), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    playback.dispose();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'TV audio refresh keeps the focused track visible and selectable',
+    (tester) async {
+      session = _Session();
+      addTearDown(session.dispose);
+      final tracks = [
+        for (var i = 0; i < 18; i++) AudioTrack('server:$i', 'Track $i', 'en'),
+      ];
+      session.audioTracks = tracks;
+      menus = await mount(tester, session, appleTv: true);
+      menus.audio();
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 12; i++) {
+        await press(tester, LogicalKeyboardKey.arrowDown);
+      }
+      expect(find.text('Track 12').hitTestable(), findsOneWidget);
+      final focus = FocusManager.instance.primaryFocus;
+      final old = row(tester, 'Track 12');
+      final offset = tester.getTopLeft(find.text('Track 12'));
+      session.audioTracks = [
+        for (final t in tracks) AudioTrack(t.id, t.title, t.language),
+      ];
+      session.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(row(tester, 'Track 12'), same(old));
+
+      session.mediaGeneration++;
+      session.ready = false;
+      session.audioTracks = [];
+      session.notifyListeners();
+      await tester.pumpAndSettle();
+      await press(tester, LogicalKeyboardKey.select);
+      expect(session.choices, isEmpty);
+      session.audioTracks = tracks;
+      session.audioTrackId = 'server:11';
+      session.ready = true;
+      session.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(row(tester, 'Track 11').trailing, isNotNull);
+      expect(FocusManager.instance.primaryFocus, focus);
+      expect(tester.getTopLeft(find.text('Track 12')), offset);
+      old.onTap!();
+      expect(session.choices, isEmpty);
+
+      session.audioTracks = [
+        const AudioTrack('server:12', 'Restored', 'de'),
+        ...tracks.take(12),
+        ...tracks.skip(13),
+      ];
+      session.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text('Restored').hitTestable(), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.select);
+      expect(session.choices, ['server:12']);
+      expect(find.byType(ListTile), findsNothing);
+    },
+  );
+
+  testWidgets('TV focus falls back to a nearby track when a track disappears', (
+    tester,
+  ) async {
+    await open(tester, audio: true, tv: true);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    session.audioTracks = [const AudioTrack('av:1', 'New track', null)];
+    session.mediaGeneration++;
+    session.notifyListeners();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.select);
+    expect(session.choices, ['av:1']);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets(
+    'replaced audio rows cannot act on the updated or reopened menu',
+    (tester) async {
+      await open(tester, audio: true);
+      final old = row(tester, 'Audio track 3').onTap!;
+      session.audioTracks.last = const AudioTrack('3', 'Commentary', 'de');
+      session.notifyListeners();
+      old();
+      expect(session.choices, isEmpty);
+      await tester.pumpAndSettle();
+      final updated = row(tester, 'Commentary').onTap!;
+      expect(find.text('de'), findsOneWidget);
+      old();
+      await tester.pumpAndSettle();
+      expect(session.choices, isEmpty);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      menus.audio();
+      await tester.pumpAndSettle();
+      updated();
+      await tester.pumpAndSettle();
+      expect(session.choices, isEmpty);
+      await tester.tap(find.text('Commentary'));
+      await tester.pumpAndSettle();
+      expect(session.choices, ['3']);
+    },
+  );
+
+  testWidgets(
+    'a press started on a retired audio track cannot select its replacement',
+    (tester) async {
+      await open(tester, audio: true);
+      final touch = await tester.startGesture(
+        tester.getCenter(find.text('Audio track 3')),
+      );
+      session.mediaGeneration++;
+      session.audioTracks.last = const AudioTrack('4', 'Replacement', null);
+      session.notifyListeners();
+      await tester.pump();
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(session.choices, isEmpty);
+      await tester.tap(find.text('Replacement'));
+      await tester.pumpAndSettle();
+      expect(session.choices, ['4']);
+    },
+  );
 
   testWidgets(
     'subtitle rows deduplicate server tracks and keep selection distinct',
