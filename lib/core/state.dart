@@ -49,29 +49,54 @@ class AppState extends ChangeNotifier {
     if (!_disposed) AppNetwork.configure(value);
   }
 
-  // Address edits retain the switch state at commit time.
+  Future<void>? _pendingProxyWrite;
+
   Future<void> saveNetworkProxy(String url, {bool? enabled, ProxyType? type}) =>
-      _enqueue(() async {
-        if (!supportsNetworkProxy) throw UnsupportedError('TV only');
-        final next = NetworkProxy.tryParse(
-          url,
-          enabled: enabled ?? (_proxy.enabled && url.trim().isNotEmpty),
-          type: type ?? _proxy.type,
-        );
-        if (next == null) {
-          throw const FormatException(NetworkProxy.invalidMessage);
-        }
-        if (_proxy.matches(next)) return;
-        try {
-          await _storage.writeProxy(next);
-        } catch (_) {
-          throw PersistenceError('设置保存失败');
-        }
-        _applyProxy(next);
-        settingsWriteError = null;
-        settingsRevision++;
-        if (!_disposed) notifyListeners();
-      });
+      _saveProxy(url: url, enabled: enabled, type: type);
+
+  Future<void> setNetworkProxyEnabled(bool enabled) =>
+      _saveProxy(enabled: enabled);
+
+  Future<void> setNetworkProxyType(ProxyType type) => _saveProxy(type: type);
+
+  Future<void> _saveProxy({String? url, bool? enabled, ProxyType? type}) {
+    final previous = _pendingProxyWrite;
+    final write = _pendingProxyWrite = _enqueue(() async {
+      if (!supportsNetworkProxy) throw UnsupportedError('TV only');
+      var address = url;
+      if (address == null) {
+        // The queue survives failures. A dependent edit must not silently
+        // enable or change the old address after a failed save.
+        if (enabled != false && previous != null) await previous;
+        final authority = _proxy.authority;
+        if (enabled != null && authority.isEmpty) return;
+        address = type == null || authority.isEmpty
+            ? _proxy.url
+            : '${type.name}://$authority';
+      }
+      final next = NetworkProxy.tryParse(
+        address,
+        enabled: enabled ?? (_proxy.enabled && address.trim().isNotEmpty),
+        type: type ?? _proxy.type,
+      );
+      if (next == null) {
+        throw const FormatException(NetworkProxy.invalidMessage);
+      }
+      if (_proxy.matches(next)) return;
+      try {
+        await _storage.writeProxy(next);
+      } catch (_) {
+        throw PersistenceError('设置保存失败');
+      }
+      _applyProxy(next);
+      settingsWriteError = null;
+      settingsRevision++;
+      if (!_disposed) notifyListeners();
+    });
+    return write.whenComplete(() {
+      if (identical(_pendingProxyWrite, write)) _pendingProxyWrite = null;
+    });
+  }
 
   bool _disposed = false;
   PersistenceError? settingsWriteError;

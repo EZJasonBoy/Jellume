@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,8 +8,25 @@ import 'package:jellume/core/state.dart';
 import 'package:jellume/l10n/strings.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/settings.dart';
+import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _ProxyStorage implements FlutterSecureStorage {
+  final _writes = <Completer<void>>[];
+
+  Completer<void> holdWrite() {
+    final write = Completer<void>();
+    _writes.add(write);
+    return write;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName != #write) return super.noSuchMethod(invocation);
+    return _writes.isEmpty ? Future<void>.value() : _writes.removeAt(0).future;
+  }
+}
 
 class _FailingPreferences implements SharedPreferences {
   _FailingPreferences(this.base);
@@ -39,14 +57,20 @@ void main() {
     return app;
   }
 
-  Future<void> show(WidgetTester tester, AppState app, String group) async {
+  Future<void> show(
+    WidgetTester tester,
+    AppState app,
+    String group, {
+    bool tv = false,
+  }) async {
+    final page = SettingsDetail(group: group);
     await tester.pumpWidget(
       AppScope(
         state: app,
         child: MaterialApp(
           localizationsDelegates: const [AppStrings.delegate],
           locale: const Locale('en'),
-          home: SettingsDetail(group: group),
+          home: tv ? TvMode(enabled: true, child: page) : page,
         ),
       ),
     );
@@ -54,6 +78,91 @@ void main() {
   }
 
   Finder picker(String key) => find.byKey(ValueKey('setting/$key'));
+
+  const proxyA = 'http://a.invalid:8000';
+  const proxyB = 'https://b.invalid';
+
+  Future<(AppState, _ProxyStorage)> showProxy(WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = _ProxyStorage();
+    final app = AppState(
+      await SharedPreferences.getInstance(),
+      secure: storage,
+      supportsNetworkProxy: true,
+    );
+    addTearDown(app.dispose);
+    addTearDown(() => AppNetwork.configure(NetworkProxy.off));
+    await app.saveNetworkProxy(proxyA);
+    await show(tester, app, 'network', tv: true);
+    return (app, storage);
+  }
+
+  void submitProxy(WidgetTester tester, String url) {
+    final field = tester.widget<TvKeyboardTarget>(
+      find.byType(TvKeyboardTarget),
+    );
+    field.controller.text = url;
+    field.onSubmitted!(url);
+  }
+
+  testWidgets('a late failure preserves the final B in B-C-B', (tester) async {
+    final (app, storage) = await showProxy(tester);
+    final first = storage.holdWrite();
+    final middle = storage.holdWrite();
+    final last = storage.holdWrite();
+    const proxyC = 'https://c.invalid';
+    submitProxy(tester, proxyB);
+    submitProxy(tester, proxyC);
+    submitProxy(tester, proxyB);
+    await tester.pump();
+    first.completeError(StateError('failed'));
+    await tester.pumpAndSettle();
+    expect(find.text(proxyB), findsOneWidget);
+    middle.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, proxyC);
+    expect(find.text(proxyB), findsOneWidget);
+    await tester.tap(find.text('Use proxy'));
+    last.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, proxyB);
+    expect(app.networkProxy.enabled, isTrue);
+  });
+
+  testWidgets('proxy type and switch follow the new address', (tester) async {
+    final (app, storage) = await showProxy(tester);
+    final write = storage.holdWrite();
+    submitProxy(tester, proxyB);
+    tester
+        .widget<GlassPicker<ProxyType>>(picker('proxyType'))
+        .onChanged(ProxyType.socks5);
+    await tester.tap(find.text('Use proxy'));
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.url, 'socks5://b.invalid');
+    expect(app.networkProxy.enabled, isTrue);
+  });
+
+  testWidgets('failed or cleared edits cancel queued enable', (tester) async {
+    final (app, storage) = await showProxy(tester);
+    final write = storage.holdWrite();
+    submitProxy(tester, proxyB);
+    await tester.tap(find.text('Use proxy'));
+    write.completeError(StateError('private storage error'));
+    await tester.pumpAndSettle();
+    expect(app.settingsWriteError?.message, '设置保存失败');
+    expect(app.networkProxy.url, proxyA);
+    expect(app.networkProxy.enabled, isFalse);
+    expect(find.text(proxyA), findsOneWidget);
+
+    final clear = storage.holdWrite();
+    submitProxy(tester, '');
+    await tester.tap(find.text('Use proxy'));
+    clear.complete();
+    await tester.pumpAndSettle();
+    expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+    expect(app.settingsWriteError, isNull);
+  });
 
   testWidgets('failed reset retains preferences and the saved proxy', (
     tester,

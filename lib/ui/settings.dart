@@ -82,6 +82,7 @@ class _SettingField extends StatefulWidget {
 class _SettingFieldState extends State<_SettingField> {
   late final controller = TextEditingController(text: widget.value);
   late String committed = widget.value;
+  Future<bool>? _pendingCommit;
   final focus = FocusNode();
   @override
   void initState() {
@@ -102,8 +103,12 @@ class _SettingFieldState extends State<_SettingField> {
     );
     if (next == committed) return;
     committed = next;
-    final saved = await widget.onCommit(next);
-    if (saved || !mounted || committed != next) return;
+    // A later submission can have the same text as this one.
+    final request = _pendingCommit = widget.onCommit(next);
+    final saved = await request;
+    if (!mounted || !identical(_pendingCommit, request)) return;
+    _pendingCommit = null;
+    if (saved) return;
     // Allow a retry without overwriting a newer edit.
     committed = widget.value;
     if (!focus.hasFocus && controller.text == next) controller.text = committed;
@@ -112,7 +117,9 @@ class _SettingFieldState extends State<_SettingField> {
   @override
   void didUpdateWidget(_SettingField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value && !focus.hasFocus) {
+    if (widget.value != oldWidget.value &&
+        _pendingCommit == null &&
+        !focus.hasFocus) {
       committed = widget.value;
       controller.text = widget.value;
     }
@@ -485,13 +492,6 @@ class _SettingsDetailState extends State<SettingsDetail> {
 
   Future<bool> _saveSetting(AppState app, String key, Object value) =>
       _persist(() => app.setSetting(key, value));
-
-  Future<bool> _saveProxy(
-    AppState app,
-    String url, {
-    ProxyType? type,
-    bool? enabled,
-  }) => _persist(() => app.saveNetworkProxy(url, type: type, enabled: enabled));
 
   TextStyle? get rowStyle => Theme.of(context).textTheme.bodyLarge;
   TextStyle? get descriptionStyle =>

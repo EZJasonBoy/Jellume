@@ -113,14 +113,7 @@ extension _SettingsSections on _SettingsDetailState {
         title: context.tr('代理类型'),
         options: {for (final option in ProxyType.values) option: option.label},
         value: saved.type,
-        onChanged: (next) {
-          final address = saved.authority;
-          _saveProxy(
-            app,
-            address.isEmpty ? '' : '${next.name}://$address',
-            type: next,
-          );
-        },
+        onChanged: (next) => _persist(() => app.setNetworkProxyType(next)),
       ),
       _SettingField(
         value: saved.url,
@@ -134,22 +127,24 @@ extension _SettingsSections on _SettingsDetailState {
           floatingLabelBehavior: FloatingLabelBehavior.always,
           errorMaxLines: 4,
         ),
-        onCommit: (url) => _saveProxy(app, url),
+        onCommit: (url) => _persist(() => app.saveNetworkProxy(url)),
       ),
       _switchRow(
         '开启代理',
         saved.enabled,
         saved.url.isEmpty
             ? null
-            : (enabled) => _saveProxy(app, saved.url, enabled: enabled),
+            : (enabled) => _persist(() => app.setNetworkProxyEnabled(enabled)),
         saved.url.isEmpty ? '请先填写有效的代理地址' : null,
       ),
       if (saved.blocked)
         ListTile(
           title: Text(context.tr('无法读取代理设置，请重新保存')),
           trailing: Text(context.tr('清空')),
-          onTap: () =>
-              _saveProxy(app, '', type: ProxyType.http, enabled: false),
+          onTap: () => _persist(
+            () =>
+                app.saveNetworkProxy('', type: ProxyType.http, enabled: false),
+          ),
         ),
       _note('可填写主机和端口，或粘贴完整 URL。清空地址会关闭代理。'),
       _note('开启后，所有应用内 HTTP 和 HTTPS 请求都经过代理，包括局域网请求。代理不可用时不会直连。请只使用可信的代理。'),
