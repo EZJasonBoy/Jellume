@@ -39,7 +39,11 @@ final _video = find.byWidgetPredicate(
   (w) => w is ExcludeFocus && w.key is ObjectKey,
 );
 
-Future<PlaybackSession> _mount(WidgetTester tester, {bool tv = false}) async {
+Future<PlaybackSession> _mount(
+  WidgetTester tester, {
+  bool tv = false,
+  int episodeIndex = 0,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(960, 540);
   addTearDown(tester.view.reset);
@@ -81,7 +85,7 @@ Future<PlaybackSession> _mount(WidgetTester tester, {bool tv = false}) async {
         child: MaterialApp(
           home: PlayerPage(
             server: fixtureServer,
-            item: episodes.first,
+            item: episodes[episodeIndex],
             queue: episodes,
           ),
         ),
@@ -142,6 +146,31 @@ void main() {
     expect(find.byTooltip('弹幕'), findsNothing);
     expect(find.byTooltip('更多播放设置'), findsOneWidget);
   });
+
+  for (final index in [0, 1]) {
+    testWidgets('transport and menu agree at queue index $index', (
+      tester,
+    ) async {
+      final session = await _mount(tester, episodeIndex: index);
+      PlaybackTransportControls controls() => tester.widget(_transport);
+      final previous = find.widgetWithText(ListTile, '上一个视频');
+      final next = find.widgetWithText(ListTile, '下一个视频');
+      expect(controls().showSwitch, isTrue);
+      expect(controls().onPrevious != null, index > 0);
+      expect(controls().onNext != null, index == 0);
+      await tester.tap(find.byTooltip('更多播放设置'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListTile>(previous).enabled, index > 0);
+      expect(tester.widget<ListTile>(next).enabled, index == 0);
+
+      await session.app.setSetting('showSwitchMediaButton', false);
+      await tester.pumpAndSettle();
+      expect(previous, findsNothing);
+      expect(next, findsNothing);
+      await _back(tester);
+      expect(controls().showSwitch, isFalse);
+    });
+  }
 
   testWidgets('progress ticks update the timeline without replacing controls', (
     tester,

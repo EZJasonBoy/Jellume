@@ -464,20 +464,14 @@ extension _PlayerPageView on _PlayerPageState {
       activity();
     }
 
-    VoidCallback? switchAction(int direction) =>
-        !switching && queue?.adjacent(direction) != null
-        ? () => adjacent(direction)
-        : null;
-
     return PlaybackTransportControls(
       playPauseFocusNode: _tv ? _tvTransportFocus : null,
       playing: playing,
       rewindSeconds: rewind,
       forwardSeconds: forward,
-      showSwitch:
-          s.app.flag('showSwitchMediaButton') && queue?.hasContext == true,
-      onPrevious: switchAction(-1),
-      onNext: switchAction(1),
+      showSwitch: _showSwitchButtons(s),
+      onPrevious: _switchAction(-1),
+      onNext: _switchAction(1),
       onPlayPause: switching || s.loading || s.error != null
           ? null
           : () {

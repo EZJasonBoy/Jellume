@@ -689,6 +689,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
   }
 
+  bool _showSwitchButtons(PlaybackSession s) =>
+      s.app.flag('showSwitchMediaButton') && queue?.hasContext == true;
+
+  Future<void> Function()? _switchAction(int direction) =>
+      !switching && queue?.adjacent(direction) != null
+      ? () => adjacent(direction)
+      : null;
+
   Future<void> adjacent(int direction) async {
     final target = queue?.adjacent(direction);
     if (target != null) await _switchTo(target);
