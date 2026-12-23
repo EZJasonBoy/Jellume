@@ -55,15 +55,13 @@ extension _MobilePlayback on PlaybackSession {
         _notifyPlaybackChanged();
         if (!current()) return;
       }
-      final result = object(
-        await scope.playbackInfo(
-          maxBitrate,
-          (work) =>
-              _requestMobilePlaybackInfo(api, work, selectedId, maxBitrate),
-        ),
+      final result = await scope.playbackInfo(
+        maxBitrate,
+        (work) => _requestMobilePlaybackInfo(api, work, selectedId, maxBitrate),
       );
       if (!current()) {
         await _discardPlaybackInfo(
+          api,
           string(result['PlaySessionId']),
           maxBitrate != null,
         );
@@ -138,8 +136,8 @@ extension _MobilePlayback on PlaybackSession {
     selectedServerSubtitle = null;
     serverSubtitleIndices.clear();
     loading = opening;
+    _leavePlayback();
     error = null;
-    ready = false;
     if (opening && _sameAccount) _notifyPlaybackChanged();
     if (_mobileOpened || started || encoded) {
       _mobileOpened = false;
@@ -147,12 +145,12 @@ extension _MobilePlayback on PlaybackSession {
     }
   }
 
-  Future<Object?> _requestMobilePlaybackInfo(
+  Future<Json> _requestMobilePlaybackInfo(
     MediaApi api,
     RequestScope scope,
     String? selectedId,
     int? maxBitrate,
-  ) {
+  ) async {
     final options = <String, dynamic>{
       ...playbackQualityOptions(maxBitrate),
       'UserId': server.userId,
@@ -163,7 +161,7 @@ extension _MobilePlayback on PlaybackSession {
         ),
       'SubtitleStreamIndex': -1,
     };
-    return api.post(
+    final response = await api.post(
       '/Items/${Uri.encodeComponent(item.id)}/PlaybackInfo',
       params: server.protocol == 'emby' ? options : const {},
       body: {
@@ -192,6 +190,16 @@ extension _MobilePlayback on PlaybackSession {
       },
       scope: scope,
     );
+    final result = object(response);
+    if (scope.cancelled) {
+      await _discardPlaybackInfo(
+        api,
+        string(result['PlaySessionId']),
+        maxBitrate != null,
+      );
+      throw const Cancelled();
+    }
+    return result;
   }
 
   Future<({Json source, Uri uri})> _bindMobileSource(
@@ -211,7 +219,7 @@ extension _MobilePlayback on PlaybackSession {
             (selected['SupportsTranscoding'] != true ||
                 sessionId.trim().isEmpty ||
                 string(selected['TranscodingUrl']).isEmpty))) {
-      await _discardPlaybackInfo(sessionId, encoded);
+      await _discardPlaybackInfo(api, sessionId, encoded);
       if (selected == null) throw const FormatException('服务器没有返回可用的媒体版本');
       throw const FormatException('服务器无法提供所选码率，请检查转码权限');
     }

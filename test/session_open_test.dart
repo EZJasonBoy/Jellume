@@ -89,8 +89,9 @@ class _Api extends FixtureApi {
     if (path.endsWith('/PlaybackInfo')) {
       events.add('request ${data['MediaSourceId']}');
       requests.add((path: path, params: params, body: data, scope: scope!));
+      final id = 's${requests.length}';
       await onRequest?.call();
-      return {'PlaySessionId': 's${requests.length}', 'MediaSources': sources};
+      return {'PlaySessionId': id, 'MediaSources': sources};
     }
     events.add('$path ${data['PlaySessionId']}');
     reports.add(data);
@@ -540,6 +541,30 @@ void main() {
     },
   );
 
+  test(
+    'a new mobile open does not inherit completion while restoring subtitles',
+    () async {
+      await setup();
+      await session.open(sourceId: 'first');
+      player.emitPosition(90);
+      await pumpEventQueue();
+      player.state = player.state.copyWith(completed: true);
+      await switchAccount();
+      await pumpEventQueue();
+      expectRetired();
+      await app.select(api.server);
+      await rememberSubtitle();
+      final opening = session.open(sourceId: 'second');
+      await pendingSubtitle(opening);
+      player.emitPosition(24);
+      await pumpEventQueue();
+      await Future.wait([opening, session.stop()]);
+      final saved = app.itemPatch(api.server, session.item);
+      expect(saved?['Played'], isFalse);
+      expect(saved?['PlaybackPositionTicks'], 240000000);
+    },
+  );
+
   for (final tv in [false, true]) {
     final route = tv ? 'tvOS' : 'mobile';
 
@@ -648,6 +673,66 @@ void main() {
         await Future.wait([opening, stopping]);
         expect(deletes, ['late']);
         expect(player.starts, isEmpty);
+      },
+    );
+
+    test(
+      '$route keeps the previous checkpoint while the next route opens',
+      () async {
+        await setup(tv: tv);
+        await session.open(sourceId: 'first');
+        player.emitPosition(83);
+        await pumpEventQueue();
+        final started = Completer<void>();
+        api.onRequest = () {
+          started.complete();
+          return api.requests.last.scope.delay(const Duration(minutes: 1));
+        };
+        final opening = session.open(
+          sourceId: 'second',
+          position: const Duration(seconds: 8),
+        );
+        await started.future;
+        await Future.wait([opening, session.stop()]);
+        expect(
+          app.itemPatch(api.server, session.item)?['PlaybackPositionTicks'],
+          830000000,
+        );
+      },
+    );
+
+    test(
+      '$route can switch away from a transport that ignores cancellation',
+      () async {
+        await setup(tv: tv);
+        final started = Completer<RequestScope>();
+        final release = Completer<void>();
+        api.onRequest = () {
+          started.complete(api.requests.single.scope);
+          return release.future;
+        };
+        final opening = session.open(sourceId: 'first', maxBitrate: 5000000);
+        final work = await started.future;
+        api.onRequest = null;
+        try {
+          await session
+              .open(sourceId: 'second')
+              .timeout(const Duration(seconds: 3));
+          expect(work.cancelled, isTrue);
+          expect(session.ready, isTrue);
+        } finally {
+          release.complete();
+          await opening;
+        }
+        await pumpEventQueue();
+        expect(api.events.where((e) => e.startsWith('DELETE')), [
+          'DELETE /Videos/ActiveEncodings s1',
+        ]);
+        expect(api.events.where((e) => e.contains('/Stopped')), isEmpty);
+        await session.stop();
+        expect(api.events.where((e) => e.contains('/Stopped')), [
+          '/Sessions/Playing/Stopped s2',
+        ]);
       },
     );
 

@@ -117,7 +117,7 @@ extension _TvPlayback on PlaybackSession {
       position: request.initial ? null : request.resume,
       play: request.play,
     );
-    ready = false;
+    _leavePlayback();
     loading = true;
     error = null;
     _reporter?.pauseTimer();
@@ -149,11 +149,12 @@ extension _TvPlayback on PlaybackSession {
       final capabilities = await (_tvCapabilities ??= appleTvPlayer!
           .capabilities());
       while (stage != null && current()) {
+        final api = app.api(server);
         final minimum = stage;
         final plan = await request.scope.playbackInfo(
           request.maxBitrate,
           (work) => negotiateTvPlayback(
-            api: app.api(server),
+            api: api,
             itemId: item.id,
             scope: work,
             sourceId: selection.id,
@@ -163,11 +164,12 @@ extension _TvPlayback on PlaybackSession {
             preferredAudioIndex: selection.audioIndex,
             preferredAudioLanguage: app.text('preferredAudioLanguage'),
             minimumStage: minimum,
-            onDiscardEncoding: (id) => _discardPlaybackInfo(id, true),
+            onDiscardEncoding: (id) => _discardPlaybackInfo(api, id, true),
           ),
         );
         if (!current()) {
           await _discardPlaybackInfo(
+            api,
             plan.playSessionId,
             plan.requiresEncodingCleanup,
           );

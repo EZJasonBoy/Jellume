@@ -230,7 +230,7 @@ class PlaybackSession extends ChangeNotifier {
   ({String? sourceId, int? bitrate, Duration? position, bool play})? _tvRequest;
   Duration lastPosition = Duration.zero;
   bool hasValidPosition = false;
-  bool? _retiredCompletion;
+  ({Duration position, Duration duration, bool completed})? _retiredHistory;
   bool? _remotePaused;
   Future<void>? _stopJob;
   RequestScope? _subtitleScope;
@@ -584,7 +584,6 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _reportStarted() {
-    _retiredCompletion = null;
     _reporter = PlaybackReporter(
       app.api(server),
       recovery: ProgressRecovery(app),
@@ -1135,21 +1134,38 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> stop() => _stopJob ??= _stop();
 
-  bool get _playedToEnd =>
-      ready && _remotePaused == null && player.state.completed && error == null;
+  ({Duration position, Duration duration, bool completed}) get _history => (
+    position: lastPosition,
+    duration: player.state.duration > Duration.zero
+        ? player.state.duration
+        : _lastDuration,
+    completed:
+        ready &&
+        _remotePaused == null &&
+        player.state.completed &&
+        error == null,
+  );
+
+  void _leavePlayback() {
+    // A negotiation can update the requested position before a decoder is
+    // ready. Until then keep the last position the viewer actually reached.
+    if (ready) _retiredHistory = _history;
+    ready = false;
+  }
 
   void _finishHistory() {
-    final completed = _retiredCompletion ?? _playedToEnd;
-    _trakt?.finish(lastPosition, _traktDuration, completed: completed);
-    final hadPlayback =
-        ready || _retiredCompletion != null || appleTvPlayer != null;
-    if (!completed && !(hasValidPosition && hadPlayback)) return;
-    final duration = player.state.duration;
+    final history = ready ? _history : _retiredHistory ?? _history;
+    _trakt?.finish(
+      history.position,
+      _traktDuration,
+      completed: history.completed,
+    );
+    if (!history.completed && !hasValidPosition) return;
     app.updateUserData(server, item, {
       ...playbackHistoryPatch(
-        position: lastPosition,
-        duration: duration > Duration.zero ? duration : _lastDuration,
-        completed: completed,
+        position: history.position,
+        duration: history.duration,
+        completed: history.completed,
         watchedAt: DateTime.now(),
       ),
       if (traktPlan?.server.watched == true) 'Played': true,

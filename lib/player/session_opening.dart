@@ -7,7 +7,7 @@ Json? _findPlaybackSource(Iterable<Json> sources, String? id) =>
 // Cancel other work immediately, but give that response a bounded chance to
 // arrive so even a superseded open can release the encoder.
 final class _PlaybackScope extends RequestScope {
-  RequestScope? _negotiation;
+  void Function()? _expire;
   Timer? _deadline;
 
   Future<T> playbackInfo<T>(
@@ -16,12 +16,18 @@ final class _PlaybackScope extends RequestScope {
   ) async {
     check();
     if (bitrate == null) return request(this);
-    final work = _negotiation = RequestScope();
+    final work = RequestScope();
+    final expired = Completer<T>();
+    _expire = () {
+      work.cancel();
+      // A transport may ignore cancellation. Do not hold up the next open.
+      expired.completeError(const Cancelled());
+    };
     try {
-      return await request(work);
+      return await Future.any([request(work), expired.future]);
     } finally {
       _deadline?.cancel();
-      _negotiation = null;
+      _expire = null;
       work.cancel();
     }
   }
@@ -30,10 +36,22 @@ final class _PlaybackScope extends RequestScope {
   void cancel() {
     if (cancelled) return;
     super.cancel();
-    if (_negotiation case final pending?) {
-      _deadline = Timer(const Duration(seconds: 1), pending.cancel);
+    if (_expire case final expire?) {
+      _deadline = Timer(const Duration(seconds: 1), expire);
     }
   }
+}
+
+// A late response can arrive after a new player has started. Its cleanup
+// belongs to the original API, never to the current playback reporter.
+Future<void> _discardPlaybackInfo(
+  MediaApi api,
+  String sessionId,
+  bool encoded,
+) async {
+  if (!encoded || sessionId.trim().isEmpty) return;
+  await PlaybackReporter(api)
+      .finish({'PlaySessionId': sessionId}, encoded: true);
 }
 
 // Both backends serialize route changes with subtitle writes. Each backend
@@ -43,17 +61,15 @@ extension _PlaybackOpening on PlaybackSession {
       generation == _generation && _sameAccount;
 
   int _invalidatePlayback() {
-    if (ready) {
-      _retiredCompletion = _playedToEnd;
-      if (_tvPlan case final plan?) {
-        _tvRequest = (
-          sourceId: plan.source['Id'] as String? ?? _tvRequest?.sourceId,
-          bitrate: bitrate,
-          position: lastPosition,
-          play: appleTvPlayer!.playbackRequested,
-        );
-      }
+    if (_tvPlan case final plan? when ready) {
+      _tvRequest = (
+        sourceId: plan.source['Id'] as String? ?? _tvRequest?.sourceId,
+        bitrate: bitrate,
+        position: lastPosition,
+        play: appleTvPlayer!.playbackRequested,
+      );
     }
+    _leavePlayback();
     _generation++;
     _audioChoiceRevision++;
     _reporter?.pauseTimer();
@@ -101,7 +117,7 @@ extension _PlaybackOpening on PlaybackSession {
     if (closed || generation != _generation) return;
     try {
       if (appleTvPlayer != null) {
-        ready = loading = false;
+        loading = false;
         await _retireTvRoute();
       } else {
         await _retireMobileRoute();
@@ -115,15 +131,9 @@ extension _PlaybackOpening on PlaybackSession {
     playSessionId = null;
     transcode = false;
     if (closed || generation != _generation) return;
-    ready = loading = false;
+    loading = false;
     error = const Cancelled();
     _notifyPlaybackChanged();
-  }
-
-  Future<void> _discardPlaybackInfo(String sessionId, bool encoded) async {
-    if (encoded && sessionId.trim().isNotEmpty) {
-      await _finishReport({'PlaySessionId': sessionId}, true);
-    }
   }
 
   Future<void> _restoreOpenTiming(bool Function() current) async {
