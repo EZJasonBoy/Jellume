@@ -31,6 +31,7 @@ class _DelayedPreferences extends Fake implements SharedPreferences {
   final cache = <String, String>{};
   final writes = <Completer<bool>>[];
   _DelayedPreferences restart() => _DelayedPreferences(stored);
+  BackupProvider get provider => backupLocation(BackupProvider.values).provider;
   ({String directory, String user}) get location {
     final value = backupLocation(BackupProvider.values);
     return (directory: value.directory, user: value.user);
@@ -238,6 +239,7 @@ void main() {
         provider: BackupProvider.webDav,
       );
       await app.setSetting(networkSetting, true);
+      final before = app.preferences.getKeys();
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'http://127.0.0.1:5277/dav');
       await tester.enterText(fields.at(1), 'synthetic-user');
@@ -253,10 +255,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('已取消同步'), findsOneWidget);
-      expect(
-        app.preferences.getKeys().where((key) => key.startsWith('webdav/')),
-        isEmpty,
-      );
+      expect(app.preferences.getKeys(), before);
+      expect(app.preferences.getString('cloudBackup/provider'), 'webDav');
       await tester.tap(find.text('iCloud'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('WebDAV'));
@@ -311,15 +311,90 @@ void main() {
     prefs.writes[2].complete(true);
     await tester.pumpAndSettle();
     expect(find.text('设置保存失败'), findsNothing);
-    expect(prefs.stored['cloudBackup/provider'], 'iCloud');
+    expect(prefs.restart().provider, BackupProvider.iCloud);
   });
 
   const old = (directory: 'https://dav.invalid/old', user: 'previous');
   test('an incomplete WebDAV record cannot fall back to a legacy account', () {
     for (final raw in ['{', '{"directory":"https://dav.invalid/new"}']) {
-      final prefs = _DelayedPreferences({'webdav/location': raw});
+      final prefs = _DelayedPreferences({'cloudBackup/location': raw});
       expect(prefs.location, (directory: '', user: ''));
     }
+  });
+
+  test(
+    'provider and WebDAV destination are acknowledged in a single write',
+    () async {
+      final prefs = _DelayedPreferences({'cloudBackup/provider': 'iCloud'});
+      const next = (directory: 'https://dav.invalid/new', user: 'new');
+      Future<void> save() => prefs.saveBackupLocation(
+        provider: BackupProvider.webDav,
+        webDav: next,
+      );
+      final first = expectLater(save(), throwsA(isA<PersistenceError>()));
+      await pumpEventQueue();
+      expect(prefs.writes, hasLength(1));
+      prefs.writes.single.complete(false);
+      await first;
+      for (final cache in [prefs, prefs.restart()]) {
+        expect(cache.provider, BackupProvider.iCloud);
+        expect(cache.location, old);
+      }
+      final retry = save();
+      await pumpEventQueue();
+      expect(prefs.writes, hasLength(2));
+      prefs.writes.last.complete(true);
+      await retry;
+      expect(prefs.restart().provider, BackupProvider.webDav);
+      expect(prefs.restart().location, next);
+    },
+  );
+
+  testWidgets('a selected provider can be saved again after a failed write', (
+    tester,
+  ) async {
+    final prefs = _DelayedPreferences();
+    await _open(tester, (_) async => true, preferences: prefs);
+    await tester.tap(find.text('iCloud'));
+    await tester.pumpAndSettle();
+    prefs.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('设置保存失败'), findsOneWidget);
+    expect(prefs.provider, BackupProvider.webDav);
+    await tester.tap(find.text('iCloud'));
+    await tester.pumpAndSettle();
+    expect(prefs.writes, hasLength(2));
+    prefs.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('设置保存失败'), findsNothing);
+    expect(prefs.restart().provider, BackupProvider.iCloud);
+  });
+
+  testWidgets('an immediate preview waits for the provider retry', (
+    tester,
+  ) async {
+    final prefs = _DelayedPreferences();
+    var reads = 0;
+    await _open(tester, (call) async {
+      if (call.method == 'googleConfigured') return true;
+      reads++;
+      return {'account': 'synthetic'};
+    }, preferences: prefs);
+    await tester.tap(find.text('iCloud'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('预览并上传'));
+    await tester.pump();
+    prefs.writes.single.complete(false);
+    await tester.pump();
+    expect(prefs.writes, hasLength(2));
+    expect(reads, 0);
+    prefs.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(reads, 1);
+    expect(prefs.restart().provider, BackupProvider.iCloud);
+    expect(find.text('确认上传？'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
   });
 
   for (final throws in [true, false]) {
@@ -329,6 +404,7 @@ void main() {
         final prefs = _DelayedPreferences();
         expect(prefs.location, old);
         final first = prefs.saveBackupLocation(
+          provider: BackupProvider.webDav,
           webDav: (directory: 'https://dav.invalid/first', user: 'first'),
         );
         final error = expectLater(
@@ -356,7 +432,7 @@ void main() {
         expect(prefs.writes, hasLength(2));
         prefs.writes[1].complete(true);
         await retry;
-        expect(prefs.stored['cloudBackup/provider'], 'iCloud');
+        expect(prefs.restart().provider, BackupProvider.iCloud);
         expect(prefs.location, old);
         expect(prefs.restart().location, old);
       },

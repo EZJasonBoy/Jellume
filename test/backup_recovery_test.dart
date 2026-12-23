@@ -275,9 +275,14 @@ void main() {
     expect(saved.user, 'fixture');
     expect(backup.options['directory'], saved.directory);
     expect(backup.options['user'], saved.user);
-    final values = prefs.base.getKeys().map(prefs.base.get);
-    expect(values, isNot(contains('synthetic-password')));
-    expect(values, isNot(contains(secret)));
+    expect(jsonDecode(prefs.base.getString('cloudBackup/location')!), {
+      'provider': 'webDav',
+      'directory': 'https://dav.invalid/test',
+      'user': 'fixture',
+    });
+    final serialized = prefs.base.getKeys().map(prefs.base.get).join();
+    expect(serialized, isNot(contains('synthetic-password')));
+    expect(serialized, isNot(contains(secret)));
   });
 
   test(

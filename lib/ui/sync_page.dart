@@ -197,13 +197,20 @@ class _SyncPageState extends State<SyncPage> {
     }
   }
 
-  Future<void> prepareWebDav(AppState app, WebDavBackup store) async {
-    final path = directory.text.trim();
-    if (store.address.scheme == 'http') {
+  Future<void> prepareLocation(
+    AppState app,
+    BackupProvider selected,
+    BackupStore store,
+  ) async {
+    final dav = store is WebDavBackup
+        ? (directory: directory.text.trim(), user: store.user)
+        : null;
+    if (store is WebDavBackup && store.address.scheme == 'http') {
       await checkHttp(app, store.address.origin, warning: davHttpWarning);
     }
     await app.preferences.saveBackupLocation(
-      webDav: (directory: path, user: store.user),
+      provider: selected,
+      webDav: dav,
       check: store.check,
     );
   }
@@ -243,7 +250,7 @@ class _SyncPageState extends State<SyncPage> {
     final store = openStore(work);
     work.store = store;
     final coordinator = BackupCoordinator(app, store);
-    if (store is WebDavBackup) await prepareWebDav(app, store);
+    await prepareLocation(app, work.provider, store);
     showProgress(work, '正在读取云端配置…');
     final preview = await coordinator.preview(work.upload, secret);
     if (!mounted || !isCurrent(work)) throw const Cancelled();
@@ -416,16 +423,21 @@ class _SyncPageState extends State<SyncPage> {
       iosDriveAvailable == true;
 
   Future<void> selectProvider(BackupProvider item) async {
-    if (busy || provider == item || !available(item)) return;
+    if (busy || !available(item)) return;
+    final prefs = AppScope.read(context).preferences;
+    if (provider == item && prefs.backupLocation(providers).provider == item) {
+      return;
+    }
     final revision = ++_providerRevision;
     setState(() {
-      if (provider == BackupProvider.webDav) password.clear();
+      if (provider == BackupProvider.webDav && provider != item) {
+        password.clear();
+      }
       provider = item;
       status = null;
     });
     try {
-      await AppScope.read(context).preferences
-          .saveBackupLocation(provider: item);
+      await prefs.saveBackupLocation(provider: item);
     } on PersistenceError catch (error) {
       if (mounted && revision == _providerRevision && provider == item) {
         setState(() => status = _SyncFeedback(StatusKind.error, error.message));

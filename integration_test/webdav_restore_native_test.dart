@@ -129,14 +129,20 @@ void main() {
         );
         await tapText('Google Drive');
         expect(
-          app.preferences.getString('cloudBackup/provider'),
-          'googleDrive',
+          app.preferences.backupLocation(BackupProvider.values).provider,
+          BackupProvider.googleDrive,
         );
         await tapText('iCloud');
-        expect(app.preferences.getString('cloudBackup/provider'), 'iCloud');
+        expect(
+          app.preferences.backupLocation(BackupProvider.values).provider,
+          BackupProvider.iCloud,
+        );
       }
       await tapText('WebDAV');
-      expect(app.preferences.getString('cloudBackup/provider'), 'webDav');
+      expect(
+        app.preferences.backupLocation(BackupProvider.values).provider,
+        BackupProvider.webDav,
+      );
       final upload = find.widgetWithText(GlassActionButton, '预览并上传');
       await reveal(upload);
       expect(upload.hitTestable(), findsOneWidget);

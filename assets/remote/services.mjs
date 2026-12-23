@@ -142,7 +142,7 @@ function backup(ui) {
     password.value = secret.value = '';
   };
   provider.onchange();
-  directory.oninput = () => (password.value = '');
+  directory.oninput = user.oninput = () => (password.value = '');
   async function preview(upload) {
     if (secret.value.length < 10) throw problem('加密口令至少 10 个字符');
     if (!dav.hidden && !directory.value.trim()) throw problem('请填写 WebDAV 目录');

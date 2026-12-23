@@ -198,8 +198,13 @@ try {
   await tap('关闭');
   await tap('云端备份');
   await page.getByLabel('备份位置').selectOption('webDav');
+  const davPassword = page.getByLabel('WebDAV 密码', { exact: true }).last();
+  await davPassword.fill('test-secret-old');
   await fill('WebDAV 目录', media + '/dav');
+  assert.equal(await davPassword.inputValue(), '');
+  await davPassword.fill('test-secret-old');
   await fill('WebDAV 账号', 'user');
+  assert.equal(await davPassword.inputValue(), '');
   await fill('WebDAV 密码', 'test-secret-dav');
   await fill('加密口令（至少 10 字符）', 'test-secret-pass');
   await tap('预览并上传');

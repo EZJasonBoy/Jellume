@@ -468,7 +468,12 @@ void main() {
       throwsA(isA<Cancelled>()),
     );
     expect(prompts, [davHttpWarning]);
-    expect(app.preferences.get('webdav/directory'), isNull);
+    expect(
+      app.preferences.getKeys().where(
+        (key) => key.startsWith('webdav/') || key.startsWith('cloudBackup/'),
+      ),
+      isEmpty,
+    );
   });
 
   test('a changed endpoint or account cannot replay a TV login', () async {
