@@ -111,6 +111,21 @@ void main() {
     expect(player.calls, [(media, false), 1.5, audio, sub]);
   });
 
+  test('changing one choice leaves the other restore independent', () async {
+    for (final changeAudio in [false, true]) {
+      final player = _Player();
+      await reopenVideo(
+        player,
+        media,
+        paused,
+        current: () => true,
+        audioCurrent: () => !changeAudio,
+        subtitleCurrent: () => changeAudio,
+      );
+      expect(player.calls, [(media, false), 1.5, changeAudio ? sub : audio]);
+    }
+  });
+
   test('reopening leaves automatic tracks and a retained rate alone', () async {
     const playing = PlayerState(playing: true, rate: 1.5);
     final player = _Player()..state = playing;
@@ -186,6 +201,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await pending;
     expect(player.calls, [(media, false)]);
+  });
+
+  testWidgets('turning subtitles off during the video wait skips sub-add', (
+    tester,
+  ) async {
+    final player = _Player();
+    var selected = true;
+    final pending = reopenVideo(
+      player,
+      media,
+      paused,
+      current: () => true,
+      subtitleCurrent: () => selected,
+      subtitleFile: File('/captions/old.srt'),
+    );
+    await tester.pump();
+    selected = false;
+    player.state = const PlayerState(
+      tracks: Tracks(video: [VideoTrack('1', null, null)]),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await pending;
+    expect(player.calls, [(media, false), 1.5, audio]);
   });
 
   testWidgets('external subtitle wait remains bounded without video tracks', (

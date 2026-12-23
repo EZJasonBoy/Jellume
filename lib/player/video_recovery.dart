@@ -51,7 +51,10 @@ Future<void> reopenVideo(
   Media media,
   PlayerState previous, {
   required bool Function() current,
+  bool Function()? audioCurrent,
+  bool Function()? subtitleCurrent,
   File? subtitleFile,
+  Future<void> Function(SubtitleTrack)? setSubtitle,
 }) async {
   if (!current()) return;
   await player.open(media, play: previous.playing);
@@ -61,12 +64,12 @@ Future<void> reopenVideo(
     if (!current()) return;
   }
   final audio = previous.track.audio;
-  if (audio.id != 'auto') {
+  if (audio.id != 'auto' && (audioCurrent?.call() ?? true)) {
     await player.setAudioTrack(audio);
     if (!current()) return;
   }
   final sub = previous.track.subtitle;
-  if (sub.id == 'auto') return;
+  if (sub.id == 'auto' || subtitleCurrent?.call() == false) return;
   // mpv assigns new numeric IDs to external tracks on each load.
   final subtitle = subtitleFile == null
       ? sub
@@ -82,8 +85,8 @@ Future<void> reopenVideo(
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      if (!current()) return;
+      if (!current() || subtitleCurrent?.call() == false) return;
     }
   }
-  await player.setSubtitleTrack(subtitle);
+  await (setSubtitle ?? player.setSubtitleTrack)(subtitle);
 }

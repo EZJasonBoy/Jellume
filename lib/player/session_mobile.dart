@@ -447,9 +447,19 @@ extension _MobilePlayback on PlaybackSession {
         _errorTimer?.cancel();
         return;
       }
+      if (_syncWrite != null) {
+        await _syncWrite;
+        if (!current()) return;
+      }
       final state = player.state;
       final checkpoint = lastPosition;
+      final audioRevision = _audioChoiceRevision;
+      final subtitleCurrent = _subtitleGuard();
+      // A download started before the snapshot already owns the next write.
+      final loadingSubtitle = _subtitleScope?.cancelled == false;
+      final cached = _syncSources[state.track.subtitle.id];
       _beginVideoRetry(retry);
+      if (captions == null) cancelSync();
       if (retry == VideoRetry.software) {
         _softwareRetry = true;
         _diagnostic.decoder = DecoderMode.software;
@@ -459,6 +469,11 @@ extension _MobilePlayback on PlaybackSession {
       // mpv marks a rejected track as unusable until the file is reloaded.
       await player.stop();
       if (!current()) return;
+      // Only the active file survives a reload. All mpv track IDs are local
+      // to the previous load, including IDs for corrected subtitles.
+      serverSubtitleIndices.clear();
+      _syncSources.clear();
+      if (subtitleCurrent()) selectedServerSubtitle = null;
       if (retry.dolby case final change?) {
         dolby!.select(change);
         error = null;
@@ -470,13 +485,17 @@ extension _MobilePlayback on PlaybackSession {
       if (!current()) return;
       // Reuse the existing relay or HLS session. The server must not see a
       // second negotiation, a bitrate change or duplicate start reports.
-      final cached = _syncSources[state.track.subtitle.id];
       await reopenVideo(
         player,
         _playbackMedia(url, checkpoint),
         state,
         current: current,
-        subtitleFile: cached?.correction?.$2 ?? cached?.file,
+        audioCurrent: () => audioRevision == _audioChoiceRevision,
+        subtitleCurrent: () => !loadingSubtitle && subtitleCurrent(),
+        subtitleFile: cached?.activeFile,
+        setSubtitle: cached == null
+            ? null
+            : (track) => _reattachSubtitle(track, cached, subtitleCurrent),
       );
       if (!current()) return;
       await _restoreSubtitleDelay();
