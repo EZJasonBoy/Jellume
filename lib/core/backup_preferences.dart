@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
@@ -9,20 +11,43 @@ enum BackupProvider { iCloud, googleDrive, webDav }
 /// Passwords and encryption passphrases stay with the active operation.
 extension BackupPreferences on SharedPreferences {
   static const _provider = 'cloudBackup/provider';
-  static const _directory = 'webdav/directory';
-  static const _user = 'webdav/user';
-  static final _writes = Expando<Future<void>>();
+  static const _location = 'webdav/location';
+  static final _queues = Expando<_BackupWrites>();
+
+  _BackupWrites get _writes => _queues[this] ??= _BackupWrites(this);
+
+  ({String directory, String user}) _readWebDav() {
+    final raw = _writes.read(_location);
+    if (raw == null) {
+      return (
+        directory: string(get('webdav/directory')),
+        user: string(get('webdav/user')),
+      );
+    }
+    try {
+      if (jsonDecode(string(raw)) case {
+        'directory': String directory,
+        'user': String user,
+      }) {
+        return (directory: directory, user: user);
+      }
+    } on FormatException {
+      // Never combine an incomplete record with a legacy account.
+    }
+    return (directory: '', user: '');
+  }
 
   ({BackupProvider provider, String directory, String user}) backupLocation(
     List<BackupProvider> available,
   ) {
-    final saved = get(_provider);
+    final saved = _writes.read(_provider);
+    final dav = _readWebDav();
     return (
       provider:
           available.where((p) => p.name == saved).firstOrNull ??
           available.first,
-      directory: string(get(_directory)),
-      user: string(get(_user)),
+      directory: dav.directory,
+      user: dav.user,
     );
   }
 
@@ -31,26 +56,44 @@ extension BackupPreferences on SharedPreferences {
     ({String directory, String user})? webDav,
     void Function()? check,
   }) {
-    final previous = _writes[this] ?? Future<void>.value();
-    final write = previous.then((_) async {
-      // A queued retry may have been cancelled. Once started, update both
-      // cached fields together and finish both writes before the next pair.
+    final queue = _writes;
+    final write = queue.tail.then((_) async {
       check?.call();
-      try {
-        final results = await Future.wait([
-          if (webDav != null) ...[
-            setString(_directory, webDav.directory),
-            setString(_user, webDav.user),
-          ],
-          if (provider != null) setString(_provider, provider.name),
-        ]);
-        if (results.every((saved) => saved)) return;
-      } catch (_) {
-        // A platform error can contain the address or account.
+      // Persist the pair in one operation before selecting the provider.
+      if (webDav != null) {
+        await queue.save(
+          _location,
+          jsonEncode({'directory': webDav.directory, 'user': webDav.user}),
+        );
       }
-      throw PersistenceError('设置保存失败');
+      if (provider != null) await queue.save(_provider, provider.name);
     });
-    _writes[this] = write.catchError((Object _) {});
+    queue.tail = write.catchError((Object _) {});
     return write;
+  }
+}
+
+final class _BackupWrites {
+  _BackupWrites(this.preferences);
+  final SharedPreferences preferences;
+  Future<void> tail = Future.value();
+
+  // SharedPreferences publishes values before the platform confirms them.
+  // Keep the previous pair available without reloading unrelated settings.
+  final _previous = <String, Object?>{};
+  Object? read(String key) =>
+      _previous.containsKey(key) ? _previous[key] : preferences.get(key);
+
+  Future<void> save(String key, String value) async {
+    _previous.putIfAbsent(key, () => preferences.get(key));
+    try {
+      if (await preferences.setString(key, value)) {
+        _previous.remove(key);
+        return;
+      }
+    } catch (_) {
+      // Platform errors can contain the address or account.
+    }
+    throw PersistenceError('设置保存失败');
   }
 }

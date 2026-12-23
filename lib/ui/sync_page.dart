@@ -82,6 +82,7 @@ class _SyncPageState extends State<SyncPage> {
   };
   List<BackupProvider> providers = const [];
   late BackupProvider provider;
+  int _providerRevision = 0;
   bool? iosDriveAvailable;
   bool hidePassword = true, hidePassphrase = true;
   _SyncOperation? operation;
@@ -101,6 +102,18 @@ class _SyncPageState extends State<SyncPage> {
     provider = saved.provider;
     directory.text = saved.directory;
     user.text = saved.user;
+    // The TV keyboard writes to the controllers directly. Cursor movement
+    // also notifies listeners, so compare the text before clearing a password.
+    var location = (directory.text, user.text);
+    void locationChanged() {
+      final next = (directory.text, user.text);
+      if (next == location) return;
+      location = next;
+      password.clear();
+    }
+
+    directory.addListener(locationChanged);
+    user.addListener(locationChanged);
     if (providers.contains(BackupProvider.iCloud) &&
         providers.contains(BackupProvider.googleDrive)) {
       checkDriveConfiguration();
@@ -202,6 +215,7 @@ class _SyncPageState extends State<SyncPage> {
 
   Future<void> sync(_SyncAction action) async {
     if (busy) return;
+    _providerRevision++;
     final work = _SyncOperation(action, provider);
     setState(() {
       operation = work;
@@ -403,6 +417,7 @@ class _SyncPageState extends State<SyncPage> {
 
   Future<void> selectProvider(BackupProvider item) async {
     if (busy || provider == item || !available(item)) return;
+    final revision = ++_providerRevision;
     setState(() {
       if (provider == BackupProvider.webDav) password.clear();
       provider = item;
@@ -412,7 +427,7 @@ class _SyncPageState extends State<SyncPage> {
       await AppScope.read(context).preferences
           .saveBackupLocation(provider: item);
     } on PersistenceError catch (error) {
-      if (mounted && !busy && provider == item) {
+      if (mounted && revision == _providerRevision && provider == item) {
         setState(() => status = _SyncFeedback(StatusKind.error, error.message));
       }
     }

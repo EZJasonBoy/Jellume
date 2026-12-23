@@ -18,21 +18,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _passphrase = 'synthetic-passphrase';
 
 class _DelayedPreferences extends Fake implements SharedPreferences {
-  final cache = {'webdav/user': 'previous'};
-  final stored = <String, String>{};
-  final writes = <Completer<void>>[];
+  _DelayedPreferences([Map<String, String>? previous]) {
+    if (previous != null) stored.addAll(previous);
+    cache.addAll(stored);
+  }
+
+  final stored = {
+    'cloudBackup/provider': 'webDav',
+    'webdav/directory': 'https://dav.invalid/old',
+    'webdav/user': 'previous',
+  };
+  final cache = <String, String>{};
+  final writes = <Completer<bool>>[];
+  _DelayedPreferences restart() => _DelayedPreferences(stored);
+  ({String directory, String user}) get location {
+    final value = backupLocation(BackupProvider.values);
+    return (directory: value.directory, user: value.user);
+  }
 
   @override
-  String? get(String key) =>
-      key == 'cloudBackup/provider' ? BackupProvider.webDav.name : cache[key];
+  String? get(String key) => cache[key];
 
   @override
   Future<bool> setString(String key, String value) async {
     // SharedPreferences updates the cache before the platform write completes.
     cache[key] = value;
-    final write = Completer<void>();
+    final write = Completer<bool>();
     writes.add(write);
-    await write.future;
+    if (!await write.future) return false;
     stored[key] = value;
     return true;
   }
@@ -253,32 +266,102 @@ void main() {
     },
   );
 
-  test(
-    'a failed WebDAV write is redacted and releases the next save',
-    () async {
-      final prefs = _DelayedPreferences();
-      final first = prefs.saveBackupLocation(
-        webDav: (directory: 'https://dav.invalid/first', user: 'first'),
+  for (final tv in [false, true]) {
+    testWidgets('WebDAV credentials follow the destination (TV: $tv)', (
+      tester,
+    ) async {
+      await _open(
+        tester,
+        (_) async => true,
+        provider: BackupProvider.webDav,
+        tv: tv,
       );
-      final error = expectLater(
-        first,
-        throwsA(
-          isA<PersistenceError>().having((e) => e.message, 'message', '设置保存失败'),
-        ),
-      );
-      final retry = prefs.saveBackupLocation(provider: BackupProvider.iCloud);
-      await pumpEventQueue();
-      prefs.writes[0].completeError(StateError('https://dav.invalid/first'));
-      await pumpEventQueue();
-      expect(prefs.writes, hasLength(2));
-      prefs.writes[1].complete();
-      await error;
-      await pumpEventQueue();
-      prefs.writes[2].complete();
-      await retry;
-      expect(prefs.stored['cloudBackup/provider'], 'iCloud');
-    },
-  );
+      TextEditingController field(int index) => tester
+          .widget<TextField>(find.byType(TextField).at(index))
+          .controller!;
+      final directory = field(0)..text = 'https://dav.invalid/old';
+      final user = field(1)..text = 'first';
+      final password = field(2)..text = 'synthetic-password';
+      directory.selection = const TextSelection.collapsed(offset: 1);
+      user.selection = const TextSelection.collapsed(offset: 1);
+      expect(password.text, 'synthetic-password');
+      directory.text = 'https://dav.invalid/new';
+      expect(password.text, isEmpty);
+      password.text = 'synthetic-password';
+      user.text = 'second';
+      expect(password.text, isEmpty);
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('a stale provider error cannot replace a newer selection', (
+    tester,
+  ) async {
+    final prefs = _DelayedPreferences();
+    await _open(tester, (_) async => true, preferences: prefs);
+    for (final label in ['iCloud', 'WebDAV', 'iCloud']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(prefs.writes, hasLength(1));
+    prefs.writes.first.complete(false);
+    await tester.pumpAndSettle();
+    prefs.writes[1].complete(true);
+    await tester.pumpAndSettle();
+    prefs.writes[2].complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('设置保存失败'), findsNothing);
+    expect(prefs.stored['cloudBackup/provider'], 'iCloud');
+  });
+
+  const old = (directory: 'https://dav.invalid/old', user: 'previous');
+  test('an incomplete WebDAV record cannot fall back to a legacy account', () {
+    for (final raw in ['{', '{"directory":"https://dav.invalid/new"}']) {
+      final prefs = _DelayedPreferences({'webdav/location': raw});
+      expect(prefs.location, (directory: '', user: ''));
+    }
+  });
+
+  for (final throws in [true, false]) {
+    test(
+      'failed WebDAV writes preserve the last pair across restarts (throw: $throws)',
+      () async {
+        final prefs = _DelayedPreferences();
+        expect(prefs.location, old);
+        final first = prefs.saveBackupLocation(
+          webDav: (directory: 'https://dav.invalid/first', user: 'first'),
+        );
+        final error = expectLater(
+          first,
+          throwsA(
+            isA<PersistenceError>().having(
+              (e) => e.message,
+              'message',
+              '设置保存失败',
+            ),
+          ),
+        );
+        final retry = prefs.saveBackupLocation(provider: BackupProvider.iCloud);
+        await pumpEventQueue();
+        expect(prefs.writes, hasLength(1));
+        if (throws) {
+          prefs.writes.first.completeError(
+            StateError('https://dav.invalid/first'),
+          );
+        } else {
+          prefs.writes.first.complete(false);
+        }
+        await error;
+        await pumpEventQueue();
+        expect(prefs.writes, hasLength(2));
+        prefs.writes[1].complete(true);
+        await retry;
+        expect(prefs.stored['cloudBackup/provider'], 'iCloud');
+        expect(prefs.location, old);
+        expect(prefs.restart().location, old);
+      },
+    );
+  }
 
   for (final reopen in [false, true]) {
     testWidgets(
@@ -307,42 +390,43 @@ void main() {
           expect(find.text('已取消同步'), findsOneWidget);
         }
 
-        const first = {
-          'webdav/directory': 'https://dav.example.invalid/first',
-          'webdav/user': 'first',
-        };
-        const retry = {
-          'webdav/directory': 'https://dav.example.invalid/retry',
-          'webdav/user': 'retry',
-        };
+        const first = (
+          directory: 'https://dav.example.invalid/first',
+          user: 'first',
+        );
+        const retry = (
+          directory: 'https://dav.example.invalid/retry',
+          user: 'retry',
+        );
         await open();
         await start('first');
-        expect(prefs.cache, first);
-        expect(prefs.writes, hasLength(2));
+        expect(prefs.location, old);
+        expect(prefs.writes, hasLength(1));
         if (reopen) {
           await tester.pumpWidget(const SizedBox.shrink());
           await open();
         } else {
           await cancel();
-          // A retry cancelled while still queued must skip both writes.
+          // A retry cancelled while still queued must skip the write.
           await start('superseded');
           await cancel();
         }
         await start('retry');
-        prefs.writes[0].complete();
+        prefs.writes[0].complete(true);
         await tester.pump();
         expect(prefs.writes, hasLength(2));
-        expect(prefs.cache, first);
-        prefs.writes[1].complete();
-        await tester.pump();
-        expect(prefs.stored, first);
-        expect(prefs.cache, retry);
-        expect(prefs.writes, hasLength(4));
+        expect(prefs.location, first);
+        expect(prefs.restart().location, first);
         await cancel();
-        prefs.writes[3].complete();
-        prefs.writes[2].complete();
+        prefs.writes[1].complete(true);
         await tester.pumpAndSettle();
-        expect(prefs.stored, retry);
+        expect(prefs.location, retry);
+        expect(prefs.restart().location, retry);
+        expect(
+          prefs.stored.values.join(),
+          isNot(contains('synthetic-password')),
+        );
+        expect(prefs.stored.values.join(), isNot(contains(_passphrase)));
         expect(find.text('已取消同步'), findsOneWidget);
       },
     );
