@@ -8,6 +8,7 @@ import '../core/api.dart';
 import '../core/models.dart';
 import '../core/state.dart';
 import '../l10n/strings.dart';
+import '../ui/tv_mode.dart';
 import 'playback_danmaku.dart';
 
 class DanmakuMenu extends StatelessWidget {
@@ -29,11 +30,26 @@ class DanmakuMenu extends StatelessWidget {
     return result?.files.single.bytes;
   }
 
+  // Keyed results can move without triggering a focus change.
+  void _revealTvFocus(BuildContext context) {
+    if (!TvMode.of(context)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
+      final focused = FocusManager.instance.primaryFocus?.context;
+      if (focused != null &&
+          focused.mounted &&
+          Scrollable.maybeOf(focused) == Scrollable.of(context)) {
+        focused.findRenderObject()?.showOnScreen();
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
     child: ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
+        _revealTvFocus(context);
         final selected = controller.selectedChoice;
         final occurrences = <String, int>{};
         Key choiceKey(Json choice) {

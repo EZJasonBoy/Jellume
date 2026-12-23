@@ -27,6 +27,7 @@ class PlaybackDanmaku extends ChangeNotifier {
   String? _approvedAddress;
   DanmakuService? _service;
   RequestScope _scope = RequestScope();
+  bool _autoLoadPending = false;
   int _nextRequest = 0, _lastSelection = 0;
 
   List<DanmakuComment> comments = const [];
@@ -39,6 +40,7 @@ class PlaybackDanmaku extends ChangeNotifier {
 
   void _cancel({required bool closeService}) {
     _scope.cancel();
+    _autoLoadPending = false;
     // The custom API has its own HTTP client and does not take a RequestScope.
     if (loading || closeService) {
       _service?.close();
@@ -76,13 +78,19 @@ class PlaybackDanmaku extends ChangeNotifier {
     final owner = _scope;
     if (!_current(owner)) return;
     await _app.setSetting('danmakuEnabled', enabled);
-    if (enabled && !owner.cancelled) await loadIfEnabled();
+    if (_current(owner)) await loadIfEnabled();
   }
 
   Future<void> loadIfEnabled() async {
-    if (_app.flag('danmakuEnabled') && comments.isEmpty && !loading) {
-      await load();
-    }
+    // Starting work consumes the pending load in _replaceWork, even if the
+    // request later fails or returns an empty track.
+    _autoLoadPending =
+        _app.flag('danmakuEnabled') && comments.isEmpty && !loading;
+    if (_autoLoadPending) await load();
+  }
+
+  Future<void> resumeDeferredLoad() async {
+    if (_autoLoadPending) await loadIfEnabled();
   }
 
   Future<void> load({Json? choice, bool search = false}) async {

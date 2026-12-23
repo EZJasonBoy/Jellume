@@ -702,6 +702,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (target != null) await _switchTo(target);
   }
 
+  void _resumeAfterInterruptedSwitch() {
+    setState(() => switching = false);
+    unawaited(_danmaku.resumeDeferredLoad());
+  }
+
   Future<void> _switchTo(MediaItem target) async {
     final old = session;
     if (target.id == item.id || old == null || !_canChangeMedia) return;
@@ -733,7 +738,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (!mounted || exiting) return;
         if (app.active != widget.server) return await exit();
         if (selected == null) {
-          setState(() => switching = false);
+          _resumeAfterInterruptedSwitch();
           if (_tv) _focusTvTransport();
           armHide();
           return;
@@ -797,7 +802,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (mounted && !exiting) {
-        setState(() => switching = false);
+        _resumeAfterInterruptedSwitch();
         toast(context, context.tr('视频切换失败，请关闭播放后重试'));
       }
     }

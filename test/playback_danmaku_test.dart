@@ -11,11 +11,14 @@ import 'package:jellume/player/danmaku_menu.dart';
 import 'package:jellume/player/playback_danmaku.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
+import 'package:jellume/ui/trakt_resume.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+import 'support/trakt_fixture.dart';
+import 'support/trakt_widgets.dart';
 
 const _xml = '<i><d p="1,1,24,16777215">server</d></i>';
 const _episode = '{"episodeId":7,"episodeTitle":"Pilot"}';
@@ -29,8 +32,13 @@ const _httpSettings = {
 
 class _Api extends FixtureApi {
   late (String, bool, int) options;
+  late final nextItem = Completer<MediaItem>();
   final requests =
       <({String path, RequestScope scope, Completer<String> reply})>[];
+
+  @override
+  Future<MediaItem> item(String id, RequestScope scope) =>
+      id == 'two' ? nextItem.future : super.item(id, scope);
 
   @override
   Future<String> request(
@@ -177,7 +185,7 @@ void main() {
       expect(api.requests, isEmpty);
       expect(app.flag('danmakuEnabled'), isTrue);
       canStart = true;
-      final first = controller.loadIfEnabled();
+      final first = controller.resumeDeferredLoad();
       canStart = false;
       await controller.load(search: true);
       expect(clients, isEmpty);
@@ -189,6 +197,22 @@ void main() {
       expect(api.requests, hasLength(1));
     },
   );
+
+  test('disabling or changing items discards a deferred enable', () async {
+    canStart = false;
+    await controller.setEnabled(true);
+    await controller.setEnabled(false);
+    canStart = true;
+    await controller.resumeDeferredLoad();
+    expect(api.requests, isEmpty);
+
+    canStart = false;
+    await controller.setEnabled(true);
+    controller.select(media('next'));
+    canStart = true;
+    await controller.resumeDeferredLoad();
+    expect(api.requests, isEmpty);
+  });
 
   test(
     'search bypasses server and preserves the track until a choice succeeds',
@@ -510,14 +534,21 @@ void main() {
       await press(LogicalKeyboardKey.arrowDown);
       await tester.pump(const Duration(milliseconds: 300));
       expect(focused('Pilot'), isTrue);
-      final focus = FocusManager.instance.primaryFocus;
-      const extra = '{"episodeId":8,"episodeTitle":"Extra"}';
+      final focus = FocusManager.instance.primaryFocus!;
+      final extra = List.generate(
+        16,
+        (i) => '{"episodeId":${i + 8},"episodeTitle":"Extra $i"}',
+      ).join(',');
       refresh.complete(
         _search.replaceFirst(_episode, '$extra,$_episode,$_episode'),
       );
       await tester.pumpAndSettle();
       expect(find.text('Pilot'), findsNWidgets(2));
       expect(FocusManager.instance.primaryFocus, same(focus));
+      final viewport = tester.getRect(find.byType(DanmakuMenu));
+      final row = focus.rect;
+      expect(row.top, greaterThanOrEqualTo(viewport.top));
+      expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
       final download = Completer<String>();
       respond = (_) => download.future;
       await press(LogicalKeyboardKey.select);
@@ -531,34 +562,92 @@ void main() {
     });
   }
 
+  Future<State<PlayerPage>> openPlayer(
+    WidgetTester tester,
+    AppState state,
+    MediaItem second,
+  ) async {
+    final first = media('one');
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: TvMode(
+          enabled: true,
+          appleTv: true,
+          child: MaterialApp(
+            home: const SizedBox.shrink(),
+            initialRoute: '/player',
+            routes: {
+              '/player': (_) => PlayerPage(
+                server: fixtureServer,
+                item: first,
+                queue: [first, second],
+              ),
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    return tester.state(find.byType(PlayerPage));
+  }
+
+  for (final cancelTrakt in [false, true]) {
+    final outcome = cancelTrakt ? 'Trakt cancellation' : 'switch failure';
+    testWidgets(
+      'a delayed enable loads the original item once after $outcome',
+      (tester) async {
+        final fixture = TraktFixture()..seed();
+        fixture.playback.add(paused(fixture.now, 70));
+        final state = await fixture.app(library: api, enabled: cancelTrakt);
+        addTearDown(state.dispose);
+        final dynamic page = await openPlayer(
+          tester,
+          state,
+          MediaItem({'Id': 'two'}),
+        );
+        page.activity();
+        await tester.pump();
+        final toggle = find.ancestor(
+          of: find.byTooltip('弹幕'),
+          matching: find.byType(IconButton),
+        );
+        // Start the switch before the queued preference write can complete.
+        tester.widget<IconButton>(toggle).onPressed!();
+        final switching = page.adjacent(1) as Future<void>;
+        await tester.pump();
+        expect(page.switching, isTrue);
+        expect(state.flag('danmakuEnabled'), isTrue);
+        expect(api.requests, isEmpty);
+        if (cancelTrakt) {
+          api.nextItem.complete(
+            movie(id: 'two', seconds: 900, at: fixture.now),
+          );
+          await advance(tester, Duration.zero);
+          expect(find.byType(TraktConflictSheet), findsOneWidget);
+          await tester.binding.handlePopRoute();
+        } else {
+          api.nextItem.completeError(const ApiException(404));
+        }
+        await tester.pump();
+        await switching;
+        expect(page.switching, isFalse);
+        expect(api.requests.map((r) => r.path), ['/api/danmu/one/raw']);
+        api.requests.single.reply.completeError(const ApiException(404));
+        await tester.pump();
+        if (!cancelTrakt) {
+          await page.adjacent(1);
+          expect(api.requests, hasLength(1));
+        }
+      },
+    );
+  }
+
   testWidgets(
     'the page retains track injection, clears it on switch and cancels on exit',
     (tester) async {
-      final first = media('one');
-      final second = media('two');
       app.settings['danmakuEnabled'] = true;
-      await tester.pumpWidget(
-        AppScope(
-          state: app,
-          child: TvMode(
-            enabled: true,
-            appleTv: true,
-            child: MaterialApp(
-              home: const SizedBox.shrink(),
-              initialRoute: '/player',
-              routes: {
-                '/player': (_) => PlayerPage(
-                  server: fixtureServer,
-                  item: first,
-                  queue: [first, second],
-                ),
-              },
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      final dynamic page = tester.state(find.byType(PlayerPage));
+      final dynamic page = await openPlayer(tester, app, media('two'));
       const track = [DanmakuComment(0, 1, 0xffffff, 'injected')];
       page.setState(() => page.comments = track);
       await tester.pump();
