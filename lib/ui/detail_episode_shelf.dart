@@ -62,7 +62,7 @@ class _DetailEpisodeShelf extends StatelessWidget {
                   child: TextButton(
                     onPressed: items.isEmpty || model == null
                         ? null
-                        : () => _showAll(context, model),
+                        : _showAllAction(context, model),
                     child: Text(
                       context.tr('查看全部'),
                       textAlign: TextAlign.center,
@@ -102,10 +102,11 @@ class _DetailEpisodeShelf extends StatelessWidget {
     );
   }
 
-  void _showAll(BuildContext context, DetailEpisodes model) {
+  VoidCallback _showAllAction(BuildContext context, DetailEpisodes model) {
+    // The index can switch seasons before the next frame replaces this button.
     final season = model.season;
     final fetch = model.seasonPages;
-    Navigator.push(
+    return () => Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => BrowsePage(

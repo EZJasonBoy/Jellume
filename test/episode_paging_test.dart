@@ -196,6 +196,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.pages, [0, 0, 24]);
   });
+  testWidgets('show all uses the season still on screen before a rebuild', (
+    tester,
+  ) async {
+    final api = await _open(tester, hold: true);
+    final all = find.widgetWithText(TextButton, '查看全部');
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    api.finishIndexAt(2, 5);
+    await tester.idle();
+    expect(api.requests.last['SeasonId'], 's2');
+    final picker = tester.widget<GlassPicker<String>>(
+      find.byType(GlassPicker<String>),
+    );
+    expect(picker.value, 's1');
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(api.requests.map((r) => r['SeasonId']), ['s1', 's2', 's1']);
+    expect(find.text('Series · Season 1'), findsOneWidget);
+  });
   testWidgets('slow index does not block browsing or change shelf offset', (
     tester,
   ) async {

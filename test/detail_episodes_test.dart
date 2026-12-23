@@ -119,6 +119,84 @@ void main() {
     expect(episodes.scrollTarget, isNull);
   });
 
+  test('an indexed target is playable while an empty shelf refills', () async {
+    final target = _episode(1, 25);
+    api.catalog
+      ..clear()
+      ..add(target);
+    final first = api.page = Completer<MediaPage>();
+    episodes.load();
+    final refresh = episodes.pending;
+    await drain();
+    expect(episodes.target, isNull);
+    final second = api.page = Completer<MediaPage>();
+    first.complete(
+      MediaPage.parse({
+        'Items': List.filled(24, {'Type': 'Episode'}),
+        'TotalRecordCount': 25,
+      }),
+    );
+    await drain();
+    expect(api.pages, [('s1', 0), ('s1', 24)]);
+    expect(episodes.pager!.loading, isTrue);
+    expect(episodes.target, same(target));
+    expect(episodes.pending, isNull);
+    expect(await refresh, isTrue);
+    second.complete(MediaPage([_episode(1, 25)], 25));
+    await drain();
+    expect(episodes.pager!.items.single.id, target.id);
+    expect(episodes.queueFor(target), [target]);
+  });
+
+  test(
+    'a covered empty shelf resumes filling at the interrupted offset',
+    () async {
+      final first = api.page = Completer<MediaPage>();
+      episodes.load();
+      final stale = api.page = Completer<MediaPage>();
+      first.complete(MediaPage([], 3, rawCount: 1));
+      await drain();
+      final target = api.catalog.first;
+      expect(episodes.target, same(target));
+      episodes.pause();
+      stale.complete(MediaPage([_episode(9, 1)], 3));
+      await drain();
+      expect(episodes.pager!.items, isEmpty);
+
+      final resumed = api.page = Completer<MediaPage>();
+      episodes.resume();
+      final last = api.page = Completer<MediaPage>();
+      resumed.complete(MediaPage([], 3, rawCount: 1));
+      await drain();
+      expect(api.pages, [('s1', 0), ('s1', 1), ('s1', 1), ('s1', 2)]);
+      last.complete(MediaPage([target], 3));
+      await drain();
+      expect(episodes.pager!.items, [target]);
+      expect(api.lookups, hasLength(1));
+    },
+  );
+
+  test('returning to a season finds a number-only continuation', () async {
+    final resume = _episode(1, 25, {
+      'UserData': {'PlaybackPositionTicks': 100},
+    });
+    final other = _episode(1, 2, {'SeasonId': 's2'});
+    api.catalog
+      ..clear()
+      ..addAll([resume, other]);
+    episodes.load();
+    await episodes.pending;
+    expect(episodes.target, same(resume));
+    episodes.selectSeason('s2');
+    await episodes.pending;
+    expect(episodes.target, same(other));
+    app.updateUserData(fixtureServer, other, {'PlaybackPositionTicks': 100});
+    episodes.selectSeason('s1');
+    await episodes.pending;
+    expect(episodes.target, same(resume));
+    expect(api.lookups, hasLength(1));
+  });
+
   test(
     'explicit season identifiers take precedence over a conflicting number',
     () async {
