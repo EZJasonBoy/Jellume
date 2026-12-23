@@ -147,6 +147,34 @@ void main() {
     ]);
   });
 
+  test('independent HLS segments can finish in reverse order', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    respond = (request) async {
+      if (request.uri.path == '/video') {
+        request.response.write('#EXTM3U\nfirst.ts\nsecond.ts');
+        return;
+      }
+      if (request.uri.path == '/first.ts') {
+        started.complete();
+        await release.future;
+      }
+      request.response.write(request.uri.path);
+    };
+    final relay = MediaRelay.local(api, source, {}, hls: true);
+    addTearDown(relay.close);
+    final url = await relay.open();
+    final paths = (await http.read(url)).trim().split('\n');
+    final first = http.get(url.resolve(paths[1]));
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      expect(await http.read(url.resolve(paths[2])), '/second.ts');
+    } finally {
+      release.complete();
+    }
+    expect((await first).body, '/first.ts');
+  });
+
   test(
     'sampling caps GET and HEAD together, including rejected ranges',
     () async {
@@ -451,6 +479,43 @@ void main() {
     expect(requests, ['GET /video bytes=4-', 'GET /video bytes=0-']);
   });
 
+  test('a late 403 after cache fallback cannot replace a newer 206', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    respond = (request) async {
+      if (requests.length == 1) return; // Ignoring Range disables this cache.
+      if (request.headers.value('range') == null) {
+        started.complete();
+        await release.future;
+        request.response.statusCode = 403;
+        return;
+      }
+      request.response.statusCode = 206;
+      request.response.headers.set('content-range', 'bytes 3-4/5');
+      request.response.add([3, 4]);
+    };
+    final relay = await cachedRelay();
+    final url = await relay.open();
+    final old = http.get(url);
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      final current = await http.get(url, headers: {'Range': 'bytes=3-'});
+      expect(current.statusCode, 206);
+      expect(current.bodyBytes, [3, 4]);
+    } finally {
+      release.complete();
+    }
+    final stale = await old;
+    expect(relay.upstreamStatus, 'HTTP-206');
+    expect(relay.upstreamFailure, isNull);
+    expect(stale.statusCode, 502);
+    expect(requests, [
+      'GET /video bytes=0-',
+      'GET /video full',
+      'GET /video bytes=3-',
+    ]);
+  });
+
   for (final (lateStatus, latestStatus) in [(403, 206), (206, 403)]) {
     test(
       'a late cache $lateStatus cannot overwrite a newer direct $latestStatus',
@@ -542,6 +607,80 @@ void main() {
       ]);
     });
   }
+
+  // Send a four-byte cache fill, then omit the final zero-length chunk.
+  void unterminatedSuffix(
+    String prefix,
+    String suffix, {
+    Completer<void>? stall,
+  }) {
+    respond = (request) async {
+      final out = request.response;
+      if (requests.length == 1) {
+        out.statusCode = 206;
+        out.headers.set('content-range', 'bytes 0-6/7');
+        out.add(prefix.codeUnits);
+        return;
+      }
+      final socket = await out.detachSocket(writeHeaders: false);
+      socket.write(
+        'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-6/7\r\n'
+        'Transfer-Encoding: chunked\r\n\r\n'
+        '${suffix.length.toRadixString(16)}\r\n$suffix\r\n',
+      );
+      await socket.flush();
+      if (stall == null) {
+        socket.destroy();
+      } else {
+        addTearDown(socket.destroy);
+        stall.complete();
+      }
+    };
+  }
+
+  for (final (name, prefix, suffix, allowed) in [
+    ('forwarded prefix', 'data', 'abc', true),
+    ('pending prefix', '#EXT', 'abc', true),
+    ('split HLS', '#EXT', 'M3U', false),
+    ('short body', '#EXT', 'ab', false),
+    ('oversized body', '#EXT', 'abcd', false),
+  ]) {
+    test(
+      'cache continuation without a chunk terminator checks $name',
+      () async {
+        final relay = await cachedRelay();
+        unterminatedSuffix(prefix, suffix);
+        final result = await http.get(
+          await relay.open(),
+          headers: {'Range': 'bytes=0-'},
+        );
+        expect(result.statusCode, allowed ? 206 : 502);
+        expect(
+          result.bodyBytes,
+          allowed ? (prefix + suffix).codeUnits : isEmpty,
+        );
+        expect(relay.firstRead.isCompleted, allowed);
+        expect(requests, ['GET /video bytes=0-', 'GET /video bytes=4-6']);
+      },
+    );
+  }
+
+  test('a seek discards a cache suffix awaiting its terminator', () async {
+    final relay = await cachedRelay();
+    final url = await relay.open();
+    final sent = Completer<void>();
+    unterminatedSuffix('#EXT', 'abc', stall: sent);
+    final old = http.get(url, headers: {'Range': 'bytes=0-'});
+    await sent.future.timeout(const Duration(seconds: 5));
+    respond = (request) => request.response.statusCode = 403;
+    final current = await http.get(url, headers: {'Range': 'bytes=5-'});
+    expect(current.statusCode, 403);
+    final stale = await old.timeout(const Duration(seconds: 5));
+    expect(stale.statusCode, 502);
+    expect(stale.bodyBytes, isEmpty);
+    expect(relay.firstRead.isCompleted, isFalse);
+    expect(relay.upstreamStatus, 'HTTP-403');
+  });
 
   test('a cut cache socket resumes at the first missing TTML byte', () async {
     const start = 7;
@@ -707,6 +846,7 @@ void main() {
   test('a short cache fill resumes only the unsent suffix of a GET', () async {
     respond = (request) {
       if (request.method == 'HEAD') return;
+      request.response.headers.set('content-encoding', 'iDeNtItY');
       if (request.headers.value('range') == 'bytes=0-') {
         return shortFill(request, 4);
       }

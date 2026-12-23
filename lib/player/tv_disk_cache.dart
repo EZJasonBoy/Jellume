@@ -27,7 +27,7 @@ bool matchesMediaRange(
       stop <= length &&
       headers.value('content-range') == 'bytes $start-${stop - 1}/$length' &&
       (source.contentLength < 0 || source.contentLength == stop - start) &&
-      (encoding == null || encoding == 'identity') &&
+      (encoding == null || encoding.toLowerCase() == 'identity') &&
       (etag == null || headers.value('etag') == etag) &&
       !hasPlaylistMime(headers);
 }
@@ -331,6 +331,7 @@ extension TvCacheContinuation on TvDiskCache {
     Future<MediaResponse> Function(String range) open,
   ) async {
     final generation = _generation;
+    bool current() => !_closed && generation == _generation;
     // A live prefetch keeps its own counters. Only a short first read has
     // bytes to replay to the player without fetching them again.
     final probe = _probe.pending == 0 ? PlaylistProbe() : _probe;
@@ -342,8 +343,9 @@ extension TvCacheContinuation on TvDiskCache {
     await for (final chunk in probe.check(
       source.timeout(const Duration(seconds: 30)),
       expectedBytes: size,
+      allowInterruptedEnd: () => current() && out.connectionInfo != null,
     )) {
-      if (_closed || generation != _generation) throw const Cancelled();
+      if (!current()) throw const Cancelled();
       out.add(chunk);
       await out.flush();
     }

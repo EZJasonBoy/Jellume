@@ -163,6 +163,15 @@ void main() {
     expect(ranges, ['bytes=0-', 'bytes=16-18']);
   });
 
+  test('a retry accepts a mixed-case identity coding', () async {
+    serveFragments([media, 'abc'], retryEncoding: 'Identity');
+    final result = await http.get(url, headers: {'range': 'bytes=0-'});
+    expect(result.statusCode, 206);
+    expect(result.bodyBytes, '${media}abc'.codeUnits);
+    expect(inspected, result.bodyBytes);
+    expect(ranges, ['bytes=0-', 'bytes=16-18']);
+  });
+
   test('the final short chunk survives a missing HTTP terminator', () async {
     server.listen((request) async {
       ranges.add(request.headers.value('range'));

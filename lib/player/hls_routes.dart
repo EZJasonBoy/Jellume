@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -101,6 +102,11 @@ bool hasPlaylistMime(HttpHeaders headers) {
   return type.contains('mpegurl') || type == 'application/dash+xml';
 }
 
+bool isRangeInterruption(Object error) =>
+    error is TimeoutException ||
+    error is SocketException ||
+    error is HttpException;
+
 /// Static files and HLS segments must not become a second, unchecked playlist
 /// when a server returns the wrong MIME type. Inspect across chunk boundaries.
 Stream<List<int>> rejectNestedPlaylist(Stream<List<int>> source) =>
@@ -132,35 +138,46 @@ class PlaylistProbe {
   Stream<List<int>> check(
     Stream<List<int>> source, {
     int? expectedBytes,
+    bool Function()? allowInterruptedEnd,
   }) async* {
     _received = 0;
     if (_starts.isEmpty || _starts.last != pending) _starts.add(pending);
     var limit = pending < 16 ? 16 : _maxProbe;
-    await for (final chunk in source) {
-      _received += chunk.length;
-      if (expectedBytes != null && _received > expectedBytes) {
-        throw const FormatException('Oversized media range');
+    try {
+      await for (final chunk in source) {
+        _received += chunk.length;
+        if (expectedBytes != null && _received > expectedBytes) {
+          throw const FormatException('Oversized media range');
+        }
+        if (_starts.isEmpty) {
+          yield chunk;
+          continue;
+        }
+        var offset = 0;
+        while (offset < chunk.length && _starts.isNotEmpty) {
+          final count = (chunk.length - offset).clamp(0, limit - pending);
+          _prefix.addAll(chunk.getRange(offset, offset + count));
+          offset += count;
+          if (pending < limit) break;
+          final bytes = _release(complete: false);
+          if (bytes.isNotEmpty) yield bytes;
+          limit = _maxProbe;
+        }
+        if (offset < chunk.length) yield chunk.sublist(offset);
       }
-      if (_starts.isEmpty) {
-        yield chunk;
-        continue;
+    } catch (error) {
+      // A chunked response may lose its terminator after the last byte.
+      // Only a live, complete range can use the normal prefix check below.
+      if (_received != expectedBytes ||
+          !isRangeInterruption(error) ||
+          allowInterruptedEnd?.call() != true) {
+        rethrow;
       }
-      var offset = 0;
-      while (offset < chunk.length && _starts.isNotEmpty) {
-        final count = (chunk.length - offset).clamp(0, limit - pending);
-        _prefix.addAll(chunk.getRange(offset, offset + count));
-        offset += count;
-        if (pending < limit) break;
-        final bytes = _release(complete: false);
-        if (bytes.isNotEmpty) yield bytes;
-        limit = _maxProbe;
-      }
-      if (offset < chunk.length) yield chunk.sublist(offset);
     }
     if (pending > 0) {
-      final bytes = _release(
-        complete: expectedBytes == null || _received == expectedBytes,
-      );
+      final bytes = expectedBytes == null || _received == expectedBytes
+          ? finish()
+          : _release(complete: false);
       if (bytes.isNotEmpty) yield bytes;
     }
   }

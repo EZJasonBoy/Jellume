@@ -253,13 +253,11 @@ class MediaRelay {
             .then<void>((_) {}, onError: (Object _) {})
             .whenComplete(client.close),
       );
-      if (_cache != null &&
-          _hls == null &&
-          request.isGet &&
-          await _serveCached(request, _cache)) {
-        return;
+      if (_cache != null && _hls == null && request.isGet) {
+        await _serveCached(request, _cache);
+      } else {
+        await _serveUpstream(request);
       }
-      await _serveUpstream(request);
     } catch (error) {
       // A seek or decoder teardown also cancels the upstream socket.
       if (request != null &&
@@ -294,9 +292,9 @@ class MediaRelay {
     }
   }
 
-  Future<bool> _serveCached(_RelayRequest request, TvDiskCache cache) async {
-    // A failed window bypasses cache reads on the next GET. Cancel its old
-    // suffix before that GET can publish a newer upstream result.
+  Future<void> _serveCached(_RelayRequest request, TvDiskCache cache) async {
+    // A seek replaces the whole GET, including a direct fallback after the
+    // cache fails. Keep that reader cancellable until the response is done.
     _cacheReader?.close();
     _cacheReader = request.client;
     try {
@@ -306,7 +304,10 @@ class MediaRelay {
             _openMedia(request, range, cacheClient: connection),
         mime,
       );
-      if (served == null) return false;
+      if (served == null) {
+        await _serveUpstream(request);
+        return;
+      }
       if (served.cursor < served.stop) {
         await cache.serveContinuation(
           request.out,
@@ -315,7 +316,6 @@ class MediaRelay {
         );
       }
       if (!firstRead.isCompleted) firstRead.complete();
-      return true;
     } finally {
       if (_cacheReader == request.client) _cacheReader = null;
     }
@@ -503,6 +503,7 @@ class MediaRelay {
     final total = int.parse(bounds.size);
     final etag = response.headers.value('etag');
     final probe = PlaylistProbe();
+    bool current() => _current(request) && !request.detached;
     var retries = 0;
     var requestStop = stop;
     while (true) {
@@ -519,25 +520,17 @@ class MediaRelay {
         await for (final chunk in probe.check(
           response.timeout(_rangeIdleTimeout),
           expectedBytes: requestStop - cursor,
+          allowInterruptedEnd: () => requestStop == stop && current(),
         )) {
           yield chunk;
         }
       } catch (error) {
-        if (error is! TimeoutException &&
-            error is! SocketException &&
-            error is! HttpException) {
-          rethrow;
-        }
+        if (!isRangeInterruption(error)) rethrow;
       }
       cursor += probe.received;
       // A seek can tear down the player socket before response.done fires.
       // Only resume a truncated upstream range for a still-connected player.
-      if (_closed || request.detached) return;
-      if (cursor == stop) {
-        // A chunked socket may close after the last byte, before its trailer.
-        if (probe.pending > 0) yield probe.finish();
-        return;
-      }
+      if (!current() || cursor == stop) return;
       if (cursor < requestStop) {
         if (++retries > 2) throw const HttpException('Media range stalled');
         // Refresh the signed URL with a small bounded read, then return to
