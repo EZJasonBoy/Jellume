@@ -1,5 +1,17 @@
 part of 'detail.dart';
 
+Iterable<Widget> _detailSlivers({
+  required EdgeInsets minimum,
+  required List<Widget> children,
+}) => children.map(
+  (child) => SliverSafeArea(
+    minimum: minimum,
+    top: false,
+    bottom: false,
+    sliver: SliverToBoxAdapter(child: child),
+  ),
+);
+
 class _DetailHeaderLayout extends StatelessWidget {
   const _DetailHeaderLayout({
     required this.artwork,

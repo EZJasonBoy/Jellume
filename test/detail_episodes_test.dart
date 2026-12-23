@@ -1,0 +1,213 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jellume/core/api.dart';
+import 'package:jellume/core/models.dart';
+import 'package:jellume/ui/detail_episodes.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fixture_api.dart';
+
+MediaItem _episode(int season, int number, [Json extra = const {}]) =>
+    MediaItem({
+      'Id': 's$season-$number',
+      'Type': 'Episode',
+      'SeriesId': 'show',
+      'ParentIndexNumber': season,
+      'IndexNumber': number,
+      ...extra,
+    });
+
+class _SeriesApi extends FixtureApi {
+  final pages = <(String?, int)>[];
+  final lookups = <RequestScope>[];
+  final catalog = [_episode(1, 1), _episode(2, 1)];
+  Completer<MediaPage>? index;
+  Completer<MediaPage>? page;
+  late RequestScope pageScope;
+
+  @override
+  Future<MediaPage> queueEpisodes(String id, int offset, RequestScope scope) {
+    lookups.add(scope);
+    return index?.future ?? Future.value(MediaPage(catalog, catalog.length));
+  }
+
+  @override
+  Future<MediaPage> episodes(
+    String id,
+    String? season,
+    int offset,
+    RequestScope scope,
+  ) {
+    pages.add((season, offset));
+    pageScope = scope;
+    final n = int.parse(season!.substring(1));
+    return page?.future ??
+        Future.value(MediaPage([_episode(n, offset + 1)], 2));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _SeriesApi api;
+  late FixtureApp app;
+  late DetailEpisodes episodes;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    api = _SeriesApi();
+    app = FixtureApp(await SharedPreferences.getInstance(), api);
+    addTearDown(app.dispose);
+    episodes = DetailEpisodes(app, fixtureServer, 'show', [
+      for (final season in [0, 1, 2])
+        MediaItem({'Id': 's$season', 'IndexNumber': season}),
+    ]);
+    addTearDown(episodes.dispose);
+  });
+
+  test(
+    'progress selects a season, playback retains raw shelf and index records',
+    () async {
+      final indexed = api.catalog.last;
+      api.catalog.add(_episode(3, 1, {'SeriesId': 'other'}));
+      app.updateUserData(fixtureServer, indexed, {
+        'PlaybackPositionTicks': 100,
+      });
+      episodes.load();
+      expect(await episodes.pending, isTrue);
+      expect(api.pages, [('s1', 0), ('s2', 0)]);
+      expect(episodes.target, same(episodes.pager!.items.single));
+      expect(episodes.target!.positionTicks, 0);
+      expect(episodes.displayTarget!.positionTicks, 100);
+      expect(episodes.queueFor(episodes.target!), [api.catalog.first, indexed]);
+    },
+  );
+
+  test(
+    'index failure leaves the first playable season page available on retry',
+    () async {
+      api.index = Completer<MediaPage>();
+      api.page = Completer<MediaPage>();
+      episodes.load();
+      api.index!.completeError(TimeoutException('index'));
+      api.page!.completeError(TimeoutException('page'));
+      await episodes.pending;
+      expect(episodes.target, isNull);
+      expect(episodes.pager!.error, isA<TimeoutException>());
+      api.index = Completer<MediaPage>();
+      api.page = null;
+      episodes.retry();
+      api.index!.completeError(TimeoutException('index'));
+      await episodes.pending;
+      expect(api.pages, [('s1', 0), ('s1', 0)]);
+      expect(episodes.pager!.error, isNull);
+      expect(episodes.target!.id, 's1-1');
+      expect(episodes.queueFor(episodes.target!), isEmpty);
+    },
+  );
+
+  test('a filtered first page still advances by its raw count', () async {
+    app.settings['smartContinuation'] = false;
+    final first = api.page = Completer<MediaPage>();
+    episodes.load();
+    api.page = null;
+    first.complete(MediaPage([], 2, rawCount: 1));
+    await episodes.pending;
+    expect(api.pages, [('s0', 0), ('s0', 1)]);
+    expect(episodes.target!.id, 's0-2');
+    expect(episodes.displayTarget, isNull);
+    expect(episodes.scrollTarget, isNull);
+  });
+
+  test(
+    'explicit season identifiers take precedence over a conflicting number',
+    () async {
+      for (final key in ['SeasonId', 'ParentId']) {
+        final target = _episode(1, 40, {key: 's2'});
+        api.catalog
+          ..clear()
+          ..add(target);
+        episodes.load();
+        await episodes.pending;
+        expect(episodes.season.id, 's2');
+        expect(episodes.target, same(target));
+        expect(episodes.pager!.items.single.id, 's2-1');
+      }
+    },
+  );
+
+  test(
+    'manual selection cancels lookup until history changes on resume',
+    () async {
+      api.index = Completer<MediaPage>();
+      episodes.load();
+      final lookup = episodes.pending;
+      episodes.selectSeason('s2');
+      expect(api.lookups.single.cancelled, isTrue);
+      await episodes.pending;
+      api.index!.complete(MediaPage(api.catalog, 2));
+      expect(await lookup, isFalse);
+      expect(episodes.target!.id, 's2-1');
+      episodes.pause();
+      episodes.resume();
+      expect(api.pages, [('s1', 0), ('s2', 0)]);
+      episodes.pause();
+      app.updateUserData(fixtureServer, api.catalog.first, {
+        'PlaybackPositionTicks': 100,
+      });
+      episodes.resume();
+      await episodes.pending;
+      expect(api.lookups, hasLength(2));
+      expect(episodes.target!.id, 's1-1');
+    },
+  );
+
+  test(
+    'pause resumes an append at its offset and ignores the old response',
+    () async {
+      app.settings['smartContinuation'] = false;
+      episodes.load();
+      await episodes.pending;
+      expect(api.lookups, isEmpty);
+      final pager = episodes.pager!;
+      expect(episodes.queueFor(episodes.target!), isEmpty);
+      final stale = api.page = Completer<MediaPage>();
+      episodes.prefetch();
+      final old = api.pageScope;
+      episodes.pause();
+      expect(old.cancelled, isTrue);
+      episodes.prefetch();
+      expect(api.pages, [('s0', 0), ('s0', 1)]);
+      api.page = null;
+      episodes.resume();
+      stale.complete(MediaPage([_episode(9, 1)], 2));
+      await drain();
+      expect(episodes.pager, same(pager));
+      expect(api.pages, [('s0', 0), ('s0', 1), ('s0', 1)]);
+      expect(episodes.queueFor(episodes.target!).map((e) => e.id), [
+        's0-1',
+        's0-2',
+      ]);
+    },
+  );
+
+  test(
+    'a different account cannot publish the pending page or index',
+    () async {
+      api.index = Completer<MediaPage>();
+      api.page = Completer<MediaPage>();
+      episodes.load();
+      app.servers = [];
+      api.index!.complete(MediaPage([api.catalog.last], 1));
+      api.page!.complete(MediaPage([api.catalog.first], 1));
+      expect(await episodes.pending, isFalse);
+      // The stale index can finish before the independent page response.
+      await drain();
+      expect(episodes.target, isNull);
+      expect(episodes.pager!.items, isEmpty);
+      expect(episodes.pager!.error, isNull);
+      expect(api.pageScope.cancelled, isTrue);
+      expect(api.pages, [('s1', 0)]);
+    },
+  );
+}

@@ -10,19 +10,20 @@ import '../l10n/strings.dart';
 import '../core/api.dart';
 import '../core/badge_pack.dart';
 import 'source_badge.dart';
-import '../core/continuation.dart';
 import '../core/models.dart';
 import '../core/pagination.dart';
 import '../core/presentation.dart';
 import '../player/player_page.dart';
 import '../sync/trakt_coordinator.dart';
 import 'browse.dart';
+import 'detail_episodes.dart';
 import 'page_visibility.dart';
 import 'components.dart';
 import 'theme.dart';
 import 'trakt_resume.dart';
 import 'tv_mode.dart';
 
+part 'detail_episode_shelf.dart';
 part 'detail_layout.dart';
 part 'detail_people.dart';
 part 'detail_source_information.dart';
@@ -41,36 +42,22 @@ class _DetailPageState extends State<DetailPage>
   final _scroll = ScrollController();
   final _playFocus = FocusNode(debugLabel: 'Detail play');
   final _restartFocus = FocusNode(debugLabel: 'Detail restart');
-  RequestScope? _restoreAfterRefresh;
   late MediaItem media = widget.initial;
   RequestScope scope = RequestScope();
   bool detailsPending = false, similarPending = false;
   RequestScope? favoriteRequest;
-  RequestScope episodeScope = RequestScope();
-  bool initialized = false,
-      loading = true,
-      episodesLoading = false,
-      overviewExpanded = false;
-  Object? error, episodeError, similarError;
-  List<MediaItem> seasons = [], similar = [];
-  MediaPager? _episodePager;
-  List<MediaItem> get episodes => _episodePager?.items ?? const [];
-  bool _locating = false;
-  bool _browsingEpisodes = false;
-  String? seasonId, sourceId;
-  List<MediaItem> _series = [];
-  MediaItem? _target;
-  ScrollController? _episodeScroll;
-  int? _historyRevision;
-  bool _locate = true;
+  DetailEpisodes? _episodes;
+  bool initialized = false, loading = true, overviewExpanded = false;
+  Object? error, similarError;
+  List<MediaItem> similar = [];
+  String? sourceId;
   bool _preparing = false;
 
   @override
   void visibilityChanged(bool active) {
     if (!active) {
       scope.cancel();
-      episodeScope.cancel();
-      _episodePager?.pause();
+      _episodes?.pause();
       return;
     }
     if (!initialized || detailsPending) {
@@ -78,17 +65,7 @@ class _DetailPageState extends State<DetailPage>
       load();
     } else {
       scope = RequestScope();
-      if (media.isSeries &&
-          seasonId != null &&
-          _historyRevision !=
-              AppScope.read(context).historyRevision(widget.server)) {
-        _locate = true;
-        loadEpisodes();
-      } else if (episodesLoading || _locating) {
-        loadEpisodes();
-      } else {
-        _episodePager?.resume();
-      }
+      _episodes?.resume();
       if (similarPending) loadSimilar();
     }
   }
@@ -121,14 +98,15 @@ class _DetailPageState extends State<DetailPage>
       if (item.isSeries) {
         final result = await api.seasons(item.id, work);
         work.check();
-        if (!mounted) return;
-        setState(() {
-          seasons = result.items;
-          if (!seasons.any((s) => s.id == seasonId)) {
-            seasonId = seasons.firstOrNull?.id;
-          }
-        });
-        if (seasonId != null) loadEpisodes();
+        if (!mounted || app.active != widget.server) return;
+        _episodes?.dispose();
+        final episodes = result.items.isEmpty
+            ? null
+            : DetailEpisodes(app, widget.server, item.id, result.items);
+        episodes
+          ?..load()
+          ..addListener(_episodesChanged);
+        setState(() => _episodes = episodes);
       }
     } catch (e) {
       if (mounted && !work.cancelled) {
@@ -163,174 +141,7 @@ class _DetailPageState extends State<DetailPage>
     }
   }
 
-  Future<void> loadEpisodes() async {
-    _restoreAfterRefresh = null;
-    episodeScope.cancel();
-    episodeScope = RequestScope();
-    final work = episodeScope;
-    final app = AppScope.read(context);
-    if (app.active != widget.server) return;
-    final api = app.api(widget.server);
-    final smart = app.flag('smartContinuation');
-    _historyRevision = app.historyRevision(widget.server);
-    _browsingEpisodes = false;
-    _locating = _locate && smart;
-    if (_locating) {
-      _series = [];
-      seasonId =
-          seasons.where((s) => (s.episodeNumber ?? 0) > 0).firstOrNull?.id ??
-          seasonId;
-    }
-    // Let the shelf render while the lightweight cross-season index loads.
-    var firstPage = _startSeason(api, seasonId!);
-    MediaItem? preferred;
-    if (_locating) {
-      try {
-        final (all, _) = await (
-          seriesEpisodes(api, media.id, work),
-          app.trakt.preload(widget.server, work),
-        ).wait;
-        if (!mounted || work.cancelled || app.active != widget.server) return;
-        _series = all.where((e) => e.seriesId == media.id).toList();
-        preferred = continuationTarget(
-          _series.map((e) => app.current(widget.server, e)),
-        );
-      } catch (_) {
-        if (!mounted || work.cancelled || app.active != widget.server) return;
-      }
-      _locating = false;
-      final candidate = preferred;
-      final season =
-          seasons
-              .where(
-                (s) =>
-                    s.id == candidate?.data['SeasonId'] ||
-                    s.id == candidate?.parentId,
-              )
-              .firstOrNull ??
-          seasons
-              .where(
-                (s) =>
-                    candidate != null &&
-                    s.episodeNumber == candidate.seasonNumber,
-              )
-              .firstOrNull;
-      if (!_browsingEpisodes && season != null && season.id != seasonId) {
-        firstPage = _startSeason(api, season.id);
-      }
-    }
-    await firstPage;
-    if (!mounted || work.cancelled || app.active != widget.server) return;
-    final target = preferred;
-    if (target == null) {
-      setState(() => _target = _seasonTarget());
-    } else {
-      final index = episodes.indexWhere((e) => e.id == target.id);
-      setState(() {
-        _target = index < 0
-            ? _series.where((e) => e.id == target.id).firstOrNull ?? target
-            : episodes[index];
-      });
-      final scroll = _episodeScroll;
-      if (!_browsingEpisodes &&
-          index >= 0 &&
-          scroll != null &&
-          scroll.hasClients) {
-        scroll.jumpTo(
-          (index * _episodeStride).clamp(0.0, scroll.position.maxScrollExtent),
-        );
-      }
-    }
-    if (_restoreAfterRefresh == work) {
-      _restoreAfterRefresh = null;
-      _restoreRestartFocus(afterRefresh: true);
-    }
-  }
-
-  double _episodeStride = 0;
-
-  Future<void> _startSeason(MediaApi api, String season) async {
-    _episodePager?.dispose();
-    _episodeScroll?.dispose();
-    _episodeScroll = null;
-    final app = AppScope.read(context);
-    final pager = _episodePager = MediaPager((offset, scope) async {
-      final page = await api.episodes(media.id, season, offset, scope);
-      if (!mounted || app.active != widget.server) throw const Cancelled();
-      return page;
-    }, batchSize: MediaApi.episodePageSize);
-    setState(() {
-      seasonId = season;
-      _target = null;
-      episodesLoading = true;
-      episodeError = null;
-    });
-    await pager.load();
-    if (!mounted || pager.disposed || !pager.active) return;
-    if (app.active != widget.server) return;
-    setState(() {
-      episodesLoading = false;
-      episodeError = pager.error;
-    });
-    pager.addListener(_episodesChanged);
-    _prefetchAfterLayout();
-  }
-
-  MediaItem? _seasonTarget() {
-    final app = AppScope.read(context);
-    // Resolve the choice using projected progress, but preserve the server
-    // record for the next merge immediately before playback.
-    MediaItem? choose(Iterable<MediaItem> items) {
-      final target = continuationTarget(
-        items.map((e) => app.current(widget.server, e)),
-      );
-      return target == null
-          ? null
-          : items.where((e) => e.id == target.id).firstOrNull;
-    }
-
-    if (app.flag('smartContinuation')) {
-      final sameSeason = _series.where(
-        (e) => e.data['SeasonId'] == seasonId || e.parentId == seasonId,
-      );
-      final target = choose(sameSeason) ?? choose(episodes);
-      if (target != null) return target;
-    }
-    return episodes
-            .where((e) => !app.current(widget.server, e).played)
-            .firstOrNull ??
-        episodes.firstOrNull;
-  }
-
-  void _episodesChanged() {
-    if (!mounted || AppScope.read(context).active != widget.server) return;
-    setState(() => episodeError = _episodePager!.error);
-    _prefetchAfterLayout();
-  }
-
-  void _prefetchAfterLayout() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _prefetchEpisodes();
-    });
-  }
-
-  void _prefetchEpisodes() {
-    final scroll = _episodeScroll;
-    final pager = _episodePager;
-    if (!isPageActive ||
-        pager == null ||
-        !pager.canPrefetch ||
-        AppScope.read(context).active != widget.server) {
-      return;
-    }
-    if (episodes.isEmpty ||
-        (scroll != null &&
-            scroll.hasClients &&
-            scroll.position.hasContentDimensions &&
-            scroll.position.extentAfter < 3 * _episodeStride)) {
-      pager.load();
-    }
-  }
+  void _episodesChanged() => setState(() {});
 
   ({String label, String semantics}) _playLabel(
     BuildContext context,
@@ -362,11 +173,12 @@ class _DetailPageState extends State<DetailPage>
     if (app.active != widget.server) return;
     var target = item ?? media;
     if (target.isSeries) {
-      if (_target == null || episodesLoading) {
+      final episode = _episodes?.target;
+      if (episode == null) {
         toast(context, context.tr('请先选择一季并加载剧集'));
         return;
       }
-      target = _target!;
+      target = episode;
     }
     final restoreRestart = restart && _restartFocus.hasFocus;
     TraktPlan? plan;
@@ -408,14 +220,7 @@ class _DetailPageState extends State<DetailPage>
           traktPlan: plan,
           sourceId: target.id == media.id ? sourceId : null,
           restart: restart,
-          queue:
-              target.isEpisode &&
-                  app.flag('smartContinuation') &&
-                  _series.any((e) => e.id == target.id)
-              ? _series
-              : _episodePager?.complete == true
-              ? episodes
-              : const [],
+          queue: _episodes?.queueFor(target) ?? const [],
         ),
       ),
     );
@@ -423,8 +228,11 @@ class _DetailPageState extends State<DetailPage>
     setState(() {});
     if (restoreRestart) {
       // A history refresh temporarily removes the series resume target.
-      if (episodesLoading || _locating) _restoreAfterRefresh = episodeScope;
+      final refresh = _episodes?.pending;
       _restoreRestartFocus();
+      if (refresh != null && await refresh && mounted) {
+        _restoreRestartFocus(afterRefresh: true);
+      }
     }
   }
 
@@ -463,11 +271,9 @@ class _DetailPageState extends State<DetailPage>
     _playFocus.dispose();
     _restartFocus.dispose();
     _scroll.dispose();
-    _episodeScroll?.dispose();
     favoriteRequest?.cancel();
     scope.cancel();
-    episodeScope.cancel();
-    _episodePager?.dispose();
+    _episodes?.dispose();
     super.dispose();
   }
 
@@ -492,7 +298,6 @@ class _DetailPageState extends State<DetailPage>
         item.sources.isNotEmpty ||
         objects(item.data['MediaStreams']).isNotEmpty ||
         number(item.data['Size']) > 0;
-    final selectedSeason = seasonId;
     final backdrop = app.flag('showPreviewImage')
         ? api.artwork(item, 'Backdrop', 1920)
         : null;
@@ -507,11 +312,7 @@ class _DetailPageState extends State<DetailPage>
     final padding = MediaQuery.paddingOf(context);
     final size = MediaQuery.sizeOf(context);
     final tv = TvMode.of(context);
-    final target = !item.isSeries
-        ? item
-        : app.flag('smartContinuation') && _target != null
-        ? app.current(widget.server, _target!)
-        : null;
+    final target = item.isSeries ? _episodes?.displayTarget : item;
     final resume =
         app.flag('resumeFromLastPosition') && (target?.positionTicks ?? 0) > 0;
     final playLabel = _preparing
@@ -534,10 +335,6 @@ class _DetailPageState extends State<DetailPage>
       ),
     );
     final appleTv = TvMode.isAppleTv(context);
-    final episodeWidth = tv
-        ? (size.width * .18).clamp(164.0, appleTv ? 320.0 : 288.0)
-        : 235.0;
-    _episodeStride = episodeWidth + 12;
     final personWidth = tv ? (size.width * .16).clamp(142.0, 260.0) : null;
     final tvInset = (size.width * .055 - 20).clamp(0.0, double.infinity);
     final similarWidth = appleTv ? 178.0 : 130.0;
@@ -643,12 +440,10 @@ class _DetailPageState extends State<DetailPage>
               ],
             ),
           ),
-        SliverSafeArea(
+        ..._detailSlivers(
           minimum: bodyMargin,
-          top: false,
-          bottom: false,
-          sliver: SliverToBoxAdapter(
-            child: _DetailHeaderLayout(
+          children: [
+            _DetailHeaderLayout(
               artwork: tv && app.flag('showPreviewImage')
                   ? backdrop ?? api.artwork(item, 'Thumb', 1280)
                   : null,
@@ -875,166 +670,14 @@ class _DetailPageState extends State<DetailPage>
                 ],
               ),
             ),
-          ),
-        ),
-        if (item.isSeries)
-          SliverSafeArea(
-            minimum: bodyMargin,
-            top: false,
-            bottom: false,
-            sliver: SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: GlassPicker<String>(
-                              title: context.tr('选择季'),
-                              showTitle: false,
-                              value: seasonId,
-                              options: {
-                                for (final season in seasons)
-                                  season.id: season.localizedName(
-                                    context.strings,
-                                  ),
-                              },
-                              onChanged: (id) {
-                                _locate = false;
-                                setState(() => seasonId = id);
-                                loadEpisodes();
-                              },
-                            ),
-                          ),
-                        ),
-                        Flexible(
-                          flex: tv ? 0 : 1,
-                          child: Align(
-                            alignment: AlignmentDirectional.centerEnd,
-                            child: TextButton(
-                              onPressed: episodes.isEmpty
-                                  ? null
-                                  : () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) => BrowsePage(
-                                          server: widget.server,
-                                          title:
-                                              '${item.localizedName(context.strings)} · ${seasons.where((s) => s.id == selectedSeason).firstOrNull?.localizedName(context.strings) ?? context.tr('剧集')}',
-                                          backdrop: backdrop,
-                                          pageSize: MediaApi.episodePageSize,
-                                          fetch: (offset, scope) =>
-                                              api.episodes(
-                                                item.id,
-                                                selectedSeason,
-                                                offset,
-                                                scope,
-                                              ),
-                                        ),
-                                      ),
-                                    ),
-                              child: Text(
-                                context.tr('查看全部'),
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (episodesLoading)
-                      const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Center(child: CircularProgressIndicator()),
-                      ),
-                    if (episodeError != null)
-                      InlineStatus(
-                        StatusKind.error,
-                        readableError(episodeError!, context.strings),
-                        retry: episodes.isEmpty
-                            ? loadEpisodes
-                            : () => _episodePager?.load(),
-                      ),
-                    if (!episodesLoading &&
-                        episodes.isEmpty &&
-                        episodeError == null)
-                      Padding(
-                        padding: EdgeInsets.all(20),
-                        child: Text(context.tr('此季没有可用剧集')),
-                      ),
-                    if (!episodesLoading && episodes.isNotEmpty)
-                      SizedBox(
-                        height: mediaCardExtent(
-                          context,
-                          episodeWidth,
-                          landscape: true,
-                        ),
-                        child: Focus(
-                          canRequestFocus: false,
-                          onFocusChange: (focused) {
-                            if (focused) _browsingEpisodes = true;
-                          },
-                          child: NotificationListener<ScrollUpdateNotification>(
-                            onNotification: (event) {
-                              _browsingEpisodes = true;
-                              _prefetchEpisodes();
-                              return false;
-                            },
-                            child: ListView.separated(
-                              key: ObjectKey(_episodePager),
-                              controller: _episodeScroll ??= ScrollController(
-                                keepScrollOffset: false,
-                                initialScrollOffset:
-                                    app.flag('smartContinuation')
-                                    ? (episodeWidth + 12) *
-                                          episodes
-                                              .indexWhere(
-                                                (e) => e.id == _target?.id,
-                                              )
-                                              .clamp(0, episodes.length)
-                                    : 0,
-                              ),
-                              scrollCacheExtent: tv
-                                  ? const ScrollCacheExtent.viewport(.5)
-                                  : null,
-                              scrollDirection: Axis.horizontal,
-                              itemCount: episodes.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(width: 12),
-                              itemBuilder: (context, i) => SizedBox(
-                                width: episodeWidth,
-                                child: MediaCard(
-                                  server: widget.server,
-                                  item: episodes[i],
-                                  landscape: true,
-                                  onTap: () => openMedia(
-                                    context,
-                                    widget.server,
-                                    episodes[i],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+            if (item.isSeries)
+              _DetailEpisodeShelf(
+                item: item,
+                episodes: _episodes,
+                backdrop: backdrop,
               ),
-            ),
-          ),
-        if (item.people.isNotEmpty)
-          SliverSafeArea(
-            minimum: bodyMargin,
-            top: false,
-            bottom: false,
-            sliver: SliverToBoxAdapter(
-              child: _DetailSection(
+            if (item.people.isNotEmpty)
+              _DetailSection(
                 title: context.tr('演职人员'),
                 onAll: (trigger) =>
                     showPeople(trigger, item.people, widget.server),
@@ -1053,15 +696,8 @@ class _DetailPageState extends State<DetailPage>
                   ),
                 ),
               ),
-            ),
-          ),
-        if (similar.isNotEmpty)
-          SliverSafeArea(
-            minimum: bodyMargin,
-            top: false,
-            bottom: false,
-            sliver: SliverToBoxAdapter(
-              child: _DetailSection(
+            if (similar.isNotEmpty)
+              _DetailSection(
                 title: context.tr('类似作品'),
                 onAll: (_) => Navigator.push(
                   context,
@@ -1095,15 +731,8 @@ class _DetailPageState extends State<DetailPage>
                   ),
                 ),
               ),
-            ),
-          ),
-        if (similarError != null)
-          SliverSafeArea(
-            minimum: bodyMargin,
-            top: false,
-            bottom: false,
-            sliver: SliverToBoxAdapter(
-              child: Padding(
+            if (similarError != null)
+              Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: InlineStatus(
                   StatusKind.error,
@@ -1111,15 +740,8 @@ class _DetailPageState extends State<DetailPage>
                   retry: loadSimilar,
                 ),
               ),
-            ),
-          ),
-        if (hasSource || match != null)
-          SliverSafeArea(
-            minimum: bodyMargin,
-            top: false,
-            bottom: false,
-            sliver: SliverToBoxAdapter(
-              child: Padding(
+            if (hasSource || match != null)
+              Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1155,8 +777,8 @@ class _DetailPageState extends State<DetailPage>
                   ],
                 ),
               ),
-            ),
-          ),
+          ],
+        ),
         SliverToBoxAdapter(child: SizedBox(height: 32 + padding.bottom)),
       ],
     );
