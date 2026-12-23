@@ -38,6 +38,11 @@ bool _canOpenDetail(BuildContext context, Server server) =>
 bool _watchDetailLogin(BuildContext context, Server server) =>
     server.sameLogin(AppScope.select(context, (s) => s.active)?.active);
 
+Widget _cancelledDetailRoute(BuildContext context) =>
+    GlassRoutePage.withPinnedBackButton(
+      child: Center(child: Text(context.tr('操作已取消'))),
+    );
+
 void _openDetailItem(BuildContext context, Server server, MediaItem item) {
   if (_canOpenDetail(context, server)) openMedia(context, server, item);
 }
@@ -54,9 +59,7 @@ void _openDetailBrowse(
       builder: (context) {
         // The login can change between the tap and the first grid request.
         if (_watchDetailLogin(context, server)) return page(context);
-        return GlassRoutePage.withPinnedBackButton(
-          child: Center(child: Text(context.tr('操作已取消'))),
-        );
+        return _cancelledDetailRoute(context);
       },
     ),
   );
@@ -77,6 +80,7 @@ class _DetailPageState extends State<DetailPage>
   final _restartFocus = FocusNode(debugLabel: 'Detail restart');
   late MediaItem media = widget.initial;
   AppState? _app;
+  Server? _previewLogin;
   RequestScope? scope; // Only present while visible under the original login.
   bool detailsPending = true, similarPending = false;
   RequestScope? favoriteRequest;
@@ -87,10 +91,14 @@ class _DetailPageState extends State<DetailPage>
   String? sourceId;
   bool _preparing = false;
 
-  bool get _sameLogin => widget.server.sameLogin(_app?.active);
-  bool get _canAct => mounted && isPageActive && _sameLogin;
+  // Trakt and the API cache follow the current instance even after a rename.
+  Server? get _login {
+    final active = _app?.active;
+    return widget.server.sameLogin(active) ? active : null;
+  }
 
-  bool _isCurrent(RequestScope work) => !work.cancelled && _canAct;
+  Server? _activeLogin([RequestScope? work]) =>
+      mounted && isPageActive && work?.cancelled != true ? _login : null;
 
   @override
   void didChangeDependencies() {
@@ -107,29 +115,44 @@ class _DetailPageState extends State<DetailPage>
   void visibilityChanged(bool active) => _syncActivity();
 
   void _syncActivity() {
-    final active = _canAct;
-    if (favoriteRequest != null && !_sameLogin) {
-      favoriteRequest?.cancel();
-      favoriteRequest = null;
-    }
-    if (active == (scope != null)) return;
-    if (!active) {
-      scope?.cancel();
+    final server = _activeLogin();
+    var work = scope;
+    if (server == null) {
+      if (_login == null) {
+        _previewLogin = null;
+        favoriteRequest?.cancel();
+        favoriteRequest = null;
+      }
+      if (work == null) return;
+      work.cancel();
       scope = null;
       _episodes?.pause();
       return;
     }
-    if (detailsPending) {
-      load();
-    } else {
-      scope = RequestScope();
+    if (work == null) {
+      if (detailsPending) {
+        load();
+        return;
+      }
+      work = scope = RequestScope();
       _episodes?.resume();
       if (similarPending) loadSimilar();
     }
+    _preloadTrakt(server, work);
+  }
+
+  void _preloadTrakt(Server server, RequestScope work) {
+    // Replacing the login instance clears Trakt's index, even on a rename.
+    if (identical(_previewLogin, server) || loading || error != null) return;
+    if (media.isSeries) return;
+    _previewLogin = server;
+    final trakt = AppScope.read(context).trakt;
+    unawaited(trakt.preload(server, work).onError<Cancelled>((_, _) {}));
   }
 
   Future<void> load() async {
-    if (!_canAct) return;
+    var server = _activeLogin();
+    if (server == null) return;
     scope?.cancel();
     final work = scope = RequestScope();
     detailsPending = true;
@@ -138,15 +161,10 @@ class _DetailPageState extends State<DetailPage>
       error = null;
     });
     final app = AppScope.read(context);
-    final api = app.api(widget.server);
     try {
-      final item = await api.item(media.id, work);
-      if (!_isCurrent(work)) return;
-      if (!item.isSeries && app.trakt.appliesTo(widget.server)) {
-        unawaited(
-          app.trakt.preload(widget.server, work).onError<Cancelled>((_, _) {}),
-        );
-      }
+      final item = await app.api(server).item(media.id, work);
+      server = _activeLogin(work);
+      if (server == null) return;
       setState(() {
         media = item;
         loading = false;
@@ -155,19 +173,22 @@ class _DetailPageState extends State<DetailPage>
         }
       });
       if (item.isSeries) {
-        final result = await api.seasons(item.id, work);
-        if (!_isCurrent(work)) return;
+        final result = await app.api(server).seasons(item.id, work);
+        server = _activeLogin(work);
+        if (server == null) return;
         _episodes?.dispose();
         final episodes = result.items.isEmpty
             ? null
-            : DetailEpisodes(app, widget.server, item.id, result.items);
+            : DetailEpisodes(app, server, item.id, result.items);
         episodes
           ?..load()
           ..addListener(_episodesChanged);
         setState(() => _episodes = episodes);
+      } else {
+        _preloadTrakt(server, work);
       }
     } catch (e) {
-      if (!_isCurrent(work)) return;
+      if (_activeLogin(work) == null) return;
       setState(() {
         error = e;
         loading = false;
@@ -179,18 +200,19 @@ class _DetailPageState extends State<DetailPage>
 
   Future<void> loadSimilar() async {
     final work = scope;
-    if (work == null || !_isCurrent(work)) return;
-    final api = AppScope.read(context).api(widget.server);
+    final server = _activeLogin(work);
+    if (work == null || server == null) return;
+    final api = AppScope.read(context).api(server);
     similarPending = true;
     try {
       final result = await api.similar(media.id, work, limit: 12);
-      if (!_isCurrent(work)) return;
+      if (_activeLogin(work) == null) return;
       setState(() {
         similar = result.items;
         similarError = null;
       });
     } catch (e) {
-      if (!_isCurrent(work)) return;
+      if (_activeLogin(work) == null) return;
       setState(() => similarError = e);
     }
     similarPending = false;
@@ -219,7 +241,8 @@ class _DetailPageState extends State<DetailPage>
 
   Future<void> play({bool restart = false, MediaItem? item}) async {
     final work = scope;
-    if (_preparing || work == null || !_isCurrent(work)) return;
+    final server = _activeLogin(work);
+    if (_preparing || work == null || server == null) return;
     if (TvMode.of(context) && ModalRoute.of(context)?.isCurrent != true) return;
     final app = AppScope.read(context);
     var target = item ?? media;
@@ -232,20 +255,21 @@ class _DetailPageState extends State<DetailPage>
       target = episode;
     }
     final restoreRestart = restart && _restartFocus.hasFocus;
+    final selectedSource = target.id == media.id ? sourceId : null;
     TraktPlan? plan;
-    if (app.trakt.appliesTo(widget.server)) {
+    if (app.trakt.appliesTo(server)) {
       setState(() => _preparing = true);
       try {
         final selected = await resolveTraktStart(
           context,
           app,
-          widget.server,
+          server,
           target,
           work,
           restart: restart,
-          sourceId: target.id == media.id ? sourceId : null,
+          sourceId: selectedSource,
         );
-        if (selected == null || !_isCurrent(work)) return;
+        if (selected == null || _activeLogin(work) == null) return;
         plan = selected.plan;
         restart = selected.restart;
       } on Cancelled {
@@ -255,17 +279,25 @@ class _DetailPageState extends State<DetailPage>
       }
     }
     if (!mounted) return;
+    final queue = _episodes?.queueFor(target) ?? const <MediaItem>[];
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => PlayerPage(
-          server: widget.server,
-          item: target,
-          traktPlan: plan,
-          sourceId: target.id == media.id ? sourceId : null,
-          restart: restart,
-          queue: _episodes?.queueFor(target) ?? const [],
-        ),
+      MaterialPageRoute<void>(
+        builder: (context) {
+          // The player owns account changes once its session has started.
+          final active = AppScope.read(context).active;
+          if (active == null || !server.sameLogin(active)) {
+            return _cancelledDetailRoute(context);
+          }
+          return PlayerPage(
+            server: active,
+            item: target,
+            traktPlan: plan != null && app.trakt.isCurrent(plan) ? plan : null,
+            sourceId: selectedSource,
+            restart: restart,
+            queue: queue,
+          );
+        },
       ),
     );
     if (!mounted) return;
@@ -293,13 +325,14 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Future<void> toggleFavorite(MediaItem item) async {
-    if (favoriteRequest != null || !_canAct) return;
+    final server = _activeLogin();
+    if (favoriteRequest != null || server == null) return;
     final work = favoriteRequest = RequestScope();
     try {
       await AppScope.read(context)
-          .toggleMediaStatus(widget.server, item, work, favorite: true);
+          .toggleMediaStatus(server, item, work, favorite: true);
     } catch (error) {
-      if (mounted && _isCurrent(work)) {
+      if (mounted && _activeLogin(work) != null) {
         toast(context, readableError(error, context.strings));
       }
     } finally {
@@ -321,18 +354,19 @@ class _DetailPageState extends State<DetailPage>
 
   @override
   Widget build(BuildContext context) {
+    final server = _login ?? widget.server;
     final app = AppScope.select(
       context,
       (s) => (
-        s.itemPatch(widget.server, media),
+        s.itemPatch(server, media),
         s.cardSettingsRevision,
         s.flag('smartContinuation'),
         s.flag('resumeFromLastPosition'),
         s.trakt.progressRevision,
       ),
     )!;
-    final api = app.api(widget.server);
-    final item = app.current(widget.server, media);
+    final api = app.api(server);
+    final item = app.current(server, media);
     final previewApi = app.flag('showPreviewImage') ? api : null;
     final backdrop = previewApi?.artwork(item, 'Backdrop', 1920);
     final logo = previewApi?.artwork(item, 'Logo', 700);
@@ -486,10 +520,11 @@ class _DetailPageState extends State<DetailPage>
         builder: (trigger) => IconButton(
           tooltip: trigger.tr('更多操作'),
           onPressed: () {
-            if (!_canAct) return;
+            final server = _activeLogin();
+            if (server == null) return;
             mediaActions(
               trigger,
-              widget.server,
+              server,
               item,
               showFavorite: showFavorite,
               onRestart: resume ? null : () => play(restart: true),
@@ -614,7 +649,8 @@ class _DetailPageState extends State<DetailPage>
     return _DetailSection(
       title: context.tr('演职人员'),
       onAll: (trigger) {
-        if (_canAct) showPeople(trigger, people, widget.server);
+        final server = _activeLogin();
+        if (server != null) showPeople(trigger, people, server);
       },
       child: _detailShelf(
         height: PersonCard.extent(context, shelfWidth: width),
@@ -672,8 +708,9 @@ class _DetailPageState extends State<DetailPage>
 
   Widget? _mediaInformation(MediaItem item, bool hasSource) {
     final app = AppScope.read(context);
-    final match = !loading && error == null
-        ? app.trakt.match(widget.server, app.localItem(widget.server, media))
+    final server = _login;
+    final match = !loading && error == null && server != null
+        ? app.trakt.match(server, app.localItem(server, media))
         : null;
     if (!hasSource && match == null) return null;
     return Padding(

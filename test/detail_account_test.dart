@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/state.dart';
+import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/detail.dart';
 import 'package:jellume/ui/page_visibility.dart';
@@ -12,6 +14,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+import 'support/player_route.dart';
+import 'support/trakt_fixture.dart';
+import 'support/trakt_widgets.dart';
 
 const _item = '/Users/u/Items/show';
 const _seasons = '/Shows/show/Seasons';
@@ -23,12 +28,29 @@ final _other = Server.fromJson({
   'id': 'other',
   'userId': 'other',
 });
+final _renamed = Server.fromJson({
+  ...fixtureServer.toJson(),
+  'name': 'New name',
+});
+final _movie = movie(id: 'show');
+
+class _DetailApp extends AppState {
+  final _DetailApi library;
+  Server? lastApiServer;
+  _DetailApp(super.preferences, this.library, {super.traktApi});
+
+  @override
+  MediaApi api(Server server) {
+    lastApiServer = server;
+    return library;
+  }
+}
 
 class _DetailApi extends FixtureApi {
   final paths = <String>[];
   late RequestScope work;
   late Completer<Object?> response;
-  Completer<void>? savingFavorite;
+  Completer<void>? saving;
 
   @override
   Future<Object?> get(
@@ -50,7 +72,7 @@ class _DetailApi extends FixtureApi {
   @override
   Future<void> favorite(String id, bool value, RequestScope scope) async {
     await super.favorite(id, value, scope);
-    await savingFavorite?.future;
+    await saving?.future;
   }
 
   @override
@@ -60,12 +82,13 @@ class _DetailApi extends FixtureApi {
       params: {'Id': id, 'value': value},
       scope: scope,
     ));
+    await saving?.future;
   }
 }
 
 void main() {
   late _DetailApi api;
-  late FixtureApp app;
+  late _DetailApp app;
   late NavigatorState navigator;
 
   Future<void> respond(WidgetTester tester, Object? value) async {
@@ -82,12 +105,26 @@ void main() {
     WidgetTester tester,
     String pending, {
     bool tv = false,
+    TraktFixture? trakt,
   }) async {
-    SharedPreferences.setMockInitialValues({});
+    if (trakt == null) {
+      SharedPreferences.setMockInitialValues({});
+    } else {
+      trakt.seed();
+    }
     api = _DetailApi();
-    app = FixtureApp(await SharedPreferences.getInstance(), api)
-      ..servers = [fixtureServer, _other];
+    addTearDown(api.close);
+    final preferences = await SharedPreferences.getInstance();
+    app = _DetailApp(preferences, api, traktApi: trakt?.api())
+      ..servers = [fixtureServer, _other]
+      ..activeId = fixtureServer.id
+      ..settings['showPreviewImage'] = false
+      ..settings['language'] = 'zh-Hans';
     addTearDown(app.dispose);
+    if (trakt != null) {
+      await app.trakt.load();
+      await app.trakt.configure(enabled: true);
+    }
     final observer = BrowseRouteObserver();
     addTearDown(observer.dispose);
     await tester.pumpWidget(
@@ -118,6 +155,22 @@ void main() {
     navigator.push(MaterialPageRoute(builder: (_) => const SizedBox.shrink()));
     await tester.pumpAndSettle();
     expect(api.work.cancelled, isTrue);
+  }
+
+  Future<void> loadMovie(WidgetTester tester) async {
+    await respond(tester, _movie.data);
+    await respond(tester, []);
+    await advance(tester, Duration.zero);
+  }
+
+  Future<void> tapPlay(WidgetTester tester, String label) async {
+    await tester.tap(find.text(label));
+    // Flush HTTP streams without pumping the newly pushed player route.
+    for (var i = 0; i < 4 && !navigator.canPop(); i++) {
+      await tester.runAsync(drain);
+      await tester.idle();
+    }
+    expect(navigator.canPop(), isTrue);
   }
 
   Future<void> openShelves(WidgetTester tester) async {
@@ -388,17 +441,95 @@ void main() {
     expect(find.byType(SheetHeader), findsNothing);
   });
 
+  for (final loaded in [false, true]) {
+    testWidgets(
+      'a rename keeps the Trakt preview and playback plan (loaded=$loaded)',
+      (tester) async {
+        final remote = TraktFixture();
+        remote.playback.add(paused(remote.now, 25));
+        await open(tester, _item, trakt: remote);
+        if (loaded) await loadMovie(tester);
+        await app.saveServers([_renamed, _other]);
+        if (!loaded) await loadMovie(tester);
+        await advance(tester, Duration.zero);
+        expect(api.paths, [_item, _similar]);
+        expect(
+          remote.requests.where((r) => r.url.path == '/sync/playback'),
+          hasLength(loaded ? 2 : 1),
+        );
+        expect(find.textContaining('Trakt · 已匹配续播进度'), findsOneWidget);
+        await tapPlay(tester, '继续 15:00');
+        final player = popPlayerRoute(tester.element(find.byType(DetailPage)));
+        expect(player.server, same(_renamed));
+        expect(player.traktPlan?.position, const Duration(minutes: 15));
+        expect(app.trakt.isCurrent(player.traktPlan!), isTrue);
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
+  testWidgets(
+    'a rename before the first player frame retires the old Trakt plan',
+    (tester) async {
+      await open(tester, _item, trakt: TraktFixture());
+      await loadMovie(tester);
+      await tapPlay(tester, '播放');
+      await app.saveServers([_renamed, _other]);
+      final player = popPlayerRoute(tester.element(find.byType(DetailPage)));
+      expect(player.server, same(_renamed));
+      expect(player.traktPlan, isNull);
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'replacing the token before the first player frame blocks playback',
+    (tester) async {
+      await open(tester, _item);
+      await loadMovie(tester);
+      await tapPlay(tester, '播放');
+      final replacement = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'token': 'replacement',
+      });
+      app.servers = [replacement];
+      await app.select(replacement);
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.text('操作已取消'), findsOneWidget);
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'marking watched in an open menu after a rename still updates Trakt',
+    (tester) async {
+      final remote = TraktFixture();
+      await open(tester, _item, trakt: remote);
+      await loadMovie(tester);
+      await openMenu(tester);
+      await app.saveServers([_renamed, _other]);
+      final saving = api.saving = Completer<void>();
+      await tester.tap(find.text('标记为已观看'));
+      expect(app.lastApiServer, same(_renamed));
+      await app.saveServers([fixtureServer, _other]);
+      saving.complete();
+      await tester.pumpAndSettle();
+      expect(api.calls.single.kind, 'played');
+      expect(
+        app.itemPatch(fixtureServer, _movie)?['LastPlayedDate'],
+        remote.now.toIso8601String(),
+      );
+    },
+  );
+
   for (final tv in [false, true]) {
     testWidgets(
       'rename keeps the login, switching cancels a pending favorite (tv=$tv)',
       (tester) async {
         await open(tester, _similar, tv: tv);
-        final renamed = Server.fromJson({
-          ...fixtureServer.toJson(),
-          'name': 'New name',
-        });
-        app.servers = [renamed, _other];
-        await app.select(renamed);
+        app.servers = [_renamed, _other];
+        await app.select(_renamed);
         await tester.pump();
         expect(api.work.cancelled, isFalse);
         await respond(tester, []);
@@ -417,15 +548,15 @@ void main() {
           await tester.pump();
         }
 
-        final stale = api.savingFavorite = Completer<void>();
+        final stale = api.saving = Completer<void>();
         await favorite();
         await app.select(_other);
         await tester.pumpAndSettle();
         if (tv) await favorite();
         expect(api.calls.single.scope.cancelled, isTrue);
-        await app.select(renamed);
+        await app.select(_renamed);
         await tester.pumpAndSettle();
-        api.savingFavorite = null;
+        api.saving = null;
         await favorite();
         await tester.pumpAndSettle();
         expect(api.calls, hasLength(2));
@@ -435,6 +566,108 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'a cancelled removal lets fresh favorites through without losing progress',
+    (tester) async {
+      await open(tester, _similar);
+      await respond(tester, []);
+      final item = MediaItem(_series);
+      app.updateUserData(fixtureServer, item, {
+        'IsFavorite': true,
+        'Played': true,
+      });
+      await tester.pumpAndSettle();
+      await openMenu(tester);
+      final stale = api.saving = Completer<void>();
+      await tester.tap(find.text('取消收藏'));
+      expect(api.calls.single.params['value'], isFalse);
+      app.updateUserData(fixtureServer, item, {
+        'PlaybackPositionTicks': 420000000,
+      });
+      final history = app.historyRevision(fixtureServer);
+      final revision = app.favoriteRevision;
+      await app.select(_other);
+      expect(api.calls.single.scope.cancelled, isTrue);
+      app.updateUserData(_other, item, {'IsFavorite': true});
+      await app.select(fixtureServer);
+      // The server already removed it. A fresh read can beat the old reply.
+      await tester.pumpAndSettle();
+      expect(app.favoriteRevision, revision + 2);
+      expect(app.itemPatch(fixtureServer, item), {
+        'Played': true,
+        'PlaybackPositionTicks': 420000000,
+      });
+      expect(app.historyRevision(fixtureServer), history);
+      expect(app.current(_other, item).favorite, isTrue);
+      final fresh = item.withUserData({'IsFavorite': false});
+      expect(app.current(fixtureServer, fresh).favorite, isFalse);
+      await openMenu(tester);
+      expect(find.text('收藏'), findsOneWidget);
+      stale.complete();
+      await tester.pumpAndSettle();
+      expect(app.favoriteRevision, revision + 2);
+    },
+  );
+
+  testWidgets(
+    'late cancellation keeps even a same-value favorite written since the tap',
+    (tester) async {
+      await open(tester, _similar, tv: true);
+      await respond(tester, []);
+      final item = MediaItem(_series);
+      app.updateUserData(fixtureServer, item, {'IsFavorite': true});
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final stale = api.saving = Completer<void>();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      expect(api.calls.single.params['value'], isFalse);
+      app.updateUserData(fixtureServer, item, {'IsFavorite': true});
+      final revision = app.favoriteRevision;
+      await app.select(_other);
+      await app.select(fixtureServer);
+      stale.completeError(const Cancelled());
+      await tester.pumpAndSettle();
+      expect(app.current(fixtureServer, item).favorite, isTrue);
+      expect(app.favoriteRevision, revision);
+    },
+  );
+
+  test('only an interrupted write invalidates the watched patch', () async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _DetailApi();
+    final app = FixtureApp(await SharedPreferences.getInstance(), api);
+    addTearDown(api.close);
+    addTearDown(app.dispose);
+    final item = media('film');
+    app.updateUserData(fixtureServer, item, {'Played': true});
+    final revision = app.historyRevision(fixtureServer);
+    Future<void> unwatch(RequestScope scope) =>
+        app.toggleMediaStatus(fixtureServer, item, scope, favorite: false);
+
+    await expectLater(
+      unwatch(RequestScope()..cancel()),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(api.calls, isEmpty);
+    final rejected = api.saving = Completer<void>();
+    final failed = unwatch(RequestScope());
+    rejected.completeError(const ApiException(403));
+    await expectLater(failed, throwsA(isA<ApiException>()));
+    expect(app.itemPatch(fixtureServer, item), {'Played': true});
+    expect(app.historyRevision(fixtureServer), revision);
+
+    final pending = api.saving = Completer<void>();
+    final scope = RequestScope();
+    final retry = unwatch(scope);
+    scope.cancel();
+    await expectLater(retry, throwsA(isA<Cancelled>()));
+    expect(app.itemPatch(fixtureServer, item), isNull);
+    expect(app.historyRevision(fixtureServer), revision + 1);
+    expect(app.favoriteRevision, 0);
+    pending.completeError(const Cancelled());
+  });
 
   testWidgets(
     'replacing the account under the same server ID while covered blocks resume',

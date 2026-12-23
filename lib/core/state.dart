@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -674,25 +675,53 @@ class AppState extends ChangeNotifier {
       trakt.preview(server, localItem(server, item));
   Future<MediaPage> resumePage(Server server, int offset, RequestScope scope) =>
       trakt.home(api(server), offset, scope, (item) => localItem(server, item));
+
+  // Only track fields that could mask a fresh response if a write is aborted.
+  final _pendingStatuses = <_PendingMediaStatus>{};
+
   Future<void> toggleMediaStatus(
     Server server,
     MediaItem media,
     RequestScope scope, {
     required bool favorite,
   }) async {
-    final item = current(server, media);
-    final next = favorite ? !item.favorite : !item.played;
-    if (favorite) {
-      await api(server).favorite(item.id, next, scope);
-    } else {
-      await api(server).played(item.id, next, scope);
-    }
     scope.check();
+    final item = current(server, media);
     final field = favorite ? 'IsFavorite' : 'Played';
-    if (!favorite) trakt.mark(server, item);
+    final next = favorite ? !item.favorite : !item.played;
+    final key = _userDataKey(server, item.id);
+    _PendingMediaStatus? pending;
+    if (userData[key]?.containsKey(field) == true) {
+      pending = _PendingMediaStatus(scope, key, field);
+      _pendingStatuses.add(pending);
+    }
+    try {
+      final response = favorite
+          ? api(server).favorite(item.id, next, scope)
+          : api(server).played(item.id, next, scope);
+      await (pending?.waitFor(response) ?? response);
+      scope.check();
+    } catch (error) {
+      if (pending != null && (scope.cancelled || error is Cancelled)) {
+        _discardStatus(server, pending);
+      }
+      rethrow;
+    } finally {
+      if (pending != null) {
+        _pendingStatuses.remove(pending);
+        pending.cancel();
+      }
+    }
+    final login = active;
+    final mark =
+        !favorite &&
+        login != null &&
+        server.sameLogin(login) &&
+        trakt.appliesTo(login);
+    if (mark) trakt.mark(login, item);
     updateUserData(server, item, {
       field: next,
-      if (!favorite && trakt.appliesTo(server)) ...{
+      if (mark) ...{
         'PlaybackPositionTicks': 0,
         'PlayedPercentage': next ? 100.0 : 0.0,
         'LastPlayedDate': trakt.api.now().toUtc().toIso8601String(),
@@ -705,6 +734,21 @@ class AppState extends ChangeNotifier {
   int historyRevision(Server server) =>
       _historyRevisions[_userDataKey(server, '')] ?? 0;
 
+  // Cancellation cannot tell us whether the server accepted the change.
+  // Let the next server value through without changing the other fields.
+  void _discardStatus(Server server, _PendingMediaStatus pending) {
+    if (!_pendingStatuses.contains(pending)) return;
+    final key = pending.key, field = pending.field;
+    final patch = userData[key];
+    if (patch == null || !patch.containsKey(field)) return;
+    if (patch.length == 1) {
+      userData.remove(key);
+    } else {
+      userData[key] = {...patch}..remove(field);
+    }
+    _userDataChanged(server, key, [field]);
+  }
+
   void updateUserData(Server server, MediaItem item, Json patch) {
     if (!servers.any(
       (s) =>
@@ -716,18 +760,46 @@ class AppState extends ChangeNotifier {
       return;
     }
     final key = _userDataKey(server, item.id);
-    if (patch.containsKey('IsFavorite')) favoriteRevision++;
-    if (patch.containsKey('Played') ||
-        patch.containsKey('PlaybackPositionTicks')) {
-      _historyRevisions[_userDataKey(server, '')] = historyRevision(server) + 1;
-    }
     userData[key] = {...?userData.remove(key), ...patch};
     if (userData.length > 4096) userData.remove(userData.keys.first);
-    notifyListeners();
+    _userDataChanged(server, key, patch.keys);
+  }
+
+  void _userDataChanged(Server server, String key, Iterable<String> fields) {
+    // A later write wins even if it assigns the same value. Independent
+    // progress updates must not preserve a stale favorite or vice versa.
+    _pendingStatuses.removeWhere(
+      (p) => p.key == key && fields.contains(p.field),
+    );
+    if (fields.contains('IsFavorite')) favoriteRevision++;
+    if (fields.contains('Played') || fields.contains('PlaybackPositionTicks')) {
+      _historyRevisions[_userDataKey(server, '')] = historyRevision(server) + 1;
+    }
+    if (!_disposed) notifyListeners();
   }
 
   Json libraryPreference(Server server, String id) =>
       _storage.libraryPreference(server, id);
   Future<void> saveLibraryPreference(Server server, String id, Json value) =>
       _storage.saveLibraryPreference(server, id, value);
+}
+
+// A cancelled request may still be waiting for an HTTP response when the user
+// returns to this account. Stop relying on the old status as soon as it aborts.
+final class _PendingMediaStatus extends RequestScope {
+  _PendingMediaStatus(RequestScope owner, this.key, this.field)
+    : super.linked([owner]);
+
+  final String key, field;
+  final _cancelled = Completer<void>();
+
+  Future<void> waitFor(Future<void> response) =>
+      Future.any([response, _cancelled.future]);
+
+  @override
+  void cancel() {
+    if (cancelled) return;
+    super.cancel();
+    _cancelled.complete();
+  }
 }

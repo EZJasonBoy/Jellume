@@ -525,13 +525,15 @@ class _MediaActionsState extends State<_MediaActions> {
   Object? error;
   final scope = RequestScope();
 
-  bool get _sameLogin => widget.server.sameLogin(widget.app.active);
-  bool get _canAct =>
-      mounted &&
-      !busy &&
-      !scope.cancelled &&
-      _sameLogin &&
-      ModalRoute.isCurrentOf(context) == true;
+  Server? get _login {
+    final active = widget.app.active;
+    return widget.server.sameLogin(active) ? active : null;
+  }
+
+  Server? get _actionLogin {
+    if (!mounted || busy || scope.cancelled) return null;
+    return ModalRoute.isCurrentOf(context) == true ? _login : null;
+  }
 
   @override
   void initState() {
@@ -541,7 +543,7 @@ class _MediaActionsState extends State<_MediaActions> {
   }
 
   void _checkLogin() {
-    if (scope.cancelled || _sameLogin) return;
+    if (scope.cancelled || _login != null) return;
     scope.cancel();
     WidgetsBinding.instance.addPostFrameCallback((_) => _dismiss());
   }
@@ -565,14 +567,15 @@ class _MediaActionsState extends State<_MediaActions> {
   }
 
   Future<void> save(bool favorite) async {
-    if (!_canAct) return;
+    final server = _actionLogin;
+    if (server == null) return;
     setState(() {
       busy = true;
       error = null;
     });
     try {
       await widget.app.toggleMediaStatus(
-        widget.server,
+        server,
         widget.item,
         scope,
         favorite: favorite,
@@ -590,7 +593,7 @@ class _MediaActionsState extends State<_MediaActions> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.app.current(widget.server, widget.item);
+    final item = widget.app.current(_login ?? widget.server, widget.item);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -601,7 +604,7 @@ class _MediaActionsState extends State<_MediaActions> {
             leading: const Icon(CupertinoIcons.restart),
             title: Text(context.tr('从头播放')),
             onTap: () {
-              if (!_canAct) return;
+              if (_actionLogin == null) return;
               Navigator.pop(context);
               restart();
             },
