@@ -77,6 +77,49 @@ void main() {
   const down = LogicalKeyboardKey.arrowDown;
   const select = LogicalKeyboardKey.select;
 
+  testWidgets('TV falls back to sort or refresh and restores focus on pop', (
+    tester,
+  ) async {
+    final app = await _openLibrary(tester);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final refresh = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == '刷新',
+    );
+    expect(_focused(refresh), isTrue);
+
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            const BrowsePage(server: fixtureServer, title: 'Person'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final sort = find.widgetWithText(OutlinedButton, '名称');
+    expect(_focused(sort), isTrue);
+    expect(_filterTrigger, findsNothing);
+
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => BrowsePage(
+          server: fixtureServer,
+          title: 'Continue',
+          fetch: app.fixture.resume,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_focused(refresh), isTrue);
+    expect(find.byTooltip('视图'), findsNothing);
+    await _key(tester, select);
+    expect(app.fixture.calls.where((c) => c.kind == 'resume'), hasLength(2));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(_focused(sort), isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(_focused(refresh), isTrue);
+  });
+
   testWidgets(
     'TV filter search restores focus and applies only on confirmation',
     (tester) async {
