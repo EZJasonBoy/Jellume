@@ -12,6 +12,7 @@ import 'error_reports.dart';
 import 'models.dart';
 import 'network_policy.dart';
 import 'network_proxy.dart';
+import '../player/external_player.dart' show externalPlayerSetting;
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
 
@@ -145,6 +146,9 @@ class AppState extends ChangeNotifier {
     ...defaultAppSettings,
     'tvSkia': false,
     stutterSetting: false,
+    // Android-only and device-local: the external player is installed per
+    // device, so this stays out of the synced defaultAppSettings allowlist.
+    externalPlayerSetting: false,
   };
   String get libraryCoverSource =>
       settings['libraryCoverSource'] == 'collage' ? 'collage' : 'server';

@@ -1091,6 +1091,23 @@ const messageCatalog = <String, List<String>>{
   '下次查询列表时生效': ['Applies on the next list query', '下次查詢清單時生效', '次回の一覧取得時に適用'],
   '进度与跳转': ['Progress and seeking', '進度與跳轉', '再生位置とシーク'],
   '从上次位置继续播放': ['Resume from last position', '從上次位置繼續播放', '前回の位置から再生'],
+  '外部播放器': ['External player', '外部播放器', '外部プレーヤー'],
+  '使用外部播放器': ['Use external player', '使用外部播放器', '外部プレーヤーを使う'],
+  '仅杜比视界片源使用外部播放器（如 DV Player），其他片子仍用内置播放器，保留字幕与弹幕。外部播放时没有弹幕。': [
+    'Only Dolby Vision sources open in an external player (such as DV Player). Everything else keeps using the built-in player with subtitles and danmaku. Danmaku is unavailable during external playback.',
+    '僅杜比視界片源使用外部播放器（如 DV Player），其他片子仍用內建播放器，保留字幕與彈幕。外部播放時沒有彈幕。',
+    'Dolby Vision ソースのみ外部プレーヤー（DV Player など）で開きます。それ以外は字幕と弾幕が使える内蔵プレーヤーのままです。外部再生中は弾幕を表示できません。',
+  ],
+  '未找到外部播放器，已改用内置播放器': [
+    'No external player found. Using the built-in player instead.',
+    '未找到外部播放器，已改用內建播放器',
+    '外部プレーヤーが見つからないため、内蔵プレーヤーで再生します',
+  ],
+  '外部播放器打开失败，已改用内置播放器': [
+    'The external player could not be opened. Using the built-in player instead.',
+    '外部播放器開啟失敗，已改用內建播放器',
+    '外部プレーヤーを開けなかったため、内蔵プレーヤーで再生します',
+  ],
   '后退间隔': ['Rewind interval', '後退間隔', '巻き戻し間隔'],
   ' 秒': [' s', ' 秒', ' 秒'],
   '前进间隔': ['Forward interval', '前進間隔', '早送り間隔'],
