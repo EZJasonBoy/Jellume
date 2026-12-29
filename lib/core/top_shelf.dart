@@ -81,6 +81,7 @@ class TopShelfPublisher {
           key,
           generation: cacheGeneration,
           headers: api.resourceHeaders(Uri.parse(entry.url)),
+          approvedServer: api.approvedHttpServer,
         );
         if (generation != _generation) return;
         keys.add(key);

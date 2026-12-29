@@ -99,7 +99,11 @@ class BackupCoordinator {
     final includesSettings = settings.included || ai != null || proxy != null;
     _checkRevision(includesSettings);
     final failures = await checkRestoredSessions(
-      plan.servers.take(plan.added + plan.updated),
+      // Restored exceptions stay offline. Selecting each server explicitly
+      // prompts on this device before its token can be used.
+      plan.servers
+          .take(plan.added + plan.updated)
+          .where((s) => !s.needsHttpConsent),
       scope,
       restoringProxy: proxy,
       identity: settings.included
@@ -125,7 +129,8 @@ class BackupCoordinator {
 }
 
 sealed class BackupPreview {
-  bool get hasBlockedHttp => servers.any((server) => server.blockedHttp);
+  bool get hasBlockedHttp =>
+      servers.any((server) => server.blockedHttp || server.hasHttpException);
   List<Server> get servers;
   AiBackup? get ai;
   NetworkProxy? get proxy;

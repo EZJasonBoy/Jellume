@@ -45,9 +45,13 @@ export function servers(ui) {
     const info = btn('', () => edit(ui, index), 'info');
     info.append(
       el('strong', '', server.name),
-      el('small', '', (server.protocol === 'emby' ? 'Emby' : 'Jellyfin') + ' · ' + server.username),
+      el('small', '', [
+        server.httpStatus && t(server.httpStatus === 'pending' ? 'HTTP 待确认' : 'HTTP 未加密'),
+        server.protocol === 'emby' ? 'Emby' : 'Jellyfin',
+        server.username,
+      ].filter(Boolean).join(' · ')),
     );
-    if (active) info.append(el('span', 'current-label', t('当前使用')));
+    if (active && server.httpStatus !== 'pending') info.append(el('span', 'current-label', t('当前使用')));
     const card = el('div', 'server' + (active ? ' current' : ''));
     if (list.length > 1) card.append(grip(ui, group, card, index));
     const menu = iconBtn('more', '服务器操作', () => operations(ui, index));

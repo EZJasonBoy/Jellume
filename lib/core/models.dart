@@ -139,7 +139,8 @@ class Server {
   final String id, name, address, protocol, userId, userName, token, deviceId;
   final bool authorizationOnly;
   final bool importedSession;
-  final bool needsHttpConsent;
+  final bool _pendingHttp;
+  final MediaHttpApproval? httpApproval;
   final String version, remoteServerId, clientName;
   const Server({
     required this.id,
@@ -152,44 +153,74 @@ class Server {
     required this.deviceId,
     this.authorizationOnly = false,
     this.importedSession = false,
-    this.needsHttpConsent = false,
+    bool needsHttpConsent = false,
     this.version = '',
     this.remoteServerId = '',
     this.clientName = '',
-  });
+  }) : _pendingHttp = needsHttpConsent,
+       httpApproval = null;
 
-  bool get blockedHttp => isBlockedHttpAddress(address);
+  bool get isHttp => Uri.tryParse(address.trim())?.scheme == 'http';
+  // A previous release could write a bare httpApproved flag. That flag is
+  // never sufficient to unlock a hostname or public IP, even after an edit.
+  String get _httpBinding => jsonEncode([id, protocol, address, userId]);
+  bool get hasHttpException => httpApproval?.active == true;
+  bool get blockedHttp => !hasHttpException && isBlockedHttpAddress(address);
+  bool get needsHttpConsent => _pendingHttp || blockedHttp;
 
   // Consent is local to this saved connection and never exported in backups.
-  factory Server.fromStorage(Json j) => Server.fromJson(
-    j,
-    needsHttpConsent:
-        isBlockedHttpAddress(string(j['address'])) ||
-        (Uri.tryParse(string(j['address']))?.scheme == 'http' &&
-            j['httpApproved'] != true),
-  );
-
-  Server approveHttp() {
-    if (blockedHttp) throw const FormatException(httpPolicyMessage);
-    return Server.fromJson(toStorageJson());
+  factory Server.fromStorage(Json j) {
+    final address = string(j['address']);
+    final server = Server.fromJson(
+      j,
+      needsHttpConsent:
+          Uri.tryParse(address.trim())?.scheme == 'http' &&
+          !isBlockedHttpAddress(address) &&
+          j['httpApproved'] != true,
+    );
+    if (j['httpApprovedFor'] is String &&
+        j['httpApprovedFor'] == server._httpBinding &&
+        server.blockedHttp &&
+        canConfirmMediaHttp(address)) {
+      return server.approveHttp();
+    }
+    return server;
   }
 
-  factory Server.fromJson(Json j, {bool needsHttpConsent = false}) => Server(
-    needsHttpConsent: needsHttpConsent,
-    id: string(j['id']),
-    name: string(j['name']),
-    address: string(j['address']),
-    protocol: string(j['protocol'], 'jellyfin'),
-    userId: string(j['userId']),
-    userName: string(j['userName']),
-    token: string(j['token']),
-    deviceId: string(j['deviceId']),
-    authorizationOnly: j['authorizationOnly'] == true,
-    importedSession: j['importedSession'] == true,
-    version: string(j['version']),
-    remoteServerId: string(j['remoteServerId']),
-    clientName: string(j['clientName']),
-  );
+  Server revokeHttp() =>
+      Server.fromJson(toStorageJson(), needsHttpConsent: true);
+
+  Server approveHttp() {
+    if (!canConfirmMediaHttp(address)) {
+      throw const FormatException(invalidServerAddressMessage);
+    }
+    return Server._read(
+      toStorageJson(),
+      httpApproval: isBlockedHttpAddress(address)
+          ? MediaHttpApproval(Uri.parse(address.trim()))
+          : null,
+    );
+  }
+
+  factory Server.fromJson(Json j, {bool needsHttpConsent = false}) =>
+      Server._read(j, needsHttpConsent: needsHttpConsent);
+
+  Server._read(Json j, {bool needsHttpConsent = false, this.httpApproval})
+    : _pendingHttp = needsHttpConsent,
+      id = string(j['id']),
+      name = string(j['name']),
+      address = string(j['address']),
+      protocol = string(j['protocol'], 'jellyfin'),
+      userId = string(j['userId']),
+      userName = string(j['userName']),
+      token = string(j['token']),
+      deviceId = string(j['deviceId']),
+      authorizationOnly = j['authorizationOnly'] == true,
+      importedSession = j['importedSession'] == true,
+      version = string(j['version']),
+      remoteServerId = string(j['remoteServerId']),
+      clientName = string(j['clientName']);
+
   Json toJson() => {
     'id': id,
     'name': name,
@@ -208,10 +239,11 @@ class Server {
   Json toStorageJson() => {
     ...toJson(),
     if (importedSession) 'importedSession': true,
-    if (!blockedHttp &&
-        !needsHttpConsent &&
-        Uri.tryParse(address)?.scheme == 'http')
-      'httpApproved': true,
+    if (isHttp && !needsHttpConsent)
+      if (hasHttpException)
+        'httpApprovedFor': _httpBinding
+      else
+        'httpApproved': true,
   };
 }
 

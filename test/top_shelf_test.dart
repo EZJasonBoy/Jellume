@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/artwork_cache.dart';
 import 'package:jellume/core/models.dart';
+import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/core/top_shelf.dart';
 import 'package:jellume/l10n/strings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,6 +25,7 @@ class _ShelfCache extends ArtworkCache {
     String key, {
     int? generation,
     Map<String, String> headers = const {},
+    MediaHttpApproval? approvedServer,
   }) async {
     if (offline && key == 'first') throw const FormatException();
     return Uint8List.fromList([1]);

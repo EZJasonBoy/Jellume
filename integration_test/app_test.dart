@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -7,8 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:jellume/core/state.dart';
-import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/main.dart';
+import 'package:jellume/player/gesture_surface.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/servers.dart';
@@ -84,19 +85,27 @@ void main() {
       await tester.ensureVisible(find.text('连接服务器'));
       await tester.tap(find.text('连接服务器'));
       await frames();
-      expect(find.text(httpPolicyMessage), findsOneWidget);
-      expect(find.text('继续使用 HTTP'), findsNothing);
-      expect(app.servers, isEmpty);
-      await tester.enterText(
-        find.byType(TextFormField).at(1),
-        'http://127.0.0.1:5277/proxy',
+      expect(find.textContaining('连接到 http://localhost:5277'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(GlassConfirmation),
+          matching: find.textContaining('/proxy'),
+        ),
+        findsNothing,
       );
-      FocusManager.instance.primaryFocus?.unfocus();
+      expect(app.servers, isEmpty);
+      await capture('01-http-consent');
+      await tester.tap(find.text('取消'));
       await frames();
-      await tester.ensureVisible(find.text('连接服务器'));
+      expect(app.servers, isEmpty);
+      final beforeConsent = await http.get(
+        Uri.parse('http://127.0.0.1:5277/fixture/events'),
+      );
+      expect(jsonDecode(beforeConsent.body), isEmpty);
       await tester.tap(find.text('连接服务器'));
       await frames();
-      expect(find.text('继续使用 HTTP'), findsNothing);
+      await tester.tap(find.text('继续使用 HTTP'));
+      await frames();
       for (
         var i = 0;
         i < 100 && find.byType(ServerForm).evaluate().isNotEmpty;
@@ -106,6 +115,8 @@ void main() {
       }
       expect(find.byType(ServerForm), findsNothing);
       expect(app.servers.length, 1);
+      expect(app.active?.hasHttpException, isTrue);
+      expect(find.textContaining('HTTP 未加密'), findsOneWidget);
       await capture('02-server-connected');
       await tester.tap(find.text('本地合成影院').first);
       await frames(12);
@@ -123,6 +134,7 @@ void main() {
       await tester.tap(find.bySemanticsLabel('电影').first);
       await frames(10);
       await waitFor(find.byType(BrowsePage));
+      await waitFor(find.text('74 项'));
       await capture('04-library-native');
       final grid = find
           .descendant(
@@ -200,41 +212,45 @@ void main() {
         debugPrint('Playback error observed: $page');
       }
       expect(find.text('播放失败'), findsNothing);
-      // Toggle controls if automatically hidden, then exercise the real menu.
-      await tester.tap(find.byType(Video));
-      await frames(2);
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(2);
+      // Fading controls stay mounted while ignoring taps.
+      Finder button(String label) => find
+          .byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == label,
+            description: label,
+          )
+          .hitTestable();
+
+      Future<Finder> playerControl(String label) async {
+        final control = button(label);
+        if (control.evaluate().isEmpty) {
+          await tester.tap(find.byType(PlaybackGestureSurface));
+          await waitFor(control);
+        }
+        return control;
       }
-      await tester.tap(find.byTooltip('更多播放设置'));
-      await frames();
-      await capture('07-player-menu-native');
-      await tester.tap(find.byTooltip('关闭').last);
-      await frames(2);
-      await tester.tap(find.byTooltip('横竖屏切换'));
+
+      Future<void> checkPlayerMenu(String screenshot) async {
+        await tester.tap(await playerControl('更多播放设置'));
+        final close = find.descendant(
+          of: find.widgetWithText(SheetHeader, '播放设置'),
+          matching: button('关闭'),
+        );
+        await waitFor(close);
+        await capture(screenshot, 2);
+        await tester.tap(close);
+        await frames(3);
+        expect(find.byType(SheetHeader), findsNothing);
+      }
+
+      await checkPlayerMenu('07-player-menu-native');
+      await tester.tap(await playerControl('横竖屏切换'));
       await frames(8);
       final size = MediaQuery.sizeOf(tester.element(find.byType(PlayerPage)));
       expect(size.width, greaterThan(size.height));
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(1);
-      }
+      await playerControl('更多播放设置');
       await capture('11-player-landscape-native', 2);
-      if (find.byTooltip('更多播放设置').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await waitFor(find.byTooltip('更多播放设置'));
-      }
-      await tester.tap(find.byTooltip('更多播放设置'));
-      await frames(2);
-      await capture('12-menu-landscape-native', 2);
-      await tester.tap(find.byTooltip('关闭').last);
-      await frames(2);
-      if (find.byTooltip('关闭播放').evaluate().isEmpty) {
-        await tester.tap(find.byType(Video));
-        await frames(2);
-      }
-      await tester.tap(find.byTooltip('关闭播放'));
+      await checkPlayerMenu('12-menu-landscape-native');
+      await tester.tap(await playerControl('关闭播放'));
       await frames(12);
       expect(find.byType(PlayerPage), findsNothing);
       expect(
@@ -290,12 +306,14 @@ void main() {
             )
             .first,
       );
-      final allSimilar = find
-          .descendant(of: find.byType(DetailPage), matching: find.text('查看全部'))
-          .last;
-      await tester.ensureVisible(allSimilar);
-      await tester.tap(allSimilar);
-      await frames(10);
+      final allSimilar = find.descendant(
+        of: find.widgetWithText(Row, '类似作品').first,
+        matching: find.widgetWithText(TextButton, '查看全部'),
+      );
+      await Scrollable.ensureVisible(tester.element(allSimilar), alignment: .5);
+      await frames(2);
+      await tester.tap(allSimilar.hitTestable());
+      await waitFor(find.byType(BrowsePage));
       await waitFor(find.text('72 项'));
       expect(
         tester
@@ -341,7 +359,8 @@ void main() {
       await frames();
       await tester.tap(find.byType(BackButton).last);
       await frames();
-      await tester.tap(find.text('设置').last);
+      // The Duo's vertical bar presents only the icon.
+      await tester.tap(find.byIcon(CupertinoIcons.gear).hitTestable().last);
       await frames();
       await capture('09-settings-native');
       await tester.ensureVisible(find.text('弹幕'));

@@ -362,7 +362,9 @@ typedef ImportPlan = ({
 ImportPlan planImport(List<Server> local, List<Server> incoming) {
   (String, String, String) key(Server s) => (
     s.protocol,
-    s.blockedHttp ? s.address : normalizeAddress(s.address).toString(),
+    isBlockedHttpAddress(s.address)
+        ? s.address
+        : normalizeAddress(s.address).toString(),
     s.userId,
   );
   final byId = <String, Server>{};
@@ -401,7 +403,7 @@ ImportPlan planImport(List<Server> local, List<Server> incoming) {
         if (remote.remoteServerId.isEmpty)
           'remoteServerId': existing.remoteServerId,
       },
-    }, needsHttpConsent: remote.blockedHttp);
+    }, needsHttpConsent: isBlockedHttpAddress(remote.address));
   }).toList();
   final retained = local.where((s) => !claimed.contains(s.id)).toList();
   return (
@@ -421,8 +423,8 @@ Future<Map<Server, Object>> checkRestoredSessions(
   final failures = <Server, Object>{};
   Future<void> check(Server server) async {
     scope.check();
-    if (server.blockedHttp) {
-      failures[server] = const FormatException(httpPolicyMessage);
+    if (server.needsHttpConsent) {
+      failures[server] = const FormatException(mediaHttpConsentMessage);
       return;
     }
     final api = MediaApi(

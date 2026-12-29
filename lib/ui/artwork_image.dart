@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 import '../core/artwork_cache.dart';
+import '../core/network_policy.dart';
 
 /// Decode only the pixels needed to paint the artwork, preserving its aspect
 /// ratio. Unlike fitting into a decode bounding box, cover must retain enough
@@ -103,6 +104,7 @@ typedef CachedArtworkKey = (String, String, ArtworkCache, int);
 class CachedArtworkImage extends ImageProvider<CachedArtworkKey> {
   final String url, account;
   final Map<String, String> headers;
+  final MediaHttpApproval? approvedServer;
   final ArtworkCache cache;
   final int generation;
   late final Future<String> _diskKey = cache.keyFor(url, account);
@@ -111,6 +113,7 @@ class CachedArtworkImage extends ImageProvider<CachedArtworkKey> {
     this.url, {
     this.account = '',
     this.headers = const {},
+    this.approvedServer,
     ArtworkCache? cache,
   }) : cache = cache ?? ArtworkCache.instance,
        generation = (cache ?? ArtworkCache.instance).generation;
@@ -153,6 +156,7 @@ class CachedArtworkImage extends ImageProvider<CachedArtworkKey> {
         digest,
         generation: generation,
         headers: headers,
+        approvedServer: approvedServer,
       );
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       try {

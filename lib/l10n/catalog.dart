@@ -114,10 +114,10 @@ const messageCatalog = <String, List<String>>{
     '將回復代理設定並關閉代理。',
     'プロキシ設定を復元し、プロキシをオフにします。',
   ],
-  '受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。': [
-    'Blocked HTTP connections stay offline. Edit their addresses in the server list to use HTTPS.',
-    '受限的 HTTP 連線會保留為離線設定。請在伺服器列表中編輯位址，改用 HTTPS。',
-    '制限された HTTP 接続はオフラインのまま保持されます。サーバー一覧でアドレスを HTTPS に変更してください。',
+  'HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。': [
+    'HTTP approvals stay on this device. After restoring, select each HTTP server that uses a hostname or public IP in the server list to approve it.',
+    'HTTP 授權僅儲存在本機。還原後，請在伺服器列表中逐一確認使用網域名稱或公用 IP 的 HTTP 連線。',
+    'HTTP の許可はこの端末にのみ保存されます。復元後、ホスト名またはパブリック IP を使う HTTP 接続はサーバー一覧で個別に許可してください。',
   ],
   '请改用 HTTPS。HTTP 仅支持局域网私有 IP 和回环 IP，不能使用域名。': [
     'Use HTTPS. HTTP requires a private LAN or loopback IP address. Domain names are not allowed.',
@@ -131,10 +131,23 @@ const messageCatalog = <String, List<String>>{
   ],
   'HTTP 连接未加密': ['Unencrypted HTTP connection', 'HTTP 連線未加密', '暗号化されていない HTTP 接続'],
   '继续使用 HTTP': ['Continue with HTTP', '繼續使用 HTTP', 'HTTP で続行'],
-  '连接到 {0} 时，账号、密码或登录令牌可能被截获。建议改用 HTTPS。是否允许此连接使用 HTTP？': [
-    'Your username, password or sign-in token could be intercepted when connecting to {0}. HTTPS is recommended. Allow HTTP for this connection?',
-    '連線至 {0} 時，帳號、密碼或登入權杖可能遭到攔截。建議改用 HTTPS。是否允許此連線使用 HTTP？',
-    '{0} への接続時に、ユーザー名、パスワード、ログイントークンが傍受されるおそれがあります。HTTPS を推奨します。この接続で HTTP を許可しますか？',
+  '连接到 {0} 时，账号、密码、登录令牌、播放地址和媒体内容可能被截获。建议改用 HTTPS。是否仅在本机允许此连接使用 HTTP？': [
+    'Your account, password, sign-in token, playback URLs and media could be intercepted when connecting to {0}. Use HTTPS if possible. Allow HTTP for this connection on this device?',
+    '連線至 {0} 時，帳號、密碼、登入權杖、播放網址和媒體內容可能遭到攔截。建議改用 HTTPS。是否僅在本機允許此連線使用 HTTP？',
+    '{0} への接続時にアカウント、パスワード、ログイントークン、再生 URL やメディアが傍受されるおそれがあります。HTTPS を推奨します。この端末でこの接続に限り HTTP を許可しますか？',
+  ],
+  'HTTP 待确认': ['HTTP approval required', 'HTTP 待確認', 'HTTP 要確認'],
+  'HTTP 未加密': ['Unencrypted HTTP', 'HTTP 未加密', 'HTTP 暗号化なし'],
+  '撤销 HTTP 授权': ['Revoke HTTP access', '撤銷 HTTP 授權', 'HTTP の許可を取り消す'],
+  '下次连接时需要重新确认。': [
+    'You’ll need to confirm again next time you connect.',
+    '下次連線時需要重新確認。',
+    '次回の接続時にもう一度確認が必要です。',
+  ],
+  '请在服务器列表中选择此连接，确认使用 HTTP 或改用 HTTPS。': [
+    'Select this connection in the server list to approve HTTP or switch to HTTPS.',
+    '請在伺服器列表中選擇此連線，確認使用 HTTP 或改用 HTTPS。',
+    'サーバー一覧でこの接続を選び、HTTP を許可するか HTTPS に変更してください。',
   ],
   '备份文件已加密，但连接到 {0} 时，WebDAV 账号和密码可能被截获。建议改用 HTTPS。是否继续？': [
     'The backup is encrypted, but your WebDAV username and password could be intercepted when connecting to {0}. HTTPS is recommended. Continue?',
@@ -1189,10 +1202,10 @@ const messageCatalog = <String, List<String>>{
     '彈彈play 相容 API 位址',
     '弾弾play 互換 API アドレス',
   ],
-  '开启后，使用未加密 HTTP 连接前会弹窗提醒': [
-    'Ask for confirmation before using an unencrypted HTTP connection.',
-    '開啟後，使用未加密 HTTP 連線前會彈窗提醒',
-    'オンにすると、暗号化されていない HTTP 接続を使用する前に確認ダイアログを表示します',
+  '开启后，使用 HTTP 前会提醒。媒体服务器使用域名或公网 IP 时，始终需要单独确认。': [
+    'Show a warning before using HTTP. HTTP media servers with a hostname or public IP always require individual approval.',
+    '開啟後，使用 HTTP 前會提醒。媒體伺服器使用網域名稱或公用 IP 時，始終需要個別確認。',
+    'HTTP の使用前に警告します。ホスト名やパブリック IP を使う HTTP メディアサーバーは常に個別の許可が必要です。',
   ],
   '显示与同步': ['Display and timing', '顯示與同步', '表示とタイミング'],
   '不透明度': ['Opacity', '不透明度', '不透明度'],

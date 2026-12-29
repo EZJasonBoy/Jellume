@@ -50,12 +50,12 @@ String readableError(Object error, [AppStrings strings = AppStrings.source]) {
 }
 
 const httpWarning =
-    '连接到 {0} 时，账号、密码或登录令牌可能被截获。建议改用 HTTPS。是否允许此连接使用 HTTP？';
+    '连接到 {0} 时，账号、密码、登录令牌、播放地址和媒体内容可能被截获。建议改用 HTTPS。是否仅在本机允许此连接使用 HTTP？';
 const davHttpWarning =
     '备份文件已加密，但连接到 {0} 时，WebDAV 账号和密码可能被截获。建议改用 HTTPS。是否继续？';
 
 // This syntax-only parser also handles inactive legacy records in backups.
-// Network callers must use normalizeAddress.
+// Network callers must apply the appropriate service policy before use.
 Uri parseStoredAddress(String value) {
   final raw = value.trim();
   final uri = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
@@ -65,7 +65,7 @@ Uri parseStoredAddress(String value) {
       uri.userInfo.isNotEmpty ||
       uri.hasFragment ||
       uri.hasQuery) {
-    throw const FormatException('请输入有效的 HTTP 或 HTTPS 服务器地址，不含账号、参数或片段');
+    throw const FormatException(invalidServerAddressMessage);
   }
   return uri;
 }
@@ -76,7 +76,26 @@ Uri normalizeAddress(
   bool stripWebPath = false,
 }) {
   final uri = parseStoredAddress(value);
-  if (isBlockedHttpAddress(value)) throw const FormatException(httpPolicyMessage);
+  if (isBlockedHttpAddress(value)) {
+    throw const FormatException(httpPolicyMessage);
+  }
+  return _normalizePath(uri, newProtocol, stripWebPath);
+}
+
+/// Parses a login form, without granting permission to send credentials.
+Uri mediaServerAddress(
+  String value, {
+  String? newProtocol,
+  bool stripWebPath = false,
+}) {
+  final uri = parseStoredAddress(value);
+  if (uri.scheme == 'http' && !canConfirmMediaHttp(value)) {
+    throw const FormatException(invalidServerAddressMessage);
+  }
+  return _normalizePath(uri, newProtocol, stripWebPath);
+}
+
+Uri _normalizePath(Uri uri, String? newProtocol, bool stripWebPath) {
   // Only media login entries are copied from /web. WebDAV and custom danmaku
   // endpoints may legitimately contain that directory and must retain it.
   var path = stripWebPath
@@ -171,7 +190,16 @@ class MediaApi {
           target.userInfo.isEmpty
       ? headers
       : const {};
-  Uri get base => Uri.parse(server.address);
+  late final Uri base = _baseAddress();
+
+  Uri _baseAddress() {
+    if (server.needsHttpConsent) {
+      throw const FormatException(mediaHttpConsentMessage);
+    }
+    return Uri.parse(server.address);
+  }
+
+  MediaHttpApproval? get approvedHttpServer => server.httpApproval;
   String get uid => Uri.encodeComponent(server.userId);
   static const fields =
       'Overview,PrimaryImageAspectRatio,DateCreated,MediaSources,MediaStreams,Chapters,ChildCount,RecursiveItemCount,SeriesName,People,Genres,Tags,Studios,ProviderIds';
@@ -225,6 +253,7 @@ class MediaApi {
       await readHttpBytes(
         client,
         url(path, params),
+        approvedServer: approvedHttpServer,
         method: method,
         body: body == null ? null : jsonEncode(body),
         headers: headers,
@@ -659,6 +688,7 @@ class MediaApi {
     return readHttpBytes(
       client,
       target,
+      approvedServer: approvedHttpServer,
       scope: scope,
       headers: resourceHeaders(target),
       limit: 20 * 1024 * 1024,
@@ -803,6 +833,7 @@ class MediaApi {
     return readHttpBytes(
       client,
       address,
+      approvedServer: approvedHttpServer,
       scope: scope,
       mediaResource: (target: mediaResourceTarget, headers: resourceHeaders),
       limit: 16 * 1024 * 1024,
@@ -842,7 +873,7 @@ class MediaApi {
         resolved.userInfo.isNotEmpty) {
       throw const FormatException('媒体地址协议无效');
     }
-    checkHttpPolicy(resolved);
+    checkHttpPolicy(resolved, approvedServer: approvedHttpServer);
     if (authenticate &&
         resolved.origin == base.origin &&
         server.token.isNotEmpty &&

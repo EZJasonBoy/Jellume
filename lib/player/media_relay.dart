@@ -180,7 +180,7 @@ class MediaRelay {
         source.userInfo.isNotEmpty) {
       throw const FormatException();
     }
-    checkHttpPolicy(source);
+    checkHttpPolicy(source, approvedServer: api.approvedHttpServer);
     if (!isAllowedHttpHost(_bindAddress.address) || !isAllowedHttpHost(_peer)) {
       throw const FormatException(httpPolicyMessage);
     }
@@ -299,6 +299,7 @@ class MediaRelay {
             response.uri,
             _path,
             api.mediaResourceTarget,
+            approvedServer: api.approvedHttpServer,
           );
           out.contentLength = data.length;
           out.add(data);
@@ -603,8 +604,11 @@ class MediaRelay {
     );
     for (var hop = 0; ; hop++) {
       if (!direct &&
-          (_hls != null || hop == 0 || target.origin == api.base.origin)) {
-        checkHttpPolicy(target);
+          (_hls != null ||
+              hop == 0 ||
+              api.approvedHttpServer != null ||
+              target.origin == api.base.origin)) {
+        checkHttpPolicy(target, approvedServer: api.approvedHttpServer);
       }
       final request = await client.openUrl(method, target);
       request.followRedirects = false;

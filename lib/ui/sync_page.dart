@@ -244,7 +244,11 @@ class _SyncPageState extends State<SyncPage> {
               ],
               const SizedBox(height: 14),
               if (preview.hasBlockedHttp)
-                Text(context.tr('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。')),
+                Text(
+                  context.tr(
+                    'HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。',
+                  ),
+                ),
               ...(preview.servers.map(
                 (s) => Padding(
                   padding: const EdgeInsets.only(bottom: 8),

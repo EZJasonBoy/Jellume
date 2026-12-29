@@ -42,6 +42,11 @@ import 'ui/report_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final androidTv = await TvMode.detectAndroidTv();
+  if (androidTv || isAppleTv) {
+    // A TV remote has focus before its first key event.
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+  }
   final reports = await ErrorReports.start(
     isAppleTv
         ? 'tvOS'

@@ -7,12 +7,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jellume/core/client_identity.dart';
 import 'package:jellume/core/models.dart';
-import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/danmaku.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/sync/server_sync.dart';
 import 'package:jellume/ui/components.dart';
+import 'package:jellume/ui/http_confirmation.dart';
 import 'package:jellume/ui/servers.dart';
 import 'package:jellume/ui/settings.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -61,6 +61,41 @@ void main() {
     expect(app.strmPlaybackMode(server), StrmPlaybackMode.serverOnly);
     expect(app.active, fixtureServer);
     expect(find.text('仅服务器中转'), findsOneWidget);
+  });
+
+  testWidgets('HTTP prompt remains usable with large text and a long host', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
+    final host = List.filled(3, 'media' * 10).join('.');
+    bool? accepted;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery.withClampedTextScaling(
+          minScaleFactor: 1.6,
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                accepted = await confirmHttp(context, 'http://$host:8096');
+              },
+              child: const Text('Connect'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(host), findsOneWidget);
+    expect(find.text('继续使用 HTTP').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(accepted, isFalse);
   });
 
   testWidgets('mobile Network settings offer HTTP warnings only', (
@@ -543,7 +578,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
 
-      // Verify ServerForm HTTP login: blocked host still rejected; allowed HTTP skips dialog when off and prompts when on.
+      // Hostnames require confirmation even when the optional LAN warning is off.
       Future<void> openForm() async {
         await tester.pumpWidget(
           AppScope(
@@ -576,7 +611,15 @@ void main() {
       await tester.ensureVisible(find.text('连接服务器'));
       await tester.tap(find.text('连接服务器'));
       await tester.pumpAndSettle();
-      expect(find.text(httpPolicyMessage), findsOneWidget);
+      expect(find.text('HTTP 连接未加密'), findsOneWidget);
+      expect(
+        find.textContaining('连接到 http://localhost:${httpServer.port}'),
+        findsOneWidget,
+      );
+      expect(authHits, 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(app.servers, isEmpty);
       expect(authHits, 0);
 
       await tester.enterText(find.byType(TextFormField).at(1), origin);

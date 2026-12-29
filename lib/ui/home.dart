@@ -165,7 +165,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
                       (s) => ListTile(
                         leading: ServerIcon(s.protocol),
                         title: Text(s.name),
-                        subtitle: Text(s.userName),
+                        subtitle: Text(serverSubtitle(context, s)),
                         trailing: s.id == server.id
                             ? const Icon(CupertinoIcons.checkmark)
                             : null,

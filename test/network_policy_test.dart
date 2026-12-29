@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/ai_service.dart';
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/network_policy.dart';
+import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/danmaku.dart';
 import 'package:jellume/sync/backup_coordinator.dart';
@@ -102,6 +103,56 @@ void main() {
   });
 
   test(
+    'only valid explicit media addresses can request a per-server exception',
+    () {
+      expect(mediaServerAddress('server.invalid:8096/proxy').scheme, 'https');
+      for (final address in [
+        'http://media.example.net:8096/prefix',
+        'HTTP://localhost',
+        'http://192.0.2.42',
+        'http://[2001:db8::123]:8096',
+        'http://nas.local',
+      ]) {
+        expect(mediaServerAddress(address).scheme, 'http');
+        expect(() => normalizeAddress(address), throwsFormatException);
+        expect(() => syncAddress(address), throwsFormatException);
+        expect(
+          () => AiService('test', address, '', 'model').endpoint('models'),
+          throwsFormatException,
+        );
+      }
+      for (final address in [
+        'http://%31%30.0.0.1',
+        'http://127%2e0.0.1',
+        'http://@127.0.0.1',
+        r'http://example.net\@attacker.invalid',
+        'http://user:password@public.invalid',
+        'http://not valid/path',
+        'http://example.net:0',
+        'http://example.net:65536',
+        'http://example.net/path?api_key=token',
+        'http://example.net/path#fragment',
+        'http://0x7f000001',
+        'http://127.1',
+        'http://127.0.0.01',
+        'http://256.0.0.1',
+        'http://[fe80::1%25en0]',
+      ]) {
+        expect(
+          () => mediaServerAddress(address),
+          throwsFormatException,
+          reason: address,
+        );
+        final saved = Server.fromStorage({
+          ...fixtureServer.toJson(),
+          'address': address,
+        });
+        expect(saved.approveHttp, throwsFormatException, reason: address);
+      }
+    },
+  );
+
+  test(
     'AI uses literal loopback without a key and migrates old localhost offline',
     () {
       for (final host in ['127.0.0.2', '[::1]']) {
@@ -141,7 +192,7 @@ void main() {
   );
 
   test(
-    'approved public HTTP stays offline across reload, backup and import',
+    'only local per-account consent survives reload, never backup or import',
     () async {
       final old = {
         ...fixtureServer.toJson(),
@@ -163,7 +214,33 @@ void main() {
       );
       expect(app.text('danmakuApiUrl'), isEmpty);
       final legacy = app.servers.first;
-      expect(legacy.approveHttp, throwsFormatException);
+      expect(legacy.needsHttpConsent, isTrue);
+      final approved = legacy.approveHttp();
+      final local = approved.toStorageJson();
+      expect(approved.toJson(), isNot(contains('httpApprovedFor')));
+      expect(Server.fromJson(local).needsHttpConsent, isTrue);
+      expect(Server.fromStorage(local).hasHttpException, isTrue);
+      expect(
+        Server.fromStorage(approved.revokeHttp().toStorageJson())
+            .needsHttpConsent,
+        isTrue,
+      );
+      for (final edit in [
+        {'address': 'http://second.invalid/proxy'},
+        {'address': 'http://public.invalid:8096/proxy'},
+        {'address': 'http://public.invalid/other'},
+        {'protocol': 'emby'},
+        {'userId': 'different-user'},
+        {'id': 'copied'},
+      ]) {
+        expect(
+          Server.fromStorage({...local, ...edit}).needsHttpConsent,
+          isTrue,
+        );
+      }
+      await app.saveServers([approved, app.servers.last]);
+      await app.load();
+      expect(app.active?.hasHttpException, isTrue);
       expect(legacy.toStorageJson(), isNot(contains('httpApproved')));
       expect(legacy.token, fixtureServer.token);
       await app.select(app.servers.last);
@@ -188,7 +265,7 @@ void main() {
         isA<FormatException>().having(
           (e) => e.message,
           'message',
-          httpPolicyMessage,
+          mediaHttpConsentMessage,
         ),
       );
       expect(planImport(app.servers, [fixtureServer]).retained, 1);
