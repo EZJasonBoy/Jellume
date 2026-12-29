@@ -163,7 +163,7 @@ extension _SettingsSections on _SettingsDetailState {
         _slider(app, 'rewindSeconds', '后退间隔', 5, 120, unit: ' 秒'),
         _slider(app, 'forwardSeconds', '前进间隔', 5, 120, unit: ' 秒'),
       ]),
-      if (externalPlayerSupported)
+      if (externalPlayerSupported && !appleTv)
         _SettingSection(context.tr('外部播放器'), [
           _toggle(
             app,
