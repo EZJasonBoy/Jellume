@@ -143,16 +143,27 @@ extension _TvPlayback on PlaybackSession {
     Object? terminalCause,
   ) async {
     final current = request.current;
+    final timing = _timing;
     try {
+      timing.enter(PlaybackPhase.retire);
       await _retireTvRoute();
       if (!current()) return;
+      timing.enter(PlaybackPhase.capabilities);
       final capabilities = await (_tvCapabilities ??= appleTvPlayer!
           .capabilities());
       while (stage != null && current()) {
         final api = app.api(server);
         final minimum = stage;
+        if (app.reports != null &&
+            (selection.id != null || item.sources.length == 1)) {
+          _diagnostic.requestedSource(selection.source);
+        }
+        _diagnostic.requestedTranscode = request.maxBitrate != null;
+        _diagnostic.requestedBitrate = request.maxBitrate;
+        timing.enter(PlaybackPhase.negotiation);
         final plan = await request.scope.playbackInfo(
           request.maxBitrate,
+          _diagnostic,
           (work) => negotiateTvPlayback(
             api: api,
             itemId: item.id,
@@ -212,13 +223,17 @@ extension _TvPlayback on PlaybackSession {
         loading = false;
         _reportStarted();
         _audioPending = false;
+        timing.enter(PlaybackPhase.tracks);
         await _restoreTvSubtitle(
           request.subtitle,
           request.subtitleIndex,
           request.pendingSubtitle,
           current,
         );
-        if (current()) _notifyPlaybackChanged();
+        if (current()) {
+          timing.enter(PlaybackPhase.playback);
+          _notifyPlaybackChanged();
+        }
         return;
       }
       if (current()) throw terminalCause ?? const _DecoderFailure();
@@ -262,6 +277,11 @@ extension _TvPlayback on PlaybackSession {
         ? DecoderMode.hardwareRequested
         : DecoderMode.software;
     _diagnostic.relayStatus = null;
+    _diagnostic.tvStage = plan.stage;
+    _diagnostic.sessionReturned = plan.playSessionId.trim().isNotEmpty;
+    tv.onPlayerSnapshot = (data) {
+      if (active() && app.reports != null) _diagnostic.observeAvPlayer(data);
+    };
     tv.onDecoder = (mode, fallback) {
       if (!active()) return;
       _diagnostic.observeDecoder(mode, fallback: fallback);
@@ -306,6 +326,7 @@ extension _TvPlayback on PlaybackSession {
     appleTvPlayer!.preferHardware = preferHardware;
     TvDiskCache? cache;
     if (local) {
+      _timing.enter(PlaybackPhase.cache);
       final forward = PlayerCachePolicy.clampMB(
         app.value(tvForwardCacheSetting).round(),
       );
@@ -334,6 +355,7 @@ extension _TvPlayback on PlaybackSession {
       work: request.scope,
     );
     if (directAudio == null || !current()) return;
+    _timing.enter(PlaybackPhase.tracks);
     var selected = directAudio;
     final key = 'audio/${server.id}/${plan.source['Id']}';
     final saved = app.flag('rememberAudioTrack')

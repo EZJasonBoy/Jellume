@@ -64,7 +64,19 @@ const server = http.createServer(async(req,res)=>{
   if (route.startsWith('/Videos/') && !route.endsWith('ActiveEncodings')) {
     const embedded = route === '/Videos/subtitle-test/stream';
     const file=path.join(root,embedded ? 'embedded-subtitle.mkv' : route === '/Videos/sync-audio/stream' ? 'sync-audio.mp4' : 'sample.mp4');const size=fs.statSync(file).size;const match=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);const start=match?Number(match[1]):0,end=match&&match[2]?Math.min(Number(match[2]),size-1):size-1;
-    events.push({kind:'media',range:!!match});res.writeHead(match?206:200,{'Content-Type':embedded ? 'video/x-matroska' : 'video/mp4','Accept-Ranges':'bytes','Content-Length':end-start+1,...(match?{'Content-Range':`bytes ${start}-${end}/${size}`}:{})});return fs.createReadStream(file,{start,end}).pipe(res);
+    events.push({kind:'media',range:!!match});res.writeHead(match?206:200,{'Content-Type':embedded ? 'video/x-matroska' : 'video/mp4','Accept-Ranges':'bytes','Content-Length':end-start+1,...(match?{'Content-Range':`bytes ${start}-${end}/${size}`}:{})});
+    // Hold one continuous GET after roughly three seconds of the 60s sample.
+    // Keep the original length and Range so the player must exhaust its cache.
+    const boundary = Math.floor(size / 20);
+    const stall = Math.min(10000, Math.max(0, Number(control.stallMediaMs)));
+    if (stall && req.method === 'GET' && start < boundary && end >= boundary) {
+      const first = fs.createReadStream(file, {start, end: boundary - 1});
+      first.once('end', () => setTimeout(() => {
+        if (!res.destroyed) fs.createReadStream(file, {start: boundary, end}).pipe(res);
+      }, stall));
+      return first.pipe(res, {end: false});
+    }
+    return fs.createReadStream(file,{start,end}).pipe(res);
   }
   let body='';for await(const chunk of req)body+=chunk;
   const data=body?JSON.parse(body):{};

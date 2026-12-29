@@ -28,6 +28,13 @@ final class ErrorReports {
   DiagnosticReport? _previous;
   DiagnosticReport? get previous => _previous;
   bool _captured = false, _foreground = false;
+  bool _stuttersEnabled = false;
+  final _sampling = ValueNotifier(false);
+  final _sampleClock = Stopwatch()..start();
+  final _samples = <int>[];
+  _ReportClient? _activeSample;
+  bool get supportsStutterReports => device == 'Android TV' && validDsn(_dsn);
+  ValueListenable<bool> get sampling => _sampling;
   Timer? _retry;
   static const _retention = Duration(hours: 24);
   static const _limit = 5;
@@ -208,8 +215,53 @@ final class ErrorReports {
   void setForeground(bool active) {
     if (_foreground == active) return;
     _foreground = active;
+    _updateSampling();
     _retry?.cancel();
     if (active) _drain();
+  }
+
+  void setStutterReports(bool enabled) {
+    _stuttersEnabled = enabled && supportsStutterReports;
+    _updateSampling();
+  }
+
+  void _updateSampling() {
+    _sampling.value = _foreground && _stuttersEnabled;
+    if (!_sampling.value) _activeSample?.close();
+  }
+
+  /// Foreground only, single flight, at most twelve attempts in ten minutes
+  /// across all items. Never use the approval queue, disk, or retry timer.
+  Future<void> sendStutter(
+    DiagnosticReport report, {
+    required bool Function() current,
+  }) async {
+    if (report.kind != ReportKind.stutter ||
+        !_sampling.value ||
+        _activeSample != null) {
+      return;
+    }
+    try {
+      if (!current()) return;
+      final now = _sampleClock.elapsedMilliseconds;
+      _samples.removeWhere((at) => now - at >= 600000);
+      if (_samples.length >= 12) return;
+      _samples.add(now);
+      final client = _activeSample = _ReportClient(
+        _client(),
+        allow: () => _sampling.value && current(),
+      );
+      final sentry = _standalone(client);
+      try {
+        await _deliver(report.toEvent(), sentry);
+      } finally {
+        await sentry.close();
+      }
+    } catch (_) {
+      // Losing a sample must never change playback or prompt the viewer.
+    } finally {
+      _activeSample = null;
+    }
   }
 
   void _drain() {
@@ -228,21 +280,10 @@ final class ErrorReports {
         _forget(id);
         return Delivery.failed;
       }
-      final event = report.toEvent();
-      // A standalone SDK client has no global integrations, user scope,
-      // session tracking, replay, breadcrumbs, or uncaught-error uploader.
       final httpClient = _ReportClient(_client());
-      final options = SentryOptions(dsn: _dsn)
-        ..attachStacktrace = false
-        ..sendDefaultPii = false
-        ..sendClientReports = false
-        ..httpClient = httpClient;
-      final sentry = SentryClient(options);
+      final sentry = _standalone(httpClient);
       try {
-        final result = await sentry
-            .captureEvent(event)
-            .timeout(const Duration(seconds: 12));
-        if (result == event.eventId) {
+        if (await _deliver(report.toEvent(), sentry)) {
           _forget(id);
           return Delivery.sent;
         }
@@ -268,15 +309,36 @@ final class ErrorReports {
     }
     return Delivery.queued;
   }
+
+  // A standalone client has no global integrations, user scope, session
+  // tracking, replay, breadcrumbs, or uncaught-error uploader.
+  SentryClient _standalone(_ReportClient client) {
+    final options = SentryOptions(dsn: _dsn)
+      ..attachStacktrace = false
+      ..sendDefaultPii = false
+      ..sendClientReports = false
+      ..httpClient = client;
+    return SentryClient(options);
+  }
+
+  Future<bool> _deliver(SentryEvent event, SentryClient sentry) async {
+    final result = await sentry
+        .captureEvent(event)
+        .timeout(const Duration(seconds: 12));
+    return result == event.eventId;
+  }
 }
 
 final class _ReportClient extends http.BaseClient {
   final http.Client _inner;
+  final bool Function()? allow;
+  bool _closed = false;
   int? status;
-  _ReportClient(this._inner);
+  _ReportClient(this._inner, {this.allow});
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (_closed || allow?.call() == false) throw const Cancelled();
     request.followRedirects = false;
     final response = await _inner.send(request);
     status = response.statusCode;
@@ -284,5 +346,9 @@ final class _ReportClient extends http.BaseClient {
   }
 
   @override
-  void close() => _inner.close();
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _inner.close();
+  }
 }

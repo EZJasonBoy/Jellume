@@ -21,6 +21,7 @@ Future<TraktStart?> resolveTraktStart(
   RequestScope scope, {
   bool restart = false,
   String? sourceId,
+  Stopwatch? timing,
 }) async {
   final resume = app.flag('resumeFromLastPosition') && !restart;
   final selected = item.sources
@@ -30,12 +31,14 @@ Future<TraktStart?> resolveTraktStart(
   if (differentEdition(ticks ~/ 10000, item.duration.inMilliseconds)) {
     return (plan: null, restart: restart);
   }
+  timing?.start();
   final plan = await app.trakt.prepare(
     server,
     app.localItem(server, item),
     scope,
     restart: !resume,
   );
+  timing?.stop();
   if (!context.mounted ||
       app.active != server ||
       scope.cancelled ||

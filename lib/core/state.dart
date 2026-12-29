@@ -138,7 +138,14 @@ class AppState extends ChangeNotifier {
       api,
     )..addListener(notifyListeners);
   }
-  static const defaults = {...defaultAppSettings, 'tvSkia': false};
+  // This choice belongs to the TV. Keep it out of defaultAppSettings
+  // (the sync allowlist) and the paired phone's editable preferences.
+  static const stutterSetting = 'reportPlaybackStutters';
+  static const defaults = {
+    ...defaultAppSettings,
+    'tvSkia': false,
+    stutterSetting: false,
+  };
   String get libraryCoverSource =>
       settings['libraryCoverSource'] == 'collage' ? 'collage' : 'server';
   bool flag(String key) => settings[key] == true;
@@ -162,6 +169,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    reports?.setStutterReports(false);
     for (final pending in _pendingStatuses.values) {
       pending.cancel();
     }
@@ -209,6 +217,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    reports?.setStutterReports(false);
     settingsWriteError = null;
     late final _StoredState saved;
     try {
@@ -238,6 +247,7 @@ class AppState extends ChangeNotifier {
     }
     if (saved.servers case final list?) servers = list;
     activeId = saved.activeId;
+    if (!_disposed) reports?.setStutterReports(flag(stutterSetting));
     await trakt.load();
   }
 
@@ -336,6 +346,7 @@ class AppState extends ChangeNotifier {
       cardSettingsRevision++;
     }
     settings = next;
+    if (!_disposed) reports?.setStutterReports(flag(stutterSetting));
     settingsRevision++;
   }
 
@@ -401,7 +412,11 @@ class AppState extends ChangeNotifier {
     final serverSnapshot = List<Server>.unmodifiable(nextServers);
     final settingsSnapshot = nextSettings == null
         ? null
-        : Map<String, dynamic>.unmodifiable({...defaults, ...nextSettings});
+        : Map<String, dynamic>.unmodifiable({
+            ...defaults,
+            ...nextSettings,
+            stutterSetting: flag(stutterSetting),
+          });
     final includesSettings =
         settingsSnapshot != null ||
         nextAi != null ||

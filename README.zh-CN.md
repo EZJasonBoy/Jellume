@@ -238,7 +238,9 @@ Jellume 连接 Jellyfin 和 Emby 时，默认使用 `Jellume/当前应用版本`
 
 选择「查看报告」可以检查本次内容。选择「不发送」、按返回键或关闭弹窗都会丢弃报告。「发送报告」只授权发送当前这一份。如果网络中断，应用会在前台重试，最长 24 小时。本地队列最多保存 5 份已同意发送的报告，系统可能提前清理缓存。
 
-报告包含应用版本、设备平台、错误类别和可用堆栈。播放报告还可能包含编码格式、分辨率、解码方式、回退过程和 HTTP 状态码。应用不附带片名、地址、账号、令牌、原始异常消息或播放器日志。Sentry 接收网络请求时，可能根据 IP 地址推断大致地区。自动日志、性能追踪和会话回放均已关闭。
+**Android TV 播放诊断默认关闭。** 配置了有效 Sentry 项目的版本在「设置 → 播放 → 播放诊断」中提供「自动上报播放卡顿」。开启后，前台播放出现加载慢、缓冲、掉帧或其他卡顿迹象时，应用会静默发送报告。关闭后停止采样并取消待发送的请求。自动报告不写入磁盘，也不重试。开关只对这台电视生效，不随云端备份同步，配对手机也无法更改。恢复默认设置会关闭开关。播放失败和恢复后的错误报告仍按上面的流程逐次询问。
+
+报告包含应用版本、设备平台和事件类别。错误报告可能包含调用堆栈。播放诊断还可能包含各阶段耗时、封装与编码格式、分辨率、码率、解码方式和回退过程、HTTP 状态码、中继与缓冲统计、帧计数，以及设备和网络的大致状态。应用不附带片名、媒体和账号标识、观看位置、地址、凭据、设备标识、原始异常消息或播放器日志。Sentry 接收网络请求时，可能根据 IP 地址推断大致地区。SDK 的自动日志、性能追踪和会话回放均已关闭。
 
 #### Android TV 和 Apple TV 的网络代理
 
@@ -453,9 +455,27 @@ rustup target add --toolchain stable armv7-linux-androideabi aarch64-linux-andro
 
 在项目根目录新建已被 Git 忽略的 `.env.sentry.json`，按 `{"SENTRY_DSN":"<项目的公开 HTTPS DSN>"}` 填写。在运行或构建命令后加上 `--dart-define-from-file=.env.sentry.json`，例如 `flutter run --flavor direct --dart-define-from-file=.env.sentry.json`。`flutter-tvos` 使用相同参数。没有有效 DSN 时，应用不会记录报告或显示上报弹窗。Direct、Play 和未签名 iOS 发布工作流读取 GitHub Actions 仓库变量 `SENTRY_DSN`。请勿将账号令牌打进客户端。
 
-Dart Sentry SDK 负责发送已获同意的报告。Android 在本机记录 JVM 异常，并通过 Sentry Native 的文件传输方式记录原生崩溃。iOS 和 tvOS 使用 PLCrashReporter 在本机采集。版本标记为 `jellume@版本号+构建号`，环境分为 `development`、`profile` 和 `production`。请为每个构建保留对应的 Apple dSYM、Android 原生符号和 R8 `mapping.txt`。应用会嵌入 R8 映射文件的 UUID，符号文件需另行上传。随包提供的 Android libmpv 等已剥离符号的第三方库可能只能显示地址。系统强制终止、内存压力或记录器启动前的异常可能没有可用堆栈。
+Dart Sentry SDK 负责发送逐次确认的错误报告和电视上开启自动上报后的卡顿事件。Android 在本机记录 JVM 异常，并通过 Sentry Native 的文件传输方式记录原生崩溃。iOS 和 tvOS 使用 PLCrashReporter 在本机采集。版本标记为 `jellume@版本号+构建号`，环境分为 `development`、`profile` 和 `production`。请为每个构建保留对应的 Apple dSYM、Android 原生符号和 R8 `mapping.txt`。应用会嵌入 R8 映射文件的 UUID，符号文件需另行上传。随包提供的 Android libmpv 等已剥离符号的第三方库可能只能显示地址。系统强制终止、内存压力或记录器启动前的异常可能没有可用堆栈。
 
 运行 `flutter test test/error_reports_test.dart test/report_dialog_test.dart test/tvos_playback_session_test.dart` 检查授权、脱敏与重试。原生测试 `integration_test/error_reports_native_test.dart` 使用本机回环服务器和模拟的 Sentry 接收端验证 HTTP 403、404 和连接被拒绝的情况，不会发送真实事件。
+
+#### 排查 Android TV 播放卡顿
+
+先筛选 `category=stutter`，再查看 `symptom`、`phase`、`backend` 和 `stutter_window.signals`。同时出现的症状合并为一份报告。每次持续采样期间，同一症状间隔至少 60 秒才会再次上报。每个电视应用进程在 10 分钟内最多尝试自动发送 12 次，一次只发送一份。
+
+| 观察到的现象 | 排查方向 |
+| --- | --- |
+| 等待 5 秒仍未起播的 `startupPending`，或起播耗时至少 3 秒的 `slowStart` | 在 `playback_timing` 中对比剧集查询、续播核对、播放器页面初始化、旧会话退出、画质选择、PlaybackInfo 协商、缓存和画面输出准备、打开媒体、续播跳转与选轨耗时。连续两次读取播放时钟并确认进度向前后才记录首次推进。视频参数和进度都无法证明屏幕实际显示首帧的时刻。 |
+| `rebuffer`、`slowSeek`、`noProgress`、`slowProgress` | 关注单次缓冲至少 1.25 秒、30 秒内至少 3 次各 300 毫秒以上的短缓冲、跳转或进度停滞至少 2.5 秒，以及 4 秒内推进速度低于预期的一半。对比最近 6 次缓冲余量与吞吐采样、码率、代理、网络变化、转码、HLS 和 STRM 回退。 |
+| 中继传输慢 | `media_relay` 分开记录上游连接、等待响应头和正文、HLS 播放列表处理、首批媒体数据到达与交给播放器的时间。对比上游的 `last_http` 和中继的 `last_relay_http`，检查重定向、Range 被忽略、续传、并发和超时。建连可能包含 DNS、TCP 和 TLS 耗时。输入间隔还会受播放器读取速度影响。 |
+| `decoderDrops`、`outputDrops`、`presentationDelay`、`videoPending`、`avDrift`、`recovery` | 分别查看 [mpv 各类计数器](https://mpv.io/manual/stable/#command-interface-decoder-frame-drop-count)、音画偏差、片源帧率、屏幕刷新率、位深、HDR、软硬解切换、杜比视界转换、画面输出和字幕回退。10 秒内解码或输出环节各自累计掉帧达到 3 帧即可触发。读取不到计数时保留未知状态。还要关注持续 5 秒缺少视频参数或画面输出、恢复耗时达到 3 秒、音画偏差连续两次达到 200 毫秒的情况。 |
+| `uiJank`、`eventLoopLag` | 对照 Flutter 构建与光栅化耗时、采样延迟、控件、字幕、弹幕、内存、应用 CPU 负载（每个核心为 100%）、热状态和省电模式。仅凭界面慢帧无法判断解码是否掉帧。 |
+
+排查播放失败时，筛选 `category=playback` 或 `category=recovered`，先看 `failure`、`error_kind`、`phase` 和 `playback_errors`。协商失败时对照 `requested_source` 和 `playback_attempt`，再查看可用的 `media_source`、`player_state`、`mpv` 或 `av_player` 字段。缺失的字段表示数据不可用或已过滤。
+
+已确认存在加载慢的问题。解码掉帧和中继开销是否导致卡顿仍需实测。本机中继继续负责重定向时的凭据隔离、网络策略和代理、HLS 改写、STRM 回退与断流续传，并为杜比视界和内嵌字幕处理提供数据。埋点保持原有播放路径。
+
+运行 `flutter test test/playback_health_test.dart test/playback_diagnostic_settings_test.dart test/media_relay_serving_test.dart test/strm_relay_test.dart` 检查判定和中继。准备合成视频、启动测试服务并转发端口后，运行 `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/android_tv_diagnostics_native_test.dart`。测试会将播放协商延迟 6.5 秒，在传输途中暂停发送媒体数据 7.4 秒，并在内存中接收报告。测试还会检查暂停播放和重试期间关闭开关的行为。加上 `--define DIAGNOSTIC_REMOTE=true` 可验证系统遥控器。看到 `DIAGNOSTIC_REMOTE_READY` 后依次按确认、向下六次、确认、返回。
 
 测试解码时，运行 `bash tool/generate_truehd_fixture.sh` 并启动 `node tool/fixture_server.cjs`。在专用 Android 模拟器上用 `adb reverse` 转发 5277 端口后，运行 `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/truehd_native_test.dart`。如果模拟器无法创建 EGL 表面，加上 `--define EXPECT_VIDEO_OUTPUT_FAILURE=true` 检查视频输出失败时的上报流程。再单独用 `--define HEADLESS_AUDIO_TEST=true` 关闭画面输出，检查视频解码重试和音轨解码失败。硬件解码和实际显示效果仍需真机验证。
 

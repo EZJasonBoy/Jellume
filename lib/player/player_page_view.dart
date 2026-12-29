@@ -43,6 +43,20 @@ extension _PlayerPageView on _PlayerPageState {
     final touchControls =
         localControls && !_tv && !TvMode.isTelevision(context);
     final adjustingTiming = identical(s, _timingSession);
+    if (s.app.reports != null) {
+      s.diagnosticView = (
+        visible:
+            _foreground &&
+            !switching &&
+            !exiting &&
+            !playbackWindow.shouldPause &&
+            ModalRoute.isCurrentOf(context) == true,
+        controls: controls,
+        danmaku: s.app.flag('danmakuEnabled') && comments.isNotEmpty,
+        danmakuLoading: _danmaku.loading,
+        refreshHz: View.of(context).display.refreshRate,
+      );
+    }
     return Stack(
       fit: StackFit.expand,
       children: [

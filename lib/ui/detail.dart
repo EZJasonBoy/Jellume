@@ -15,6 +15,7 @@ import '../core/pagination.dart';
 import '../core/presentation.dart';
 import '../core/state.dart';
 import '../player/player_page.dart';
+import '../player/playback_timing.dart';
 import '../sync/trakt_coordinator.dart';
 import 'browse.dart';
 import 'detail_episodes.dart';
@@ -256,6 +257,7 @@ class _DetailPageState extends State<DetailPage>
     }
     final restoreRestart = restart && _restartFocus.hasFocus;
     final selectedSource = target.id == media.id ? sourceId : null;
+    final preparation = app.reports == null ? null : PlaybackPreparation();
     TraktPlan? plan;
     if (app.trakt.appliesTo(server)) {
       setState(() => _preparing = true);
@@ -268,6 +270,7 @@ class _DetailPageState extends State<DetailPage>
           work,
           restart: restart,
           sourceId: selectedSource,
+          timing: preparation?.resumeCheck,
         );
         if (selected == null || _activeLogin(work) == null) return;
         plan = selected.plan;
@@ -279,6 +282,7 @@ class _DetailPageState extends State<DetailPage>
       }
     }
     if (!mounted) return;
+    preparation?.navigation.start();
     final queue = _episodes?.queueFor(target) ?? const <MediaItem>[];
     await Navigator.push(
       context,
@@ -290,6 +294,7 @@ class _DetailPageState extends State<DetailPage>
             return _cancelledDetailRoute(context);
           }
           return PlayerPage(
+            preparation: preparation,
             server: active,
             item: target,
             traktPlan: plan != null && app.trakt.isCurrent(plan) ? plan : null,

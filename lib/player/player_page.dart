@@ -41,6 +41,7 @@ import 'volume.dart';
 import 'gesture_surface.dart';
 import 'transport_controls.dart';
 import 'playback_danmaku.dart';
+import 'playback_timing.dart';
 import 'playback_fullscreen.dart';
 import 'playback_window.dart';
 import 'playback_menus.dart';
@@ -59,6 +60,7 @@ class PlayerPage extends StatefulWidget {
   final String? sourceId;
   final bool restart;
   final TraktPlan? traktPlan;
+  final PlaybackPreparation? preparation;
   final List<MediaItem> queue;
   final DlnaDiscovery Function() discoverRenderers;
   final BatteryDevice? batteryDevice;
@@ -69,6 +71,7 @@ class PlayerPage extends StatefulWidget {
     this.sourceId,
     this.restart = false,
     this.traktPlan,
+    this.preparation,
     this.queue = const [],
     this.discoverRenderers = DlnaDiscovery.new,
     this.batteryDevice,
@@ -274,6 +277,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           )
           ..addListener(update)
           ..open(
+            preparation: widget.preparation,
             useBitratePreset: supportsDefaultPlaybackBitrate(
               television: TvMode.isTelevision(context),
             ),
@@ -746,9 +750,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     syncPlaybackWindow();
     try {
       final app = old.app;
+      final preparation = app.reports == null ? null : PlaybackPreparation();
+      preparation?.details.start();
       final full = target.sources.isEmpty
           ? await app.api(_activeServer!).item(target.id, old.scope)
           : target;
+      preparation?.details.stop();
       if (!mounted || exiting) return;
       final active = _activeServer;
       if (active == null) return await exit();
@@ -761,6 +768,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           active,
           targetItem,
           old.scope,
+          timing: preparation?.resumeCheck,
         );
         if (!mounted || exiting) return;
         if (_activeServer == null) return await exit();
@@ -771,6 +779,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           return;
         }
       }
+      preparation?.handover.start();
       final replacement = PlaybackSession(
         app: app,
         server: _activeServer!,
@@ -816,7 +825,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (_activeServer == null) return await exit();
       setState(() => switching = false);
       queue!.select(item);
+      preparation?.handover.stop();
       final opened = replacement.open(
+        preparation: preparation,
         useBitratePreset: supportsDefaultPlaybackBitrate(
           television: TvMode.isTelevision(context),
         ),

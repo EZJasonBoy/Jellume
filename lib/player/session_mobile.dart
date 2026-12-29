@@ -39,12 +39,21 @@ extension _MobilePlayback on PlaybackSession {
     bool current() => _isCurrentOpen(generation);
     // Another open can replace the retry parameters at the first await.
     final request = _mobileRequest;
+    final timing = _timing;
     try {
+      timing.enter(PlaybackPhase.retire);
       await _retireMobileRoute(opening: true, audioChoice: audioChoice);
       if (!current()) return;
       final api = app.api(server);
       final candidate = request.sourceId ?? requestedSource;
       final selectedId = candidate?.isEmpty == true ? null : candidate;
+      if (app.reports != null &&
+          (selectedId != null || item.sources.length == 1)) {
+        _diagnostic.requestedSource(
+          _findPlaybackSource(item.sources, selectedId),
+        );
+      }
+      timing.enter(PlaybackPhase.quality);
       final maxBitrate = request.usePreset
           ? await _allowedPresetBitrate(api, scope, current)
           : request.bitrate;
@@ -55,8 +64,12 @@ extension _MobilePlayback on PlaybackSession {
         _notifyPlaybackChanged();
         if (!current()) return;
       }
+      _diagnostic.requestedTranscode = maxBitrate != null;
+      _diagnostic.requestedBitrate = maxBitrate;
+      timing.enter(PlaybackPhase.negotiation);
       final result = await scope.playbackInfo(
         maxBitrate,
+        _diagnostic,
         (work) => _requestMobilePlaybackInfo(api, work, selectedId, maxBitrate),
       );
       if (!current()) {
@@ -68,6 +81,7 @@ extension _MobilePlayback on PlaybackSession {
         return;
       }
       scope.check();
+      timing.enter(PlaybackPhase.source);
       final media = await _bindMobileSource(
         api,
         result,
@@ -98,10 +112,12 @@ extension _MobilePlayback on PlaybackSession {
       loading = false;
       _audioPending = audioChoice == null;
       _subtitlePending = true;
+      timing.enter(PlaybackPhase.tracks);
       await applyTrackPreferences();
       if (!current()) return;
       await _subtitleVisibility.sync();
       if (!current()) return;
+      timing.enter(PlaybackPhase.playback);
       _reportStarted();
       _notifyPlaybackChanged();
     } catch (e, stack) {
@@ -208,17 +224,22 @@ extension _MobilePlayback on PlaybackSession {
     String? selectedId,
     int? maxBitrate,
   ) async {
-    final selected = _findPlaybackSource(
-      objects(result['MediaSources']),
-      selectedId,
-    );
+    final candidates = objects(result['MediaSources']);
+    final selected = _findPlaybackSource(candidates, selectedId);
+    _diagnostic.versions = candidates.length;
+    _diagnostic.selectedSourceFound = selected != null;
+    _diagnostic.transcodeOffered =
+        selected?['SupportsTranscoding'] == true &&
+        string(selected?['TranscodingUrl']).isNotEmpty;
     final sessionId = string(result['PlaySessionId']);
+    _diagnostic.sessionReturned = sessionId.trim().isNotEmpty;
     final encoded = maxBitrate != null;
     if (selected == null ||
         (encoded &&
             (selected['SupportsTranscoding'] != true ||
                 sessionId.trim().isEmpty ||
                 string(selected['TranscodingUrl']).isEmpty))) {
+      if (app.reports != null) _diagnostic.requestedSource(selected);
       await _discardPlaybackInfo(api, sessionId, encoded);
       if (selected == null) throw const FormatException('服务器没有返回可用的媒体版本');
       throw const FormatException('服务器无法提供所选码率，请检查转码权限');
@@ -242,9 +263,12 @@ extension _MobilePlayback on PlaybackSession {
   ) async {
     bool current() => _isCurrentOpen(generation);
     final selected = media.source;
+    final timing = _timing..enter(PlaybackPhase.playerSetup);
     await player.setVolume(100);
     if (!current()) return null;
+    timing.enter(PlaybackPhase.cache);
     if (!await _configureCache(generation)) return null;
+    timing.enter(PlaybackPhase.subtitles);
     await _subtitleVisibility.prepare();
     if (!current()) return null;
     _cacheSpeedMonitor.start();
@@ -255,10 +279,13 @@ extension _MobilePlayback on PlaybackSession {
       if (!current()) return null;
     }
     if (_tvSurface case final surface?) {
-      await surface.prepare(
-        transcode ? null : tvSurfacePlan(selected, androidTvDisplay!),
-        scope,
-      );
+      timing.enter(PlaybackPhase.surface);
+      final plan = transcode
+          ? null
+          : tvSurfacePlan(selected, androidTvDisplay!);
+      _diagnostic.surfaceRequested = plan != null;
+      _diagnostic.initialPrebuffer = plan?.prebuffer;
+      await surface.prepare(plan, scope);
       if (!current()) return null;
     }
     final dolby =
@@ -287,6 +314,7 @@ extension _MobilePlayback on PlaybackSession {
     }
     final backend = player.platform;
     if (backend is NativePlayer) {
+      timing.enter(PlaybackPhase.decoder);
       await _configureMobileDecoder(backend, current, audioChoice);
     }
     return url;
@@ -371,6 +399,7 @@ extension _MobilePlayback on PlaybackSession {
   void _listenForDecoderFailures(int generation, Uri url) {
     _decoderLogs = player.stream.log.listen((event) {
       if (!_isCurrentOpen(generation)) return;
+      if (app.reports != null) _diagnostic.observeLog(event);
       final outputFailure =
           (app.reports != null || _tvSurface?.active == true) &&
           isVideoOutputFailure(event);
@@ -379,6 +408,7 @@ extension _MobilePlayback on PlaybackSession {
           item.data['MediaType'] != 'Audio') {
         _diagnostic.videoFailure = true;
         _diagnostic.outputFailure |= outputFailure;
+        _probe?.playerError();
         if (_videoRecoveryTimer?.isActive == true) return;
         // Give libmpv's in-place software fallback priority. Serialize a
         // terminal retry with stop, audio recovery and source changes.
@@ -396,6 +426,7 @@ extension _MobilePlayback on PlaybackSession {
       }
       final trueHd = _usesSourceTracks && event.text.contains("codec 'truehd'");
       if (trueHd || app.reports != null) {
+        _probe?.playerError();
         unawaited(_checkAudioFailure(generation, _audioChoiceRevision, trueHd));
       }
     });
@@ -483,6 +514,7 @@ extension _MobilePlayback on PlaybackSession {
       bool subtitleCurrent() =>
           current() && subtitleRevision == _subtitleWriteRevision;
       final cached = _syncSources[state.track.subtitle.id];
+      _timing.enter(PlaybackPhase.recovery);
       _beginVideoRetry(retry);
       if (captions == null) cancelSync();
       if (retry == VideoRetry.software) {
@@ -503,7 +535,7 @@ extension _MobilePlayback on PlaybackSession {
         dolby!.select(change);
         error = null;
       } else if (retry == VideoRetry.texture) {
-        await surface!.useTexture();
+        await surface!.useTexture(TextureReason.decoderRetry);
         if (!current()) return;
       }
       await native.setProperty('vid', 'auto');
@@ -526,6 +558,7 @@ extension _MobilePlayback on PlaybackSession {
       await _restoreSubtitleDelay();
       if (!current()) return;
       await _subtitleVisibility.sync();
+      if (current()) _timing.enter(PlaybackPhase.playback);
     } catch (_, stack) {
       if (current()) {
         _diagnostic.stack = stack;
@@ -560,6 +593,7 @@ extension _MobilePlayback on PlaybackSession {
 
   void _beginVideoRetry(VideoRetry retry) {
     _diagnostic.recovering = true;
+    if (retry == VideoRetry.texture) _diagnostic.textureRetries++;
     _diagnostic.outputFailure = false;
     _videoRecoveryTimer?.cancel();
     _errorTimer?.cancel();

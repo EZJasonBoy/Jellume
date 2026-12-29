@@ -207,6 +207,9 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(released, isTrue);
       expect(surface.attached, isTrue);
+      expect(surface.attachments, 2);
+      expect(surface.losses, 1);
+      expect(surface.textureReason, isNull);
       expect(calls.skip(3), [
         'vid=no',
         'vo=null',
@@ -237,6 +240,7 @@ void main() {
       expect(surface.active, isFalse);
       expect(surface.attached, isFalse);
       expect(surface.pgs, isNull);
+      expect(surface.textureReason, TextureReason.bitmapSubtitle);
       expect(parser.range(0), isNull);
       await surface.lost();
       await surface.prepare(_plan, scope);
@@ -285,6 +289,7 @@ void main() {
       await surface.prepare(_plan, scope);
       await surface.attach(55);
       expect(surface.active, isFalse);
+      expect(surface.textureReason, TextureReason.timeout);
       expect(calls, ['vid=auto']);
     },
   );
@@ -296,6 +301,7 @@ void main() {
     await ready;
     expect(surface.active, isFalse);
     expect(surface.attached, isFalse);
+    expect(surface.textureReason, TextureReason.attach);
     expect(calls.skip(3), ['vid=no', 'vo=null', 'wid=0', 'vid=auto']);
   });
 }

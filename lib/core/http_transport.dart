@@ -25,6 +25,8 @@ class RequestScope {
     }
   }
 
+  // A scoped timing observer only sees the HTTP status, never the headers.
+  void Function(int status)? onResponseStatus;
   bool cancelled = false;
   final _parents = <RequestScope>{};
   final _children = <RequestScope>{};
@@ -137,6 +139,7 @@ Future<Uint8List> readHttpBytes(
         await response.stream.listen(null).cancel();
         throw const Cancelled();
       }
+      scope?.onResponseStatus?.call(response.statusCode);
       onResponse?.call(response.statusCode, response.headers);
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];

@@ -163,6 +163,10 @@ void main() {
         .widget<Text>(find.textContaining('"event_id"'))
         .data!;
     expect(preview, contains('"http": "403"'));
+    expect(preview, contains('"phase": "negotiation"'));
+    expect(preview, contains('"negotiation_http": 403'));
+    expect(preview, contains('"requested_source"'));
+    expect(preview, contains('"video": "h264"'));
     expect(preview, isNot(contains('private-')));
     expect(preview, isNot(contains('127.0.0.1')));
     await declineAfterPreview();
@@ -194,6 +198,13 @@ void main() {
     );
     expect(uploads.single['tags'], containsPair('category', 'playback'));
     expect(uploads.single['tags'], containsPair('http', '404'));
+    final contexts = uploads.single['contexts'] as Json;
+    expect(contexts['media_relay'], containsPair('last_bad_http', 404));
+    expect(contexts['playback_timing'], contains('negotiation_ms'));
+    expect(contexts['media_source'], containsPair('audio_tracks', 1));
+    if (Platform.isAndroid) {
+      expect(contexts['android_playback'], contains('api'));
+    }
     expect(jsonEncode(uploads), isNot(contains('private-')));
     expect(jsonEncode(uploads), isNot(contains('127.0.0.1')));
     await tester.pump(const Duration(seconds: 3));

@@ -13,6 +13,7 @@ import 'package:jellume/core/strm_playback.dart';
 import 'package:jellume/player/media_relay.dart';
 import 'package:jellume/player/playback_diagnostics.dart';
 import 'package:jellume/player/player_cache.dart';
+import 'package:jellume/player/relay_metrics.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 
 const _host = 'http://192.168.1.27';
@@ -94,11 +95,13 @@ void main() {
     Json media = _source,
     TvDiskCache? cache,
   ]) {
+    final watch = Stopwatch()..start();
     final relay = MediaRelay.local(
       api,
       originalPlaybackUri(api, 'film', media, 'play-session'),
       media,
       strm: StrmPlayback.select(api, media, mode),
+      metrics: RelayMetrics(() => watch.elapsedMilliseconds),
       cache: cache,
       rangeIdleTimeout: const Duration(milliseconds: 250),
     );
@@ -145,6 +148,13 @@ void main() {
         );
       }
       expect(calls.length, 12);
+      final snapshot = relay.metrics!.snapshot();
+      expect(snapshot['redirects'], 8);
+      expect(snapshot['cross_origin_redirects'], 8);
+      expect(snapshot['get'], 3);
+      expect(snapshot['head'], 1);
+      expect(snapshot.toString(), isNot(contains('login-token')));
+      expect(snapshot.toString(), isNot(contains(_host)));
       for (final request in calls) {
         expect(request.uri.query, 'sig=a%2Fb+c&sig=2');
         expect(request.headers.value('user-agent'), 'Fixture/1');
@@ -242,6 +252,10 @@ void main() {
         }
         expect(relay.strmRoute, StrmRoute.server);
         expect(relay.strmFailure, isNotNull);
+        if (problem == '403') {
+          expect(relay.metrics!.snapshot()['last_bad_http'], 403);
+          expect(relay.metrics!.snapshot()['last_http'], 206);
+        }
         expect(relay.upstreamFailure, isNull);
       },
     );
@@ -283,6 +297,10 @@ void main() {
         'bytes=32-1023',
       ]);
       expect(relay.strmRoute, StrmRoute.direct);
+      final stats = relay.metrics!.snapshot();
+      expect(stats['range_retries'], 1);
+      expect(stats['timeouts'], 1);
+      expect(stats['last_error'], 'timeout');
     } finally {
       release.complete();
     }

@@ -7,7 +7,12 @@ import 'package:http/http.dart' as http;
 import 'package:jellume/core/diagnostic_report.dart';
 import 'package:jellume/core/error_reports.dart';
 import 'package:jellume/core/http_transport.dart';
+import 'package:jellume/player/mpv_metrics.dart';
 import 'package:jellume/player/playback_diagnostics.dart';
+import 'package:jellume/player/playback_fields.dart';
+import 'package:jellume/player/playback_health.dart';
+import 'package:jellume/player/playback_timing.dart';
+import 'package:media_kit/media_kit.dart';
 
 const _dsn = 'https://public@errors.invalid/42';
 const _private = 'private-name?api_key=private-token';
@@ -22,6 +27,7 @@ class _Transport extends http.BaseClient {
   final events = <Map<String, dynamic>>[];
   int status = 200;
   void Function()? onClose;
+  Completer<void>? hold;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -32,6 +38,7 @@ class _Transport extends http.BaseClient {
     expect(jsonDecode(lines[1])['type'], 'event');
     final event = jsonDecode(lines[2]) as Map<String, dynamic>;
     events.add(event);
+    await hold?.future;
     if (status == 0) throw const SocketException(_private);
     return http.StreamedResponse(
       Stream.value(utf8.encode(jsonEncode({'id': event['event_id']}))),
@@ -83,6 +90,358 @@ void main() {
     transport = _Transport();
   });
   tearDown(() => cache.deleteSync(recursive: true));
+
+  DiagnosticReport stutter() =>
+      (PlaybackDiagnostics()
+            ..backend = PlaybackBackend.mpv
+            ..observeDecoder('mediacodec-copy'))
+          .stutter(
+            symptom: PlaybackSymptom.decoderDrops,
+            source: {
+              'Path': _private,
+              'Id': _private,
+              'Container': 'mkv',
+              'MediaStreams': [
+                {
+                  'Type': 'Video',
+                  'Title': _private,
+                  'Codec': 'hevc',
+                  'Profile': _private,
+                },
+              ],
+            },
+            audioTrackId: _private,
+            transcode: false,
+            contexts: {
+              'mpv': MpvMetrics.parse({
+                'decoder-frame-drop-count': '7',
+                'frame-drop-count': '0',
+                'current-vo': _private,
+                'path': _private,
+              }).snapshot(),
+            },
+          );
+
+  test(
+    'AVPlayer failure retains only known domains, error codes and aggregates',
+    () {
+      final attempt = PlaybackDiagnostics()
+        ..backend = PlaybackBackend.avPlayer
+        ..observeAvPlayer({
+          'available': true,
+          'playerStatus': 2,
+          'itemError': [
+            {
+              'domain': 'AVFoundationErrorDomain',
+              'code': -11800,
+              'details': _private,
+            },
+            {'domain': 'NSURLErrorDomain', 'code': -1001},
+            {'domain': _private, 'code': 42},
+          ],
+          'playerError': [
+            {'domain': 'HTTP', 'code': _private},
+          ],
+          'accessLog': [
+            {
+              'stalls': 3,
+              'droppedFrames': 42,
+              'observedBps': 12805000,
+              'bytes': 876543210,
+              'startupSeconds': 3.25,
+              'uri': _private,
+            },
+          ],
+          'positionSeconds': 876543210,
+          'tracks': [
+            {'id': _private},
+          ],
+        });
+      final report = attempt.take(
+        device: 'Apple TV',
+        error: TimeoutException(_private),
+        source: null,
+        transcode: false,
+        stopped: false,
+      )!;
+      final snapshot = report.toEvent().contexts['av_player'] as Map;
+      expect(
+        snapshot['itemError'],
+        'AVFoundationErrorDomain/-11800,NSURLErrorDomain/-1001',
+      );
+      expect(snapshot['startup_ms'], 3250);
+      expect(snapshot['droppedFrames'], 42);
+      expect(snapshot['observed_mbps'], 13);
+      expect(snapshot, isNot(contains('playerError')));
+      expect(report.encoded, isNot(contains('876543210')));
+      expect(report.encoded, isNot(contains(_private)));
+    },
+  );
+
+  test(
+    'TV automatic samples require opt-in, foreground and a live owner',
+    () async {
+      final reports = start()..setForeground(true);
+      final sample = stutter();
+      expect(sample.kind, ReportKind.stutter);
+      expect(await reports.decide(sample, send: true), isNull);
+      expect(
+        () => DiagnosticReport.restore(sample.encoded),
+        throwsFormatException,
+      );
+      await reports.sendStutter(sample, current: () => true);
+      reports.setForeground(false);
+      reports.setStutterReports(true);
+      await reports.sendStutter(sample, current: () => true);
+      reports.setForeground(true);
+      await reports.sendStutter(_playback(), current: () => true);
+      await reports.sendStutter(sample, current: () => false);
+      var checks = 0;
+      await reports.sendStutter(sample, current: () => ++checks == 1);
+      expect(transport.requests, isEmpty);
+
+      await reports.sendStutter(sample, current: () => true);
+      final event = transport.events.single;
+      expect(event['tags'], containsPair('category', 'stutter'));
+      expect(event['tags'], containsPair('symptom', 'decoderDrops'));
+      expect(event['tags'], containsPair('hwdec', 'mediacodec-copy'));
+      expect(event['tags'], isNot(contains('failure')));
+      expect(event['level'], 'warning');
+      expect(event['contexts']['mpv']['decoder_drops'], 7);
+      expect(transport.requests.single.followRedirects, isFalse);
+      expect(jsonEncode(event), isNot(contains('private')));
+      for (final key in ['user', 'request', 'breadcrumbs', 'transaction']) {
+        expect(event, isNot(contains(key)));
+      }
+      expect(event..remove('sdk'), jsonDecode(sample.encoded));
+      reports.setStutterReports(false);
+      await reports.sendStutter(sample, current: () => true);
+      expect(transport.events, hasLength(1));
+      expect(files(), isEmpty);
+    },
+  );
+
+  test('no automatic sample for a phone, tvOS or invalid DSN', () async {
+    for (final (device, dsn) in [
+      ('android', _dsn),
+      ('tvOS', _dsn),
+      ('Android TV', ''),
+    ]) {
+      final reports =
+          ErrorReports(
+              cache: cache,
+              dsn: dsn,
+              device: device,
+              client: () => transport,
+            )
+            ..setForeground(true)
+            ..setStutterReports(true);
+      expect(reports.sampling.value, isFalse);
+      await reports.sendStutter(stutter(), current: () => true);
+    }
+    expect(transport.requests, isEmpty);
+  });
+
+  test(
+    'offline samples never persist, retry or displace manual approvals',
+    () async {
+      final reports = start();
+      transport.status = 503;
+      final manual = _playback();
+      expect(await reports.decide(manual, send: true), Delivery.queued);
+      final approved = files().single;
+      reports.setStutterReports(true);
+      reports.setForeground(true);
+      final sample = stutter();
+      for (var i = 0; i < 16; i++) {
+        await reports.sendStutter(sample, current: () => true);
+      }
+      reports.setForeground(false);
+      expect(files().single.path, approved.path);
+      expect(approved.readAsStringSync(), manual.encoded);
+      expect(
+        transport.events.where((e) => e['tags']['category'] == 'stutter'),
+        hasLength(12),
+      );
+      transport.events.clear();
+      final done = Completer<void>();
+      transport
+        ..status = 200
+        ..onClose = done.complete;
+      final restarted = start()..setForeground(true);
+      await done.future.timeout(const Duration(seconds: 3));
+      restarted.setForeground(false);
+      expect(transport.events.single['event_id'], manual.id);
+      expect(files(), isEmpty);
+    },
+  );
+
+  test(
+    'disabling during upload cancels only the one automatic transfer',
+    () async {
+      final reports = start()
+        ..setForeground(true)
+        ..setStutterReports(true);
+      final held = transport.hold = Completer<void>();
+      var closes = 0;
+      transport.onClose = () => closes++;
+      final first = reports.sendStutter(stutter(), current: () => true);
+      await reports.sendStutter(stutter(), current: () => true);
+      while (transport.requests.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      reports.setStutterReports(false);
+      expect(closes, 1);
+      held.complete();
+      await first;
+      expect(closes, 1);
+      expect(transport.requests, hasLength(1));
+      expect(files(), isEmpty);
+    },
+  );
+
+  test('failure fields are useful even when the source, logs and device contain secrets', () async {
+    final diagnostic = PlaybackDiagnostics()
+      ..backend = PlaybackBackend.mpv
+      ..observeDecoder('mediacodec-copy')
+      ..observeDecoder(_private)
+      ..observeLog(
+        const PlayerLog(prefix: 'vd/$_private', level: 'fatal', text: _private),
+      )
+      ..playerError()
+      ..negotiationHeaders(200);
+    diagnostic.timing
+      ..enter(PlaybackPhase.negotiation)
+      ..enter(PlaybackPhase.open);
+    final report = diagnostic.take(
+      device: 'Android TV',
+      error: const SocketException(_private, osError: OSError(_private, 111)),
+      source: {
+        'Id': _private,
+        'Path': _private,
+        'Container': 'mkv',
+        'Bitrate': 69123456,
+        'TranscodingUrl': _private,
+        'IsRemote': _private,
+        'RequiredHttpHeaders': {'X': _private},
+        'MediaStreams': [
+          {
+            'Type': 'Video',
+            'Codec': 'hevc',
+            'Profile': 'Main 10',
+            'BitDepth': 10,
+            'RealFrameRate': 23.976,
+            'AverageFrameRate': double.infinity,
+            'DvProfile': '7.6',
+            'VideoRangeType': 'DOVI',
+            'Language': _private,
+          },
+          {
+            'Type': 'Audio',
+            'Codec': 'truehd',
+            'Channels': 8,
+            'SampleRate': 48000,
+            'Profile': _private,
+          },
+          {'Type': 'Subtitle', 'Title': _private, 'Codec': _private},
+        ],
+      },
+      transcode: false,
+      stopped: false,
+      contexts: {
+        'android_playback': androidPlaybackFields({
+          'api': 34,
+          'bits': 32,
+          'device': _private,
+          'link': _private,
+          'thermal': 100,
+          'memory_free_pct': 47,
+          'power_save': _private,
+          'ram_gib': 4,
+          'ssid': _private,
+        }),
+        'player_state': playbackStateFields(
+          PlayerState(
+            position: const Duration(milliseconds: 987654321),
+            duration: const Duration(milliseconds: 1234567890),
+            track: Track(
+              audio: const AudioTrack(
+                _private,
+                _private,
+                _private,
+                codec: _private,
+              ),
+              subtitle: SubtitleTrack.uri(_private),
+            ),
+            subtitle: const [_private],
+            videoParams: const VideoParams(
+              primaries: _private,
+              pixelformat: _private,
+            ),
+          ),
+        ),
+      },
+    )!;
+    final event = jsonDecode(report.encoded);
+    expect(event['tags']['phase'], 'open');
+    expect(event['tags']['error_kind'], 'socket');
+    expect(event['tags']['hwdec'], 'mediacodec-copy');
+    final fields = event['contexts'];
+    expect(fields['media_source']['video_profile'], 'main 10');
+    expect(fields['media_source']['real_fps'], 23.976);
+    expect(fields['media_source']['audio_channels'], 8);
+    expect(fields['media_source']['source_mbps'], 69);
+    expect(fields['playback_errors']['video_decoder_errors'], 1);
+    expect(fields['playback_errors']['errno'], 111);
+    expect(fields['android_playback'], {
+      'api': 34,
+      'bits': 32,
+      'ram_gib': 4,
+      'memory_free_pct': 40,
+    });
+    expect(fields['playback_attempt']['negotiation_http'], 200);
+    for (final value in ['private', '987654321', '1234567890', '69123456']) {
+      expect(report.encoded, isNot(contains(value)));
+    }
+    expect(await start().decide(report, send: true), Delivery.sent);
+    expect(transport.events.single..remove('sdk'), event);
+  });
+
+  test('coarse CPU load and link transitions never expose process lifetime or network identity', () {
+    final environment = AndroidPlaybackEnvironment()
+      ..update({
+        'api': 35,
+        'cores': 8,
+        'link': 'wifi',
+        'cpuMs': 12345678,
+        'validated': true,
+        'memory_free_pct': 54,
+        'ssid': _private,
+      }, 1000);
+    expect(environment.fields, isNot(contains('cpuMs')));
+    expect(environment.fields, isNot(contains('process_cpu_pct')));
+    environment.update({
+      'api': 35,
+      'cores': 8,
+      'link': 'ethernet',
+      'cpuMs': 12351334,
+      'validated': false,
+      'memory_free_pct': 25,
+      'name': _private,
+    }, 6000);
+    final fields = environment.fields;
+    expect(fields['process_cpu_pct'], 110);
+    expect(fields['cpu_window_ms'], 5000);
+    expect(fields['initial_link'], 'wifi');
+    expect(fields['link'], 'ethernet');
+    expect(fields['initial_memory_free_pct'], 50);
+    expect(fields['memory_free_pct'], 20);
+    expect(fields['initial_validated'], isTrue);
+    expect(fields.toString(), isNot(contains('1235')));
+    expect(fields.toString(), isNot(contains(_private)));
+    environment.update({'api': 35, 'cpuMs': 12361334}, 64000);
+    expect(environment.fields, isNot(contains('process_cpu_pct')));
+  });
 
   test('only public HTTPS project DSNs can enable capture', () {
     expect(ErrorReports.validDsn(_dsn), isTrue);

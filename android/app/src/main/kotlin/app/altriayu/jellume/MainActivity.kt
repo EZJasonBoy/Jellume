@@ -170,6 +170,8 @@ class MainActivity : FlutterActivity() {
                     result.success(LocalCrashRecording.start(applicationContext))
                 } else if (call.method == "isTelevision") {
                     result.success(isTelevision())
+                } else if (call.method == "playbackEnvironment") {
+                    result.success(applicationContext.playbackEnvironment())
                 } else if (call.method == "appInfo") {
                     @Suppress("DEPRECATION")
                     val info = packageManager.getPackageInfo(packageName, 0)

@@ -71,6 +71,7 @@ class AppleTvPlayer extends PlatformPlayer {
   int _subtitleRevision = 0;
   static const _channel = MethodChannel('app.altriayu.jellume/tvos_playback');
   void Function(String)? onDiagnostic;
+  void Function(Map<Object?, Object?>)? onPlayerSnapshot;
   void Function(String decoder, bool fallback)? onDecoder;
   void Function(Object? transportError)? onTerminalError;
   Completer<void>? _cancelOpening;
@@ -115,6 +116,7 @@ class AppleTvPlayer extends PlatformPlayer {
     String phase,
   ) async {
     final emit = onDiagnostic;
+    final snapshot = onPlayerSnapshot;
     if (emit == null) return null;
     try {
       // video_player_tvos keys its diagnostic snapshot by the plugin player ID.
@@ -126,6 +128,7 @@ class AppleTvPlayer extends PlatformPlayer {
           .timeout(const Duration(seconds: 2));
       emit('AVPlayer $phase ${jsonEncode(data)}');
       if (data is Map) {
+        if (identical(controller, _controller)) snapshot?.call(data);
         for (final key in [
           'itemError',
           'failedToPlayToEnd',

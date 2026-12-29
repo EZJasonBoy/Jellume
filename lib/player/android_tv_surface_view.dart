@@ -54,7 +54,11 @@ class _AndroidTvSurfaceViewState extends State<AndroidTvSurfaceView> {
       creationParams: [size.width.toInt(), size.height.toInt()],
       creationParamsCodec: const StandardMessageCodec(),
     )..addOnPlatformViewCreatedListener(params.onPlatformViewCreated);
-    unawaited(view.create().catchError((Object _) => surface.useTexture()));
+    unawaited(
+      view.create().catchError(
+        (Object _) => surface.useTexture(TextureReason.create),
+      ),
+    );
     return view;
   }
 
@@ -188,7 +192,7 @@ class _PgsOverlayState extends State<_PgsOverlay> {
       }
     } on FormatException {
       _clear();
-      unawaited(widget.surface.useTexture());
+      unawaited(widget.surface.useTexture(TextureReason.bitmapSubtitle));
     }
   }
 

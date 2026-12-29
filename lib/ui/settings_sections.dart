@@ -184,6 +184,17 @@ extension _SettingsSections on _SettingsDetailState {
               : '下次播放时生效。存储空间不足时，播放器会自动调低缓存上限。',
         ),
       ]),
+      if (!appleTv &&
+          TvMode.isTelevision(context) &&
+          app.reports?.supportsStutterReports == true)
+        _SettingSection(context.tr('播放诊断'), [
+          _toggle(
+            app,
+            AppState.stutterSetting,
+            '自动上报播放卡顿',
+            '仅在这台电视上生效。加载慢、缓冲或掉帧时自动向 Sentry 发送性能数据，不再询问。不含片名、地址或账号。Sentry 可能通过 IP 推断大致地区。',
+          ),
+        ]),
     ];
   }
 

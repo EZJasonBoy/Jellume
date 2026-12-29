@@ -16,10 +16,11 @@ Future<void> requestReport(
   DiagnosticReport report, {
   bool Function()? isValid,
 }) async {
+  if (report.kind == ReportKind.stutter) return;
   final focus = FocusManager.instance.primaryFocus;
   final details = context.tr(
     report.kind == ReportKind.playback || report.kind == ReportKind.recovered
-        ? '是否通过 Sentry 发送本次播放报告？报告包含应用版本、设备平台、播放参数和错误信息，不含片名、播放地址或账号。'
+        ? '是否通过 Sentry 发送本次播放报告？报告包含应用版本、设备与网络状态、播放参数、各阶段耗时和错误信息，不含片名、播放地址或账号。'
         : '是否通过 Sentry 发送本次错误报告？报告包含应用版本、设备平台、错误类型和可用的调用堆栈。',
   );
   final accepted = await showDialog<bool>(
@@ -33,6 +34,7 @@ Future<void> requestReport(
           ReportKind.framework || ReportKind.unhandled => '上次运行时发生错误',
           ReportKind.playback => '播放失败',
           ReportKind.recovered => '遇到错误后已恢复播放',
+          ReportKind.stutter => throw StateError('Automatic report'),
         }),
       ),
       content: Text(

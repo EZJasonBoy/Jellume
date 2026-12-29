@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show FrameTiming, SchedulerBinding;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -12,6 +13,7 @@ import '../core/api.dart';
 import '../core/skip_segments.dart';
 import '../core/continuation.dart';
 import '../core/diagnostic_report.dart';
+import '../core/error_reports.dart';
 import '../l10n/strings.dart';
 import '../core/models.dart';
 import '../core/playback_quality.dart';
@@ -31,7 +33,12 @@ import 'hardware_decoding.dart';
 import 'matroska_dolby_vision.dart';
 import 'media_relay.dart';
 import 'native_subtitle.dart';
+import 'mpv_metrics.dart';
 import 'playback_diagnostics.dart';
+import 'playback_fields.dart';
+import 'playback_health.dart';
+import 'playback_timing.dart';
+import 'relay_metrics.dart';
 import 'playback_reporter.dart';
 import 'progress_recovery.dart';
 import 'player_cache.dart';
@@ -45,6 +52,7 @@ import 'video_recovery.dart';
 
 export '../core/series_preferences.dart' show CaptionChoice;
 
+part 'session_diagnostics.dart';
 part 'session_preferences.dart';
 part 'session_opening.dart';
 part 'session_mobile.dart';
@@ -148,6 +156,16 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _errorTimer;
   final List<String> diagnostics = [];
   PlaybackDiagnostics _diagnostic = PlaybackDiagnostics();
+  PlaybackTiming get _timing => _diagnostic.timing;
+  _PlaybackProbe? _probe;
+  ({
+    bool visible,
+    bool controls,
+    bool danmaku,
+    bool danmakuLoading,
+    double refreshHz,
+  })?
+  diagnosticView;
 
   bool get _pausedForReport {
     final state = player.state;
@@ -178,6 +196,7 @@ class PlaybackSession extends ChangeNotifier {
       audioTrackId: _mobileAudioChoice ?? audioTrackId,
       transcode: transcode,
       stopped: leaving || _pausedForReport,
+      contexts: _probe?.contexts() ?? const {},
     );
   }
 
@@ -401,7 +420,19 @@ class PlaybackSession extends ChangeNotifier {
     listen(events.playing, _onPlaying);
     listen(events.completed, _onCompleted);
     listen(events.error, _onDecoderError);
-    listen(events.buffering, (_) => notifyListeners());
+    listen(events.buffering, (active) {
+      _timing.buffering(active && player.state.playing);
+      _probe?.health?.buffering(_timing.now, active && player.state.playing);
+      notifyListeners();
+    });
+    if (app.reports != null) {
+      listen(events.videoParams, (params) {
+        if ((params.dw ?? 0) > 0) _timing.video();
+      });
+      listen(events.audioParams, (params) {
+        if ((params.sampleRate ?? 0) > 0) _timing.audio();
+      });
+    }
     // Buffer progress and the Apple TV clock only affect the timeline.
     listen(events.buffer, (_) => progress.value++);
     if (appleTvPlayer != null) listen(events.rate, (_) => progress.value++);
@@ -415,6 +446,10 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _onPosition(Duration position) {
+    if (player.state.playing && !player.state.buffering) {
+      _timing.position(position.inMilliseconds);
+      _probe?.health?.position(_timing.now, position.inMilliseconds);
+    }
     final duration = player.state.duration;
     if (ready &&
         _remotePaused == null &&
@@ -444,6 +479,10 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _onPlaying(bool playing) {
+    _timing.playing(playing);
+    if (!playing && ready && !recoveringVideo) {
+      _probe?.health?.suspend(_timing.now);
+    }
     if (!playing) reportProgress();
     if (ready && _remotePaused == null && !player.state.completed) {
       _trakt?.update(lastPosition, _traktDuration, playing: playing);
@@ -475,6 +514,8 @@ class PlaybackSession extends ChangeNotifier {
     // libmpv can emit an error during hardware decoder fallback. Only a
     // stalled playback position after the grace period indicates failure.
     _recordDiagnostic(message);
+    _diagnostic.playerError();
+    _probe?.playerError();
     final position = player.state.position;
     final generation = _generation;
     _errorTimer?.cancel();
@@ -510,6 +551,7 @@ class PlaybackSession extends ChangeNotifier {
     TvDiskCache? cache,
     MatroskaDolbyVision? dolbyVision,
   }) {
+    final timing = _timing..enter(PlaybackPhase.relay);
     _originalRelay?.close();
     final api = app.api(server);
     // Mobile, Android TV and both Apple TV decoders enter here after selecting
@@ -531,6 +573,7 @@ class PlaybackSession extends ChangeNotifier {
       uri,
       media,
       strm: strm,
+      metrics: app.reports == null ? null : RelayMetrics(() => timing.now),
       cache: cache,
       hls: transcode,
       inspectRange: _tvSurface?.pgs?.range,
@@ -553,8 +596,10 @@ class PlaybackSession extends ChangeNotifier {
     String? sourceId,
     Duration? position,
     bool useBitratePreset = false,
+    PlaybackPreparation? preparation,
   }) {
-    _diagnostic = PlaybackDiagnostics();
+    preparation?.navigation.stop();
+    _diagnostic = PlaybackDiagnostics(preparation: preparation);
     if (appleTvPlayer != null) {
       return _scheduleTvOpen(
         maxBitrate: maxBitrate,
@@ -702,6 +747,7 @@ class PlaybackSession extends ChangeNotifier {
 
   bool Function()? _beginSubtitleSelection({bool overlay = false}) {
     if (!ready || !_sameAccount) return null;
+    _timing.changeSubtitle();
     if (overlay) {
       cancelSync();
     } else {
@@ -842,6 +888,7 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> selectAudio(AudioTrack track) async {
     if (!ready || closed) return;
+    _timing.changeAudio();
     final revision = ++_audioChoiceRevision;
     final original = source?['Id'];
     var generation = _generation;
@@ -1179,6 +1226,8 @@ class PlaybackSession extends ChangeNotifier {
         player.state.duration.inMilliseconds,
       ),
     );
+    _timing.seek();
+    if (player.state.playing) _probe?.health?.seek(_timing.now);
     await player.seek(bounded);
     if (closed || generation != _generation) return;
     lastPosition = bounded;
@@ -1230,6 +1279,7 @@ class PlaybackSession extends ChangeNotifier {
     if (closed) return;
     final body = reportBody();
     closed = true;
+    _probe?.dispose();
     app.removeListener(_checkPlayingAccount);
     resetCaptions();
     scope.cancel();

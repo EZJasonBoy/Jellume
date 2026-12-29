@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:sentry/sentry.dart';
 import 'package:stack_trace/stack_trace.dart';
 
-enum ReportKind { crash, unhandled, framework, playback, recovered }
+enum ReportKind { crash, unhandled, framework, playback, recovered, stutter }
 
 /// A snapshot, never a raw exception, log or media object. The preview and
 /// any later offline retry use the same event ID, release and stack.
@@ -24,6 +24,8 @@ final class DiagnosticReport {
   factory DiagnosticReport.restore(String data) {
     final event = SentryEvent.fromJson(jsonDecode(data));
     final kind = ReportKind.values.byName(event.tags!['category']!);
+    // Automatic TV samples can never be restored, prompted or retried.
+    if (kind == ReportKind.stutter) throw const FormatException();
     return DiagnosticReport._(kind, event);
   }
 
@@ -166,6 +168,7 @@ final class DiagnosticReport {
     required String device,
     required bool recovered,
     required Map<String, String> tags,
+    Map<String, Map<String, Object>> contexts = const {},
     DateTime? occurredAt,
     StackTrace? stack,
   }) => DiagnosticReport._build(
@@ -176,15 +179,33 @@ final class DiagnosticReport {
     value: tags['failure']!,
     frames: _dartFrames(stack),
     tags: tags,
+    contexts: contexts,
     fingerprint: [
       'jellume-playback',
       tags['failure']!,
       tags['backend']!,
       tags['decoder']!,
+      ?tags['phase'],
       if (recovered) 'recovered',
       ?tags['http'],
       ?tags['mpv'],
     ],
+  );
+
+  /// Produced only from the fixed playback vocabulary. No raw player data,
+  /// error messages, stacks or playback/session identifiers on this path.
+  factory DiagnosticReport.stutter({
+    required Map<String, String> tags,
+    required Map<String, Map<String, Object>> contexts,
+  }) => DiagnosticReport._build(
+    ReportKind.stutter,
+    device: 'Android TV',
+    type: 'PlaybackStutter',
+    value: tags['symptom']!,
+    frames: const [],
+    tags: tags,
+    contexts: contexts,
+    fingerprint: ['jellume-stutter', tags['symptom']!, tags['backend']!],
   );
 
   factory DiagnosticReport._build(
@@ -199,6 +220,7 @@ final class DiagnosticReport {
     String? version,
     String? build,
     Map<String, String> tags = const {},
+    Map<String, Map<String, Object>> contexts = const {},
     List<String>? fingerprint,
   }) {
     final dist = build ?? appBuildNumber;
@@ -217,7 +239,7 @@ final class DiagnosticReport {
             : 'development',
         level: switch (kind) {
           ReportKind.crash => SentryLevel.fatal,
-          ReportKind.recovered => SentryLevel.warning,
+          ReportKind.recovered || ReportKind.stutter => SentryLevel.warning,
           _ => SentryLevel.error,
         },
         tags: {
@@ -226,6 +248,7 @@ final class DiagnosticReport {
           'device': device,
           'channel': appFlavor ?? 'apple',
         },
+        contexts: Contexts()..addAll(contexts),
         fingerprint: fingerprint,
         debugMeta: images.isEmpty ? null : DebugMeta(images: images),
         exceptions: [

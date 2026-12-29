@@ -8,11 +8,13 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/apple_tv_player.dart';
 import 'package:jellume/player/media_relay.dart';
+import 'package:jellume/player/playback_fields.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 import 'package:media_kit/media_kit.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  const port = int.fromEnvironment('JELLUME_FIXTURE_PORT', defaultValue: 5279);
 
   test('tvOS bundle contains the OpenType subtitle font used by libass', () async {
     final app = File(Platform.resolvedExecutable).parent;
@@ -32,10 +34,12 @@ void main() {
       // Serve only tool/generate_tvos_fixture.py output on simulator loopback.
       const uhd = bool.fromEnvironment('TVOS_UHD_FIXTURE');
       const folder = uhd ? 'tvos-uhd' : 'tvos';
-      const base = 'http://127.0.0.1:5279/fixture/$folder';
+      const base = 'http://127.0.0.1:$port/fixture/$folder';
       final player = AppleTvPlayer(configuration: const PlayerConfiguration());
       final records = <String>[];
       player.onDiagnostic = records.add;
+      final projected = <Map<String, Object>>[];
+      player.onPlayerSnapshot = (data) => projected.add(avPlayerFields(data));
       addTearDown(player.dispose);
 
       final caps = await player.capabilities();
@@ -54,6 +58,9 @@ void main() {
           jsonDecode(failure.substring(failure.indexOf('{'))) as Map;
       expect(snapshot['available'], true);
       expect(snapshot['itemError'], isNotEmpty);
+      expect(projected.single, contains('itemError'));
+      expect(projected.single, isNot(contains('positionSeconds')));
+      expect(projected.single.toString(), isNot(contains('diagnostic-test')));
 
       final hdrOutput = caps?['hevcHardware'] == true && caps?['hdr10'] == true;
       final playlist = hdrOutput ? 'master.m3u8' : 'control.m3u8';
@@ -110,7 +117,7 @@ void main() {
   testWidgets('local libmpv opens MKV and selects an embedded TrueHD track', (
     tester,
   ) async {
-    const address = 'http://127.0.0.1:5279';
+    const address = 'http://127.0.0.1:$port';
     final api = MediaApi(
       Server.fromJson({
         'id': 'fixture',

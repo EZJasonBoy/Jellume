@@ -21,10 +21,17 @@ const messageCatalog = <String, List<String>>{
     '要透過 Sentry 傳送這份錯誤報告嗎？內容包括應用程式版本、裝置平台、錯誤類型及可用的呼叫堆疊。',
     'このエラーを Sentry 経由で報告しますか？アプリのバージョン、端末のプラットフォーム、エラーの種類、取得できたスタックトレースが含まれます。',
   ],
-  '是否通过 Sentry 发送本次播放报告？报告包含应用版本、设备平台、播放参数和错误信息，不含片名、播放地址或账号。': [
-    'Send this playback report via Sentry? It includes the app version, platform, playback settings and error details. It excludes media titles, URLs and accounts.',
-    '要透過 Sentry 傳送這份播放報告嗎？內容包括應用程式版本、裝置平台、播放參數與錯誤資訊，不含片名、播放網址或帳號。',
-    '今回の再生について Sentry 経由で報告しますか？アプリのバージョン、端末のプラットフォーム、再生設定、エラー情報が含まれます。作品名、再生 URL、アカウントは含まれません。',
+  '播放诊断': ['Playback diagnostics', '播放診斷', '再生診断'],
+  '自动上报播放卡顿': ['Automatically report playback stalls', '自動回報播放卡頓', '再生の遅延を自動報告'],
+  '仅在这台电视上生效。加载慢、缓冲或掉帧时自动向 Sentry 发送性能数据，不再询问。不含片名、地址或账号。Sentry 可能通过 IP 推断大致地区。': [
+    'On this TV, automatically send performance data to Sentry for slow loading, buffering or dropped frames without asking each time. Reports exclude titles, URLs and accounts. Sentry may infer your region from your IP address.',
+    '僅在這台電視上生效。載入緩慢、緩衝或掉幀時自動傳送效能資料至 Sentry，不再詢問。不含片名、網址或帳號。Sentry 可能透過 IP 推斷大致地區。',
+    'このテレビのみで読み込みの遅延、バッファリング、コマ落ち時に確認なしで性能データを Sentry に送信します。作品名、URL、アカウントは含みません。Sentry は IP アドレスからおおよその地域を推定する場合があります。',
+  ],
+  '是否通过 Sentry 发送本次播放报告？报告包含应用版本、设备与网络状态、播放参数、各阶段耗时和错误信息，不含片名、播放地址或账号。': [
+    'Send this playback report via Sentry? It includes the app version, device and network conditions, playback settings, timings and error details. It excludes media titles, URLs and accounts.',
+    '要透過 Sentry 傳送這份播放報告嗎？內容包括應用程式版本、裝置與網路狀態、播放參數、各階段耗時與錯誤資訊，不含片名、播放網址或帳號。',
+    '今回の再生について Sentry 経由で報告しますか？アプリのバージョン、端末とネットワークの状態、再生設定、各段階の所要時間、エラー情報が含まれます。作品名、再生 URL、アカウントは含まれません。',
   ],
   'Sentry 可能根据 IP 地址推断大致地区。若发送失败，应用会在 24 小时内重试。': [
     'Sentry may infer your region from your IP address. If sending fails, Jellume will retry for up to 24 hours.',

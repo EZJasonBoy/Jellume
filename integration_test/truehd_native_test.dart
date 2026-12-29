@@ -171,6 +171,14 @@ void main() {
       final report = session.takeReport()!;
       expect(report.kind, ReportKind.playback);
       expect(report.toEvent().tags, containsPair('stage', 'output'));
+      expect(
+        report.toEvent().contexts['playback_errors'],
+        containsPair('output', true),
+      );
+      expect(
+        report.toEvent().contexts['media_relay'],
+        contains('first_media_input_ms'),
+      );
       expect(report.toEvent().tags, containsPair('failure', 'video'));
       expect(session.takeReport(), isNull);
       return;

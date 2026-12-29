@@ -10,6 +10,7 @@ import '../core/strm_playback.dart';
 import 'hls_routes.dart';
 import 'matroska_dolby_vision.dart';
 import 'media_connection.dart';
+import 'relay_metrics.dart';
 import 'strm_relay.dart';
 import 'tv_disk_cache.dart';
 
@@ -22,6 +23,7 @@ class MediaRelay {
   MediaConnection? _cacheReader;
   final HlsRoutes? _hls;
   final _SamplingBudget? _sampling;
+  final RelayMetrics? metrics;
 
   MediaRelay.sampling(
     MediaApi api,
@@ -99,6 +101,7 @@ class MediaRelay {
     StrmPlayback? strm,
     MediaRangeObserver? inspectRange,
     MatroskaDolbyVision? dolbyVision,
+    RelayMetrics? metrics,
     Duration rangeIdleTimeout = const Duration(seconds: 8),
   }) : this._(
          api,
@@ -112,6 +115,7 @@ class MediaRelay {
          rangeIdleTimeout,
          null,
          hls: hls,
+         metrics: metrics,
          strm: hls ? null : strm,
          inspectRange: inspectRange,
          dolbyVision: hls || cache != null ? null : dolbyVision,
@@ -149,6 +153,7 @@ class MediaRelay {
     this._rangeIdleTimeout,
     this._sampling, {
     bool hls = false,
+    this.metrics,
     StrmPlayback? strm,
     this._inspectRange,
     MatroskaDolbyVision? dolbyVision,
@@ -221,15 +226,25 @@ class MediaRelay {
     }
     if (_traceRequests) onDiagnostic?.call('relay-request $diagnostic');
     if (_clients.length >= 8) {
+      metrics?.busy();
       incoming.response.statusCode = HttpStatus.serviceUnavailable;
       return null;
     }
-    return _RelayRequest(
+    final playlist = _hls != null && (child?.playlist ?? true);
+    late final _RelayRequest request;
+    request = _RelayRequest(
       incoming,
       child?.uri,
-      playlist: _hls != null && (child?.playlist ?? true),
+      playlist: playlist,
+      timing: metrics?.begin(
+        get: incoming.method == 'GET',
+        playlist: playlist,
+        hls: _hls != null,
+        current: () => _current(request),
+      ),
       dolbyRevision: _dolby?.revision,
     );
+    return request;
   }
 
   // A closed reader or an old playback mode can no longer publish diagnostics,
@@ -264,6 +279,7 @@ class MediaRelay {
           _current(request) &&
           error is! Cancelled &&
           error is! DolbyVisionFormatException) {
+        request.timing?.failed(error);
         _transportError = switch (error) {
           TimeoutException() => 'timeout',
           HandshakeException() => 'TLS',
@@ -282,12 +298,14 @@ class MediaRelay {
         // The renderer may already have received the headers.
       }
     } finally {
+      request?.timing?.reply(out.statusCode);
       try {
         await out.close();
       } catch (_) {
         /* renderer disconnected */
       }
       request?.client.close();
+      request?.timing?.finish();
       _clients.remove(request?.client);
     }
   }
@@ -383,6 +401,7 @@ class MediaRelay {
       approvedServer: api.approvedHttpServer,
     );
     out.contentLength = data.length;
+    request.timing?.playlistReady();
     out.add(data);
   }
 
@@ -459,6 +478,7 @@ class MediaRelay {
       _sampling?.consume(chunk.length);
       if (chunk.isNotEmpty && !firstRead.isCompleted) firstRead.complete();
       inspect?.call(chunk);
+      request.timing?.output(chunk.length);
       return chunk;
     });
   }
@@ -529,6 +549,7 @@ class MediaRelay {
         }
       } catch (error) {
         if (!isRangeInterruption(error)) rethrow;
+        if (_current(request) && !disconnected()) request.timing?.failed(error);
       }
       cursor += probe.received;
       if (cursor == stop && probe.pending == 0) return;
@@ -537,6 +558,7 @@ class MediaRelay {
       if (!_current(request)) throw const Cancelled();
       if (cursor < requestStop) {
         if (++retries > 2) throw const HttpException('Media range stalled');
+        request.timing?.retry();
         // Refresh the signed URL with a small bounded read, then return to
         // continuous streaming so healthy playback needs no extra requests.
         requestStop = cursor + (stop - cursor).clamp(0, 512 * 1024);
@@ -578,6 +600,7 @@ class MediaRelay {
       direct ?? request.child ?? api.mediaResourceTarget(source),
       range,
       direct: direct != null,
+      timing: request.timing,
     );
     final response =
         await (_strm?.open(connection, method, range, fetch) ?? fetch(null));
@@ -595,6 +618,7 @@ class MediaRelay {
     Uri target,
     String? range, {
     required bool direct,
+    required RelayRead? timing,
   }) async {
     final client = connection.client(
       allowAddress: direct
@@ -614,7 +638,9 @@ class MediaRelay {
               target.origin == api.base.origin)) {
         checkHttpPolicy(target, approvedServer: api.approvedHttpServer);
       }
+      timing?.connecting(range != null);
       final request = await client.openUrl(method, target);
+      timing?.connected();
       request.followRedirects = false;
       if (direct) {
         request.headers.set(HttpHeaders.userAgentHeader, _strm!.plan.userAgent);
@@ -630,14 +656,30 @@ class MediaRelay {
       final response = await request.close().timeout(
         const Duration(seconds: 25),
       );
+      timing?.headers(response.statusCode, range: range != null);
       if (!_followRedirects ||
           hop >= _maxRedirects ||
           !_redirectCodes.contains(response.statusCode)) {
+        if (timing != null &&
+            method == 'GET' &&
+            timing.step == RelayStep.body &&
+            (response.statusCode == 200 || response.statusCode == 206)) {
+          return MediaResponse(
+            response,
+            target,
+            response.map((chunk) {
+              timing.input(chunk.length);
+              return chunk;
+            }),
+          );
+        }
         return MediaResponse(response, target);
       }
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (direct) {
-        target = StrmPlayback.target(api, location ?? '', from: target);
+        final next = StrmPlayback.target(api, location ?? '', from: target);
+        timing?.redirect(next.origin != target.origin);
+        target = next;
         await response.drain<void>().timeout(const Duration(seconds: 5));
         continue;
       }
@@ -651,6 +693,7 @@ class MediaRelay {
           next.userInfo.isNotEmpty) {
         return MediaResponse(response, target);
       }
+      timing?.redirect(next.origin != target.origin);
       await response.drain<void>().timeout(const Duration(seconds: 5));
       target = api.mediaResourceTarget(next);
     }
@@ -658,6 +701,7 @@ class MediaRelay {
 
   void close() {
     _closed = true;
+    metrics?.close();
     _dolby?.onInvalid = null;
     unawaited(_cache?.close());
     for (final client in _clients) {
@@ -673,12 +717,14 @@ class _RelayRequest {
     this.incoming,
     this.child, {
     required this.playlist,
+    required this.timing,
     required this.dolbyRevision,
   });
 
   final HttpRequest incoming;
   final Uri? child;
   final bool playlist;
+  final RelayRead? timing;
   final int? dolbyRevision;
   final client = MediaConnection();
 

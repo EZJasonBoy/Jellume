@@ -62,6 +62,17 @@ TvSurfacePlan? tvSurfacePlan(Json source, Size display) {
   );
 }
 
+enum TextureReason {
+  notEligible,
+  sizeChanged,
+  timeout,
+  cancelled,
+  create,
+  attach,
+  bitmapSubtitle,
+  decoderRetry,
+}
+
 /// One decoder and one output owner at a time. Once media_kit_video receives
 /// dimensions it manages its own SurfaceProducer, including on resume.
 class AndroidTvSurface {
@@ -93,6 +104,9 @@ class AndroidTvSurface {
 
   bool get active => view.value != null;
   bool get attached => _lease != null;
+  bool get hasPgsOverlay => _external != null || pgs?.selected != null;
+  TextureReason? textureReason;
+  int attachments = 0, losses = 0;
 
   Uint8List displaySet(PgsPacket packet) =>
       packet.displaySet(_external?.at ?? pgs?.at);
@@ -101,7 +115,9 @@ class AndroidTvSurface {
     scope.check();
     if (_closed || _texture) return;
     if (plan == null || (active && plan.size != view.value)) {
-      await useTexture();
+      await useTexture(
+        plan == null ? TextureReason.notEligible : TextureReason.sizeChanged,
+      );
       return;
     }
     _clearCaption();
@@ -112,13 +128,13 @@ class AndroidTvSurface {
       await Future.any([_ready.future, wait.delay(const Duration(seconds: 2))]);
       scope.check();
       if (!_ready.isCompleted || !attached) {
-        await useTexture();
+        await useTexture(TextureReason.timeout);
       } else if (_prebuffer != plan.prebuffer) {
         await write('cache-pause-initial', plan.prebuffer ? 'yes' : 'no');
         _prebuffer = plan.prebuffer;
       }
     } on Cancelled {
-      await useTexture();
+      await useTexture(TextureReason.cancelled);
       rethrow;
     } finally {
       wait.cancel();
@@ -194,7 +210,7 @@ class AndroidTvSurface {
         // Let mpv handle formats or metadata the overlay cannot interpret.
       }
     }
-    if (current()) await useTexture();
+    if (current()) await useTexture(TextureReason.bitmapSubtitle);
   }
 
   void updateCaption() {
@@ -207,7 +223,7 @@ class AndroidTvSurface {
     final id = track?.selected;
     if (track == null || id == null) return;
     if (!track.supports(id)) {
-      unawaited(useTexture());
+      unawaited(useTexture(TextureReason.bitmapSubtitle));
       return;
     }
     caption.value = track.at(captionTime() + _startMs);
@@ -225,7 +241,7 @@ class AndroidTvSurface {
 
   /// Hold the JNI reference until mpv has stopped using the old window.
   Future<void> attach(int ref) async {
-    if (ref == 0) return useTexture();
+    if (ref == 0) return useTexture(TextureReason.attach);
     final lease = Completer<void>();
     try {
       await _serialize(() async {
@@ -238,6 +254,7 @@ class AndroidTvSurface {
         );
         await write('wid', '$ref');
         await write('vo', 'mediacodec_embed');
+        attachments++;
         if (_ready.isCompleted) {
           await write('vid', 'auto');
           if (!_closed) await restoreFrame();
@@ -247,12 +264,15 @@ class AndroidTvSurface {
       });
     } catch (_) {
       // An incomplete attachment can already have assigned wid.
-      await useTexture();
+      await useTexture(TextureReason.attach);
     }
     if (_lease == lease) await lease.future;
   }
 
-  Future<void> lost() => _serialize(_detach);
+  Future<void> lost() => _serialize(() {
+    if (attached) losses++;
+    return _detach();
+  });
 
   Future<void> _detach() async {
     final lease = _lease;
@@ -273,8 +293,9 @@ class AndroidTvSurface {
     lease.complete();
   }
 
-  Future<void> useTexture() => _serialize(() async {
+  Future<void> useTexture([TextureReason? reason]) => _serialize(() async {
     if (_texture || _closed) return;
+    textureReason = reason;
     final wasActive = active;
     await _detach();
     _texture = true;

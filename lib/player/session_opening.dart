@@ -12,11 +12,20 @@ final class _PlaybackScope extends RequestScope {
 
   Future<T> playbackInfo<T>(
     int? bitrate,
+    PlaybackDiagnostics diagnostic,
     Future<T> Function(RequestScope) request,
   ) async {
     check();
-    if (bitrate == null) return request(this);
-    final work = RequestScope();
+    if (bitrate == null) {
+      onResponseStatus = diagnostic.negotiationHeaders;
+      try {
+        return await request(this);
+      } finally {
+        onResponseStatus = null;
+      }
+    }
+    final work = RequestScope()
+      ..onResponseStatus = diagnostic.negotiationHeaders;
     final expired = Completer<T>();
     _expire = () {
       work.cancel();
@@ -69,6 +78,7 @@ extension _PlaybackOpening on PlaybackSession {
         play: appleTvPlayer!.playbackRequested,
       );
     }
+    _probe?.dispose();
     _leavePlayback();
     _generation++;
     _audioChoiceRevision++;
@@ -82,6 +92,10 @@ extension _PlaybackOpening on PlaybackSession {
 
   Future<void> _queueOpen(int generation, Future<void> Function() start) {
     if (closed || generation != _generation) return Future.value();
+    _probe?.dispose();
+    if (app.reports != null && _sameAccount) {
+      _probe = _PlaybackProbe(this, generation)..start();
+    }
     app.removeListener(_checkPlayingAccount);
     int? invalidatedAt;
     void checkAccount() {
@@ -138,6 +152,7 @@ extension _PlaybackOpening on PlaybackSession {
 
   Future<void> _restoreOpenTiming(bool Function() current) async {
     if (!current()) return;
+    _timing.enter(PlaybackPhase.restore);
     await _restoreRate();
     if (current()) await _restoreSubtitleDelay();
   }
@@ -200,13 +215,18 @@ extension _PlaybackOpening on PlaybackSession {
         plan.source == TraktSource.trakt &&
         app.trakt.isCurrent(plan);
     if (verify) _unverifiedTraktResume = true;
+    _diagnostic.resumeRequested = resume > Duration.zero;
+    final timing = _timing..enter(PlaybackPhase.open);
     await player.open(_playbackMedia(url, resume), play: play && !verify);
     work.check();
+    timing.openedPlayer();
     lastPosition = resume;
     if (!verify) return;
+    timing.enter(PlaybackPhase.resumeDuration);
     final duration = await _openingDuration(work);
     work.check();
     if (!_sameAccount) throw const Cancelled();
+    timing.enter(PlaybackPhase.resumeSeek);
     final measured = plan.measured(duration);
     if (measured != null && await _seekBeforePlay(measured, work)) {
       lastPosition = measured.position;

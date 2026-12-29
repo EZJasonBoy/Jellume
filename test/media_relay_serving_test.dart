@@ -8,6 +8,7 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/player/matroska_dolby_vision.dart';
 import 'package:jellume/player/media_relay.dart';
 import 'package:jellume/player/player_cache.dart';
+import 'package:jellume/player/relay_metrics.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 
 class _ConvertingTrack extends MatroskaDolbyVision {
@@ -88,6 +89,64 @@ void main() {
     },
   );
 
+  test(
+    'relay distinguishes waiting on media from forwarding it to the player',
+    () async {
+      var now = 50;
+      respond = (request) {
+        now += 1400;
+        request.response.add(List.filled(32, 42));
+      };
+      final metrics = RelayMetrics(() => now);
+      final relay = MediaRelay.local(
+        api,
+        source,
+        {},
+        metrics: metrics,
+        inspectRange: (_) => (bytes) {
+          now += 75;
+        },
+      );
+      addTearDown(relay.close);
+      final body = await http.get(
+        await relay.open(),
+        headers: {'Range': 'bytes=0-'},
+      );
+      expect(body.bodyBytes, List.filled(32, 42));
+      final sample = metrics.snapshot();
+      expect(sample['max_headers_wait_ms'], 1400);
+      expect(sample['range_ignored'], 1);
+      expect(sample['first_media_input_ms'], 1450);
+      expect(sample['first_media_output_ms'], 1525);
+      expect(sample['max_forward_ms'], 75);
+      expect(sample['last_relay_http'], 200);
+    },
+  );
+
+  test(
+    'upstream HTTP 200 can still result in a rejected HLS manifest',
+    () async {
+      respond = (request) => request.response.write('<html>private</html>');
+      final metrics = RelayMetrics(() => 0);
+      final relay = MediaRelay.local(
+        api,
+        source,
+        {},
+        metrics: metrics,
+        hls: true,
+      );
+      addTearDown(relay.close);
+      final response = await http.get(await relay.open());
+      expect(response.statusCode, 502);
+      final stats = metrics.snapshot();
+      expect(stats['last_http'], 200);
+      expect(stats['last_bad_relay_http'], 502);
+      expect(stats['relay_rejections'], 1);
+      expect(stats['last_error'], 'playlist');
+      expect(stats.toString(), isNot(contains('private')));
+    },
+  );
+
   test('HLS ignores playlist ranges and resumes on the same segment', () async {
     respond = (request) {
       final out = request.response;
@@ -115,9 +174,15 @@ void main() {
           fail('Unexpected route');
       }
     };
-    final relay = MediaRelay.local(api, source, {
-      'Container': 'mkv',
-    }, hls: true);
+    final clock = Stopwatch()..start();
+    final stats = RelayMetrics(() => clock.elapsedMilliseconds);
+    final relay = MediaRelay.local(
+      api,
+      source,
+      {'Container': 'mkv'},
+      hls: true,
+      metrics: stats,
+    );
     addTearDown(relay.close);
     final url = await relay.open();
     const range = {'Range': 'bytes=2-3'};
@@ -145,6 +210,16 @@ void main() {
       'GET /clip.ts bytes=2-3',
       'GET /clip.ts bytes=3-3',
     ]);
+    final fields = stats.snapshot();
+    expect(fields['head'], 2);
+    expect(fields['playlists'], 2);
+    expect(fields['segments'], 1);
+    expect(fields['range_retries'], 1);
+    expect(fields['range_requests'], 3);
+    expect(fields, contains('first_playlist_ready_ms'));
+    expect(fields, contains('first_media_input_ms'));
+    expect(fields, contains('first_media_output_ms'));
+    expect(fields.toString(), isNot(contains('private')));
   });
 
   test('independent HLS segments can finish in reverse order', () async {
@@ -161,18 +236,28 @@ void main() {
       }
       request.response.write(request.uri.path);
     };
-    final relay = MediaRelay.local(api, source, {}, hls: true);
+    var time = 0;
+    final stats = RelayMetrics(() => time);
+    final relay = MediaRelay.local(api, source, {}, hls: true, metrics: stats);
     addTearDown(relay.close);
     final url = await relay.open();
     final paths = (await http.read(url)).trim().split('\n');
     final first = http.get(url.resolve(paths[1]));
     try {
       await started.future.timeout(const Duration(seconds: 5));
+      time = 1500;
       expect(await http.read(url.resolve(paths[2])), '/second.ts');
+      expect(stats.snapshot()['oldest_step'], 'headers');
+      expect(stats.snapshot()['oldest_step_ms'], 1500);
+      expect(stats.snapshot()['peak_active'], 2);
+      time = 1800;
     } finally {
       release.complete();
     }
     expect((await first).body, '/first.ts');
+    expect(stats.snapshot()['max_headers_wait_ms'], 1800);
+    expect(stats.snapshot()['first_media_input_ms'], 1500);
+    expect(stats.snapshot()['max_input_gap_ms'], 0);
   });
 
   test(
@@ -364,6 +449,7 @@ void main() {
         source,
         {},
         dolbyVision: track,
+        metrics: RelayMetrics(() => 0),
         inspectRange: lateStatus == 500
             ? (_) => throw const FormatException()
             : null,
@@ -385,6 +471,8 @@ void main() {
         lateStatus == 403 ? 'HTTP-200' : 'stream-error',
       );
       expect(stale.statusCode, 502);
+      expect(relay.metrics!.snapshot()['last_http'], 200);
+      expect(relay.metrics!.snapshot()['http_errors'], 0);
     });
   }
 
