@@ -92,6 +92,7 @@ Future<Uint8List> readHttpBytes(
   String? body,
   RequestScope? scope,
   bool redirects = true,
+  MediaHttpApproval? approvedServer,
   MediaResourcePolicy? mediaResource,
   bool requireOk = false,
   bool apiRedirectErrors = false,
@@ -112,8 +113,8 @@ Future<Uint8List> readHttpBytes(
           target.userInfo.isNotEmpty) {
         throw FormatException(addressError);
       }
-      checkHttpPolicy(target);
       if (mediaResource != null) target = mediaResource.target(target);
+      checkHttpPolicy(target, approvedServer: approvedServer);
       final request =
           http.AbortableRequest(method, target, abortTrigger: abort.future)
             ..followRedirects = false

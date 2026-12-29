@@ -5,6 +5,7 @@ import '../l10n/strings.dart';
 import '../core/api.dart';
 import '../core/client_identity.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
 import '../core/state.dart';
 import 'components.dart';
 import 'disconnected_page.dart';
@@ -17,33 +18,46 @@ Future<Server?> selectSavedServer(
   AppState app,
   Server server,
 ) async {
-  if (server.blockedHttp) {
+  if (!app.servers.contains(server)) return null;
+  if (server.needsHttpConsent && !canConfirmMediaHttp(server.address)) {
     await ServerForm.show(context, existing: server);
     return null;
   }
   if (server.needsHttpConsent) {
     final revision = app.revision;
-    if (app.flag(networkSetting)) {
-      final origin = normalizeAddress(server.address).origin;
-      if (!await confirmHttp(context, origin) ||
-          revision != app.revision ||
-          !app.servers.contains(server)) {
-        return null;
-      }
-    }
-    final approved = server.approveHttp();
+    final previous = app.selectedServer?.id;
     try {
-      await app.saveServers([
-        for (final entry in app.servers) entry == server ? approved : entry,
-      ], expectedRevision: revision);
+      final approved = await app.confirmSavedHttp(
+        server,
+        (origin) => confirmHttp(context, origin),
+      );
+      if (!context.mounted || !app.servers.contains(server)) return null;
+      await app.restoreBackup(
+        [for (final entry in app.servers) entry == server ? approved : entry],
+        expectedRevision: revision,
+        selection: (previous: previous, next: server.id),
+      );
+      return approved;
+    } on Cancelled {
+      return null;
     } on FormatException {
       return null; // A concurrent edit superseded this confirmation.
     }
-    server = approved;
   }
   await app.select(server);
   return server;
 }
+
+String serverSubtitle(
+  BuildContext context,
+  Server server, {
+  bool showType = false,
+}) => [
+  if (server.isHttp)
+    context.tr(server.needsHttpConsent ? 'HTTP 待确认' : 'HTTP 未加密'),
+  if (showType) server.label,
+  if (server.userName.isNotEmpty) server.userName,
+].join(' · ');
 
 class ServersPage extends StatelessWidget {
   final void Function(Server) open;
@@ -104,7 +118,7 @@ class ServersPage extends StatelessWidget {
           subtitle: Padding(
             padding: EdgeInsets.only(top: tv ? 0 : 6),
             child: Text(
-              tv ? server.userName : '${server.label} · ${server.userName}',
+              serverSubtitle(context, server, showType: !tv),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -295,6 +309,27 @@ Future<void> serverMenu(
           ),
           if (server.protocol == 'emby')
             _StrmPlaybackSetting(app: app, server: server),
+          if (server.hasHttpException)
+            _serverAction(
+              context,
+              leading: const Icon(CupertinoIcons.lock_shield),
+              title: Text(context.tr('撤销 HTTP 授权')),
+              subtitle: Text(context.tr('下次连接时需要重新确认。')),
+              onTap: () async {
+                Navigator.pop(context);
+                if (!app.servers.contains(server)) return;
+                try {
+                  await app.saveServers([
+                    for (final entry in app.servers)
+                      if (entry == server) entry.revokeHttp() else entry,
+                  ]);
+                } on PersistenceError {
+                  // The app displays the storage error.
+                } on FormatException {
+                  // A concurrent edit superseded this connection.
+                }
+              },
+            ),
           _serverAction(
             context,
             leading: const Icon(CupertinoIcons.trash, color: Colors.red),
@@ -452,6 +487,7 @@ class _ServerFormState extends State<ServerForm> {
   late final address = TextEditingController(text: widget.existing?.address);
   late final username = TextEditingController(text: widget.existing?.userName);
   final password = TextEditingController();
+  final submitFocus = FocusNode();
   late String protocol = widget.existing?.protocol ?? 'jellyfin';
   bool busy = false, register = false, obscure = true;
   Object? error;
@@ -463,26 +499,14 @@ class _ServerFormState extends State<ServerForm> {
     address.dispose();
     username.dispose();
     password.dispose();
+    submitFocus.dispose();
     super.dispose();
   }
 
   Future<void> submit() async {
     if (!form.currentState!.validate() || busy) return;
     final target = address.text;
-    final endpoint = normalizeAddress(target);
     final app = AppScope.read(context);
-    if (endpoint.scheme == 'http' && app.flag(networkSetting)) {
-      final revision = app.revision;
-      if (!await confirmHttp(context, endpoint.origin) ||
-          !mounted ||
-          scope.cancelled ||
-          busy ||
-          address.text != target ||
-          app.revision != revision ||
-          ModalRoute.isCurrentOf(context) == false) {
-        return;
-      }
-    }
     setState(() {
       busy = true;
       error = null;
@@ -495,6 +519,11 @@ class _ServerFormState extends State<ServerForm> {
         username: username.text.trim(),
         password: password.text,
         scope: scope,
+        confirmHttp: (origin) async =>
+            await confirmHttp(context, origin) &&
+            mounted &&
+            address.text == target &&
+            ModalRoute.isCurrentOf(context) != false,
         existing: widget.existing,
         registerDevice: register || widget.loginAsNewDevice,
       );
@@ -502,9 +531,14 @@ class _ServerFormState extends State<ServerForm> {
     } catch (e) {
       if (mounted && !scope.cancelled) {
         setState(() {
-          error = e;
+          error = e is Cancelled ? null : e;
           busy = false;
         });
+        if (TvMode.of(context)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !busy) submitFocus.requestFocus();
+          });
+        }
       }
     }
   }
@@ -601,7 +635,7 @@ class _ServerFormState extends State<ServerForm> {
         ),
         validator: (s) {
           try {
-            normalizeAddress(s ?? '');
+            mediaServerAddress(s ?? '');
             return null;
           } on FormatException catch (e) {
             return context.tr(e.message);
@@ -678,8 +712,9 @@ class _ServerFormState extends State<ServerForm> {
   );
 
   Widget _submitButton() => FilledButton(
+    focusNode: submitFocus,
     onPressed: busy ? null : submit,
-    child: busy
+    child: busy && ModalRoute.isCurrentOf(context) != false
         ? const SizedBox(
             width: 20,
             height: 20,

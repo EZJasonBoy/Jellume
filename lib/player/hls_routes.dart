@@ -27,8 +27,9 @@ class HlsRoutes {
     HttpClientResponse response,
     Uri base,
     String prefix,
-    Uri Function(Uri) sanitize,
-  ) async {
+    Uri Function(Uri) sanitize, {
+    MediaHttpApproval? approvedServer,
+  }) async {
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in response.timeout(const Duration(seconds: 20))) {
       if (bytes.length + chunk.length > 4 * 1024 * 1024) {
@@ -48,7 +49,7 @@ class HlsRoutes {
         throw const FormatException();
       }
       final uri = sanitize(resolved);
-      checkHttpPolicy(uri);
+      checkHttpPolicy(uri, approvedServer: approvedServer);
       final lower = uri.path.toLowerCase();
       playlist = playlist || lower.endsWith('.m3u8') || lower.endsWith('.m3u');
       final route = (uri: uri, playlist: playlist);

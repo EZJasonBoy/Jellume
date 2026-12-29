@@ -16,8 +16,8 @@ const date = escape(config.termsUpdated);
 const privacyDate = escape(config.privacyUpdated);
 const traktNotice = 'Jellume uses Trakt but is not endorsed or certified by Trakt.';
 
-const connectionZh = '新版连接媒体服务器和 WebDAV 时，省略协议默认使用 HTTPS。加载外部媒体、字幕和弹幕时也会检查地址。公网 IP 和域名（包括解析到内网的域名）必须使用 HTTPS。只有直接填写局域网私有 IP 或本机回环 IP 时，才可明确选择 HTTP。AI 服务的限制更严格，只有通过本机回环 IP 连接且未配置 API 密钥时才可使用 HTTP。旧版的连接规则可能不同。';
-const connectionEn = 'Current versions default to HTTPS when you omit the scheme for a media server or WebDAV. Jellume also checks external media, subtitle and comment URLs. Public IP addresses and domain names require HTTPS, even if the name resolves to a private address. You may explicitly select HTTP only for a private LAN IP literal or a loopback IP literal. AI services require HTTPS unless the service runs on this device via a loopback IP literal and no API key is configured. Earlier versions may follow different rules.';
+const connectionZh = '省略协议时，媒体服务器和 WebDAV 默认使用 HTTPS。使用域名或公网 IP 的 Jellyfin 和 Emby 服务器只有在你明确填写 HTTP 地址并逐个确认后，才能通过 HTTP 连接。授权仅对本机保存的相应连接有效，恢复备份后需要重新确认。局域网私有 IP 或回环 IP 仍可明确选择 HTTP。WebDAV 和自定义弹幕服务仅允许这些 IP 地址使用 HTTP。AI 服务仅在使用本机回环 IP 且没有配置 API 密钥时允许 HTTP。旧版的连接规则可能不同。';
+const connectionEn = 'Media servers and WebDAV use HTTPS when you omit the scheme. For a Jellyfin or Emby hostname or public IP, HTTP requires entering an HTTP address and approving that connection on the device. Approvals apply only to the saved connection on this device and must be renewed after restoring a backup. Private LAN and loopback IP literals still support explicit HTTP. WebDAV and custom on-screen comment services allow HTTP only for those IP literals. AI services allow HTTP only on a loopback IP without an API key. Earlier versions may follow different rules.';
 
 const privacy = [
   ['谁处理你的数据', 'Who handles your data',

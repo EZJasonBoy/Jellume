@@ -29,6 +29,7 @@ class _DelayedLogin extends AppState {
     required String username,
     required String password,
     required RequestScope scope,
+    Future<bool> Function(String origin)? confirmHttp,
     Server? existing,
     bool registerDevice = false,
   }) {
@@ -377,13 +378,26 @@ void main() {
     expect(app.value('forwardSeconds'), 31);
   });
 
-  test('remote editing rejects blocked HTTP before any confirmation', () async {
+  test('only TV confirmation can approve public HTTP for media', () async {
     final state = await read();
     final server = objects(state['servers']).first;
     await expectLater(
       remote.handle('prepare', {
         ...server,
         'address': 'http://localhost',
+        'revision': state['revision'],
+        'password': 'synthetic',
+        'httpApproved': true,
+        'httpStatus': 'plain',
+      }),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(prompts, [httpWarning]);
+    prompts.clear();
+    await expectLater(
+      remote.handle('prepare', {
+        ...server,
+        'address': 'http://%31%32%37.0.0.1',
         'revision': state['revision'],
         'password': 'synthetic',
       }),
@@ -397,6 +411,89 @@ void main() {
       throwsFormatException,
     );
     expect(prompts, isEmpty);
+  });
+
+  test('the paired browser cannot authorize a restored server or reuse its approval', () async {
+    final other = Server.fromStorage({
+      ...fixtureServer.toJson(),
+      'id': 'imported',
+      'address': 'http://media.invalid:8096/proxy',
+    });
+    app.servers.add(other);
+    final state = await read();
+    final last = objects(state['servers']).last;
+    expect(last['httpStatus'], 'pending');
+    final data = {...unchanged(state), 'active': last['ref']};
+    await expectLater(
+      remote.handle('prepare', {
+        ...last,
+        'revision': state['revision'],
+        'test': true,
+        'httpApproved': true,
+      }),
+      throwsA(isA<Cancelled>()),
+    );
+    await expectLater(remote.handle('save', data), throwsA(isA<Cancelled>()));
+    expect(app.active, fixtureServer);
+    expect(prompts, [httpWarning, httpWarning]);
+    allow = true;
+    final saved = await remote.handle('save', data);
+    expect(app.active?.hasHttpException, isTrue);
+    expect(objects(saved['servers']).last['httpStatus'], 'plain');
+    expect(jsonEncode(saved), isNot(contains('httpApprovedFor')));
+    allow = false;
+    final edited = await remote.handle('prepare', {
+      ...objects(saved['servers']).last,
+      'revision': saved['revision'],
+      'name': 'Renamed',
+    });
+    expect(edited['httpStatus'], 'plain');
+    await expectLater(
+      remote.handle('prepare', {
+        ...edited,
+        'revision': saved['revision'],
+        'address': 'http://media.invalid:8097/proxy',
+        'password': 'synthetic',
+      }),
+      throwsA(isA<Cancelled>()),
+    );
+    expect(app.active?.address, other.address);
+  });
+
+  test('failed selection rolls back the local HTTP grant', () async {
+    final prefs = _SelectionFailure(app.preferences);
+    final state = AppState(prefs, supportsNetworkProxy: true);
+    addTearDown(state.dispose);
+    final restored = Server.fromStorage({
+      ...fixtureServer.toJson(),
+      'id': 'restored',
+      'address': 'http://media.invalid:8096/proxy',
+    });
+    await state.saveServers([fixtureServer, restored]);
+    await state.select(fixtureServer);
+    final config = service(state);
+    final snapshot = await config.handle('read', {});
+    allow = true;
+    prefs.onSelection = () {
+      prefs.onSelection = null;
+      throw Exception('selection failed');
+    };
+    await expectLater(
+      config.handle('save', {
+        ...unchanged(snapshot),
+        'active': objects(snapshot['servers']).last['ref'],
+      }),
+      throwsA(isA<PersistenceError>()),
+    );
+    expect(prompts, [httpWarning]);
+    final restarted = AppState(prefs.base, supportsNetworkProxy: true);
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    for (final check in [state, restarted]) {
+      expect(check.active?.id, fixtureServer.id);
+      expect(check.servers.last.needsHttpConsent, isTrue);
+    }
+    expect(await state.secure.read(key: 'backupRollback'), isNull);
   });
 
   test('HTTP sign-in and saved token probes respect the network warning setting', () async {

@@ -65,6 +65,8 @@ class RemoteEditor {
     'username': server.userName,
     'version': server.version,
     'imported': server.importedSession,
+    if (server.isHttp)
+      'httpStatus': server.needsHttpConsent ? 'pending' : 'plain',
   };
 
   String _publicAddress(String address) {
@@ -159,13 +161,13 @@ class RemoteEditor {
     if (!const ['emby', 'jellyfin'].contains(protocol)) {
       throw const FormatException('无效的配置项');
     }
-    final endpoint = normalizeAddress(address);
+    final endpoint = mediaServerAddress(address);
     final sameAddress =
         old != null &&
         old.protocol == protocol &&
         (old.address == endpoint.toString() ||
             old.address ==
-                normalizeAddress(address, stripWebPath: true).toString());
+                mediaServerAddress(address, stripWebPath: true).toString());
     final password = data['password'];
     final register = data['register'] == true;
     final login =
@@ -177,15 +179,13 @@ class RemoteEditor {
     if (login && (password is! String || password.length > 8192)) {
       throw const FormatException('请重新登录');
     }
-    if ((login || data['test'] == true) &&
-        endpoint.scheme == 'http' &&
-        app.flag(networkSetting)) {
-      if (!await confirm(httpWarning, [endpoint.origin])) {
-        throw const Cancelled();
-      }
+    Future<bool> approveHttp(String origin) async {
+      final allowed = await confirm(httpWarning, [origin]);
       scope.check();
       check(data);
+      return allowed;
     }
+
     final Server next;
     if (login) {
       next = await app.authenticateServer(
@@ -196,20 +196,25 @@ class RemoteEditor {
         password: password,
         scope: scope,
         existing: old,
+        confirmHttp: approveHttp,
         registerDevice: register || !sameAddress,
       );
     } else {
+      var saved = old;
       if (data['test'] == true) {
+        saved = await app.confirmSavedHttp(saved, approveHttp);
+        scope.check();
+        check(data);
         final failures = await checkRestoredSessions(
-          [old],
+          [saved],
           scope,
           identity: app.clientIdentity,
         );
         if (failures.isNotEmpty) throw failures.values.first;
       }
-      next = name.isEmpty || name == old.name
-          ? old
-          : Server.fromStorage({...old.toStorageJson(), 'name': name});
+      next = name.isEmpty || name == saved.name
+          ? saved
+          : Server.fromStorage({...saved.toStorageJson(), 'name': name});
     }
     scope.check();
     check(data);
@@ -290,15 +295,12 @@ class RemoteEditor {
     if (selected != null &&
         selected.needsHttpConsent &&
         !(selected.blockedHttp && selected.id == _active)) {
-      final origin = normalizeAddress(selected.address).origin;
-      if (app.flag(networkSetting)) {
-        if (!await confirm(httpWarning, [origin])) {
-          throw const Cancelled();
-        }
-        scope.check();
-        check(data);
-      }
-      next[next.indexOf(selected)] = selected.approveHttp();
+      next[next.indexOf(selected)] = await app.confirmSavedHttp(
+        selected,
+        (origin) => confirm(httpWarning, [origin]),
+      );
+      scope.check();
+      check(data);
     }
     final settings = preferences.apply(app.settings, edits);
     if (data.containsKey('proxy') && !app.supportsNetworkProxy) {

@@ -703,7 +703,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
             app,
             networkSetting,
             context.tr('HTTP 连接提醒'),
-            context.tr('开启后，使用未加密 HTTP 连接前会弹窗提醒'),
+            context.tr('开启后，使用 HTTP 前会提醒。媒体服务器使用域名或公网 IP 时，始终需要单独确认。'),
           ),
         ]),
         if (TvMode.isTelevision(context) && app.supportsNetworkProxy)

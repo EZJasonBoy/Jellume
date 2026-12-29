@@ -10,6 +10,7 @@ import 'badge_pack.dart';
 import 'client_identity.dart';
 import 'error_reports.dart';
 import 'models.dart';
+import 'network_policy.dart';
 import 'network_proxy.dart';
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
@@ -126,7 +127,7 @@ class AppState extends ChangeNotifier {
       servers.where((s) => s.id == activeId).firstOrNull ?? servers.firstOrNull;
   Server? get active {
     final server = selectedServer;
-    if (server == null || server.needsHttpConsent || server.blockedHttp) {
+    if (server == null || server.needsHttpConsent) {
       return null;
     }
     return server;
@@ -654,13 +655,51 @@ class AppState extends ChangeNotifier {
     final previous = active;
     final retained = Set<Server>.identity()..addAll(next);
     for (final old in servers) {
-      if (!retained.contains(old)) _apis.remove(old)?.close();
+      if (!retained.contains(old)) {
+        old.httpApproval?.revoke();
+        _apis.remove(old)?.close();
+      }
     }
     servers = next;
     if (selection != null) activeId = selection.next;
     if (!identical(previous, active)) trakt.select();
     revision++;
     if (!_disposed) notifyListeners();
+  }
+
+  /// Only a prompt on this device can authorize a new HTTP exception. Never
+  /// take consent from a setting, a paired browser or a backup record.
+  Future<void> _confirmMediaHttp(
+    Uri endpoint,
+    Future<bool> Function(String origin)? confirm, {
+    bool approved = false,
+  }) async {
+    if (endpoint.scheme != 'http' ||
+        (!flag(networkSetting) &&
+            (approved || isAllowedHttpHost(endpoint.host)))) {
+      return;
+    }
+    if (confirm == null) throw const FormatException(mediaHttpConsentMessage);
+    final before = revision;
+    final selected = selectedServer;
+    if (!await confirm(endpoint.origin) ||
+        _disposed ||
+        before != revision ||
+        selected != selectedServer) {
+      throw const Cancelled();
+    }
+  }
+
+  Future<Server> confirmSavedHttp(
+    Server server,
+    Future<bool> Function(String origin) confirm,
+  ) async {
+    await _confirmMediaHttp(
+      mediaServerAddress(server.address),
+      confirm,
+      approved: server.hasHttpException,
+    );
+    return server.needsHttpConsent ? server.approveHttp() : server;
   }
 
   Future<Server> connect({
@@ -670,10 +709,12 @@ class AppState extends ChangeNotifier {
     required String username,
     required String password,
     required RequestScope scope,
+    Future<bool> Function(String origin)? confirmHttp,
     Server? existing,
     bool registerDevice = false,
   }) async {
     final baseRevision = revision;
+    final previous = selectedServer?.id;
     final server = await authenticateServer(
       name: name,
       address: address,
@@ -681,6 +722,7 @@ class AppState extends ChangeNotifier {
       username: username,
       password: password,
       scope: scope,
+      confirmHttp: confirmHttp,
       existing: existing,
       registerDevice: registerDevice,
     );
@@ -692,11 +734,22 @@ class AppState extends ChangeNotifier {
     } else {
       next[index] = server;
     }
-    await saveServers(
-      next,
-      expectedRevision: existing != null ? baseRevision : null,
-    );
-    await select(server);
+    if (server.hasHttpException) {
+      // Commit the grant and the selection together. A cancelled or superseded
+      // login must not leave a newly approved account on this device.
+      await restoreBackup(
+        next,
+        expectedRevision: baseRevision,
+        selection: (previous: previous, next: server.id),
+        scope: scope,
+      );
+    } else {
+      await saveServers(
+        next,
+        expectedRevision: existing != null ? baseRevision : null,
+      );
+      await select(server);
+    }
     return server;
   }
 
@@ -708,19 +761,26 @@ class AppState extends ChangeNotifier {
     required String username,
     required String password,
     required RequestScope scope,
+    Future<bool> Function(String origin)? confirmHttp,
     Server? existing,
     bool registerDevice = false,
   }) async {
     scope.check();
-    final entry = normalizeAddress(address).toString();
-    final mediaEntry = normalizeAddress(address, stripWebPath: true).toString();
+    final endpoint = mediaServerAddress(address);
+    await _confirmMediaHttp(endpoint, confirmHttp);
+    scope.check();
+    final entry = endpoint.toString();
+    final mediaEntry = mediaServerAddress(
+      address,
+      stripWebPath: true,
+    ).toString();
     final sameEntry =
         existing != null &&
         (existing.address == entry || existing.address == mediaEntry) &&
         existing.protocol == protocol;
     final normalized = sameEntry
         ? existing.address
-        : normalizeAddress(
+        : mediaServerAddress(
             address,
             newProtocol: protocol,
             stripWebPath: true,
@@ -733,6 +793,8 @@ class AppState extends ChangeNotifier {
         ? await _embyDeviceId(normalized, username, existing?.deviceId, scope)
         : const Uuid().v4();
     scope.check();
+    Server withConsent(Server server) =>
+        server.blockedHttp ? server.approveHttp() : server;
     final draft = Server(
       id: existing?.id ?? const Uuid().v4(),
       name: name,
@@ -745,7 +807,7 @@ class AppState extends ChangeNotifier {
       deviceId: deviceId,
       clientName: existing?.clientName ?? '',
     );
-    final api = _createApi(draft);
+    final api = _createApi(withConsent(draft));
     final result = await api
         .login(username, password, scope)
         .whenComplete(api.close);
@@ -757,7 +819,7 @@ class AppState extends ChangeNotifier {
       'userName': string(user['Name']).trim().isEmpty ? username : user['Name'],
       'token': result['AccessToken'],
     });
-    final metadata = _createApi(authenticated);
+    final metadata = _createApi(withConsent(authenticated));
     var info = <String, dynamic>{};
     try {
       info = object(await metadata.get('/System/Info/Public', scope: scope));
@@ -769,21 +831,23 @@ class AppState extends ChangeNotifier {
       metadata.close();
     }
     scope.check();
-    return Server(
-      id: draft.id,
-      name: name.trim().isEmpty
-          ? string(info['ServerName'], Uri.parse(normalized).host)
-          : name.trim(),
-      address: normalized,
-      protocol: protocol,
-      userId: string(user['Id']),
-      userName: authenticated.userName,
-      token: string(result['AccessToken']),
-      deviceId: draft.deviceId,
-      authorizationOnly: draft.authorizationOnly,
-      clientName: draft.clientName,
-      version: string(info['Version']),
-      remoteServerId: string(info['Id'], string(result['ServerId'])),
+    return withConsent(
+      Server(
+        id: draft.id,
+        name: name.trim().isEmpty
+            ? string(info['ServerName'], Uri.parse(normalized).host)
+            : name.trim(),
+        address: normalized,
+        protocol: protocol,
+        userId: string(user['Id']),
+        userName: authenticated.userName,
+        token: string(result['AccessToken']),
+        deviceId: draft.deviceId,
+        authorizationOnly: draft.authorizationOnly,
+        clientName: draft.clientName,
+        version: string(info['Version']),
+        remoteServerId: string(info['Id'], string(result['ServerId'])),
+      ),
     );
   }
 

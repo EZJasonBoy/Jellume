@@ -640,6 +640,7 @@ class Artwork extends StatelessWidget {
           url!,
           account: account,
           headers: source?.resourceHeaders(Uri.parse(url!)) ?? const {},
+          approvedServer: source?.approvedHttpServer,
         );
         final decoded = size.isFinite && !size.isEmpty
             ? ArtworkImage(

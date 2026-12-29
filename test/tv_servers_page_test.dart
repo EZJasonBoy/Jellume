@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/models.dart';
-import 'package:jellume/core/network_policy.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/servers.dart';
 import 'package:jellume/ui/tv_mode.dart';
@@ -12,7 +11,94 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/fixture_api.dart';
 
 void main() {
-  testWidgets('blocked legacy server opens the editor without an HTTP override', (tester) async {
+  for (final apple in [false, true]) {
+    testWidgets(
+      'TV remote confirms and revokes one HTTP exception (Apple $apple)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        FlutterSecureStorage.setMockInitialValues({});
+        final app = FixtureApp(
+          await SharedPreferences.getInstance(),
+          FixtureApi(),
+        );
+        addTearDown(app.dispose);
+        app.servers = [
+          for (final id in ['first', 'second'])
+            Server.fromStorage({
+              ...fixtureServer.toJson(),
+              'id': id,
+              'address': 'http://example.invalid:8096/private',
+              'httpApproved': true,
+            }),
+        ];
+        final opened = <Server>[];
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: TvMode(
+              enabled: true,
+              appleTv: apple,
+              child: MaterialApp(
+                theme: tvTheme(ThemeData()),
+                home: Scaffold(body: ServersPage(open: opened.add)),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final select = apple
+            ? LogicalKeyboardKey.enter
+            : LogicalKeyboardKey.select;
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key, platform: apple ? 'ios' : 'android');
+          await tester.pumpAndSettle();
+        }
+
+        final initial = FocusManager.instance.primaryFocus;
+        expect(find.textContaining('HTTP 待确认'), findsNWidgets(2));
+        await press(select);
+        expect(
+          find.textContaining('http://example.invalid:8096'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('/private'), findsNothing);
+        await press(select);
+        expect(app.active, isNull);
+        expect(opened, isEmpty);
+        expect(FocusManager.instance.primaryFocus, initial);
+        await press(select);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(app.active, isNull);
+        expect(FocusManager.instance.primaryFocus, initial);
+        await press(select);
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(select);
+        expect(opened.single, app.active);
+        expect(app.active!.hasHttpException, isTrue);
+        expect(app.servers.last.needsHttpConsent, isTrue);
+        expect(find.textContaining('HTTP 未加密'), findsOneWidget);
+        await press(select);
+        expect(opened, hasLength(2));
+        await press(LogicalKeyboardKey.arrowRight);
+        final trigger = FocusManager.instance.primaryFocus;
+        await press(select);
+        expect(find.text('撤销 HTTP 授权'), findsOneWidget);
+        await press(LogicalKeyboardKey.arrowDown);
+        await press(select);
+        expect(app.active, isNull);
+        expect(app.servers.first.token, fixtureServer.token);
+        expect(FocusManager.instance.primaryFocus, trigger);
+        await press(LogicalKeyboardKey.arrowLeft);
+        await press(select);
+        expect(find.text('继续使用 HTTP'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('malformed legacy HTTP address can only be edited', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     final app = FixtureApp(await SharedPreferences.getInstance(), FixtureApi());
@@ -20,8 +106,7 @@ void main() {
     app.servers = [
       Server.fromStorage({
         ...fixtureServer.toJson(),
-        'address': 'http://example.invalid:8096/private',
-        'httpApproved': true,
+        'address': 'http://%31%30.0.0.1:8096/private',
       }),
     ];
     await tester.pumpWidget(
@@ -40,12 +125,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: 'android');
     await tester.pumpAndSettle();
     expect(find.byType(ServerForm), findsOneWidget);
-    expect(find.text(httpPolicyMessage), findsOneWidget);
+    expect(find.textContaining('请输入有效的 HTTP'), findsOneWidget);
     expect(find.text('继续使用 HTTP'), findsNothing);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     expect(app.active, isNull);
-    expect(app.servers.single.token, fixtureServer.token);
   });
 
   testWidgets('legacy HTTP respects network warning setting with the remote', (

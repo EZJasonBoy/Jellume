@@ -196,7 +196,7 @@ function backup(ui) {
           : result.proxyEnabled === null
             ? hint('此备份不含代理设置，将保留本机配置。')
             : hint(result.proxyEnabled ? '将恢复代理设置并开启代理。' : '将恢复代理设置并关闭代理。'),
-        result.blockedHttp && hint('受限的 HTTP 连接会保留为离线配置。请在服务器列表中编辑地址，改用 HTTPS。'),
+        result.blockedHttp && hint('HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。'),
         hint('配置包含登录令牌和应用设置，以加密形式保存。'),
       );
       if (!(await confirmAction(upload ? '确认上传？' : '确认恢复？', body))) return;

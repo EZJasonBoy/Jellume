@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'http_transport.dart';
+import 'network_policy.dart';
 import 'network_proxy.dart';
 
 /// Disposable image bytes only. Neither URLs nor account credentials are saved
@@ -179,6 +180,7 @@ class ArtworkCache {
     String key, {
     int? generation,
     Map<String, String> headers = const {},
+    MediaHttpApproval? approvedServer,
   }) async {
     final requestGeneration = generation ?? _generation;
     if (requestGeneration != _generation) {
@@ -224,12 +226,13 @@ class ArtworkCache {
             key,
             requestGeneration,
             headers,
+            approvedServer,
           ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
         );
       }
       return cached;
     }
-    return _download(url, key, requestGeneration, headers);
+    return _download(url, key, requestGeneration, headers, approvedServer);
   }
 
   Future<Uint8List> _download(
@@ -237,12 +240,15 @@ class ArtworkCache {
     String key,
     int generation,
     Map<String, String> headers,
+    MediaHttpApproval? approvedServer,
   ) {
     final pendingKey = '$generation/$key';
     return _pending.putIfAbsent(pendingKey, () {
-      return _fetch(url, key, generation, headers).whenComplete(() {
-        _pending.remove(pendingKey);
-      });
+      return _fetch(url, key, generation, headers, approvedServer).whenComplete(
+        () {
+          _pending.remove(pendingKey);
+        },
+      );
     });
   }
 
@@ -251,6 +257,7 @@ class ArtworkCache {
     String key,
     int generation,
     Map<String, String> headers,
+    MediaHttpApproval? approvedServer,
   ) async {
     if (_waiting.length >= 256) throw const FormatException('Image queue full');
     if (_active >= 4) {
@@ -265,6 +272,7 @@ class ArtworkCache {
       final bytes = await readHttpBytes(
         _client ??= clientFactory(),
         Uri.parse(url),
+        approvedServer: approvedServer,
         limit: maxImageBytes,
         sizeError: 'Image too large',
         addressError: 'Unsafe image redirect',
