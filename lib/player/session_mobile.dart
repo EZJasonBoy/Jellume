@@ -90,6 +90,10 @@ extension _MobilePlayback on PlaybackSession {
       );
       if (!current()) return;
       final resume = request.position ?? _initialPosition(media.source);
+      if (await _tryExternalPlayback(api, media, resume, generation)) {
+        return;
+      }
+      if (!current()) return;
       final url = await _prepareMobileMedia(
         scope,
         generation,
@@ -720,5 +724,107 @@ extension _MobilePlayback on PlaybackSession {
     }
     await applyPlayerCachePlan(player, lease.plan);
     return _isCurrentOpen(generation);
+  }
+
+  /// Hands a Dolby Vision source to an external player when the user opted
+  /// in. Returns true when external playback handled the item (the page
+  /// then exits); false keeps the built-in mpv path, including after a
+  /// failed launch so playback never dead-ends.
+  Future<bool> _tryExternalPlayback(
+    MediaApi api,
+    ({Json source, Uri uri}) media,
+    Duration resume,
+    int generation,
+  ) async {
+    if (!externalPlayerSupported ||
+        !app.flag(externalPlayerSetting) ||
+        transcode ||
+        item.data['MediaType'] == 'Audio' ||
+        !isDolbyVisionSource(media.source)) {
+      return false;
+    }
+    bool current() => _isCurrentOpen(generation);
+    final subtitles = externalSubtitles(
+      api.serverSubtitles(
+        item.id,
+        media.source,
+        rule: app.text('externalSubtitleRule'),
+        itemPath: string(item.data['Path']),
+      ),
+      preferredLanguage: app.text('preferredSubtitleLanguage'),
+    );
+    final selectedSubtitle = subtitles
+        .where((subtitle) => subtitle.enabled)
+        .firstOrNull;
+    Json body(Duration position, {required bool paused}) => {
+      'ItemId': item.id,
+      'MediaSourceId': media.source['Id'],
+      'PlaySessionId': playSessionId,
+      'PositionTicks': position.inMicroseconds * 10,
+      'IsPaused': paused,
+      'CanSeek': true,
+      'PlayMethod': 'DirectPlay',
+      'AudioStreamIndex': null,
+      'SubtitleStreamIndex': selectedSubtitle?.streamIndex ?? -1,
+    };
+    lastPosition = resume;
+    _reporter = PlaybackReporter(api, recovery: ProgressRecovery(app))
+      ..start(() => body(resume, paused: false));
+    // No periodic progress while another app owns playback; the returned
+    // position is reported once, on close.
+    _reporter?.pauseTimer();
+    _startTrakt();
+    final ExternalPlaybackResult result;
+    try {
+      result = await launchExternalPlayer(
+        uri: media.uri,
+        title: item.localizedDisplayTitle(strings),
+        resume: resume,
+        headers: api.resourceHeaders(media.uri),
+        subtitles: subtitles,
+      );
+    } on ExternalPlayerUnavailable {
+      await _finishReport(body(resume, paused: true), false);
+      if (current()) {
+        externalPlayerNotice = '未找到外部播放器，已改用内置播放器';
+        externalPlayerNoticeRevision++;
+        _notifyPlaybackChanged();
+      }
+      return false;
+    } catch (_) {
+      await _finishReport(body(resume, paused: true), false);
+      if (current()) {
+        externalPlayerNotice = '外部播放器打开失败，已改用内置播放器';
+        externalPlayerNoticeRevision++;
+        _notifyPlaybackChanged();
+      }
+      return false;
+    }
+    final sourceTicks = number(media.source['RunTimeTicks']).toInt();
+    final duration =
+        result.duration ??
+        (sourceTicks > 0
+            ? Duration(microseconds: sourceTicks ~/ 10)
+            : item.duration);
+    final position = result.position;
+    if (position != null) {
+      lastPosition = duration > Duration.zero && position > duration
+          ? duration
+          : position;
+      hasValidPosition = true;
+      _lastDuration = duration;
+      _retiredHistory = (
+        position: lastPosition,
+        duration: duration,
+        completed: result.completed,
+      );
+      _trakt?.update(lastPosition, duration, playing: false);
+    }
+    await _finishReport(body(position ?? resume, paused: true), false);
+    if (!current()) return true;
+    loading = false;
+    externalPlaybackFinished = true;
+    _notifyPlaybackChanged();
+    return true;
   }
 }
