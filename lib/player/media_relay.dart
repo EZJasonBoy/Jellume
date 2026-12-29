@@ -321,6 +321,11 @@ class MediaRelay {
         (connection, range) =>
             _openMedia(request, range, cacheClient: connection),
         mime,
+        onOutput: request.timing?.output,
+      );
+      request.timing?.cache(
+        served: served != null,
+        continuation: served != null && served.cursor < served.stop,
       );
       if (served == null) {
         await _serveUpstream(request);
@@ -331,6 +336,7 @@ class MediaRelay {
           request.out,
           served,
           (range) => _openMedia(request, range),
+          onOutput: request.timing?.output,
         );
       }
       if (!firstRead.isCompleted) firstRead.complete();
@@ -382,7 +388,8 @@ class MediaRelay {
 
     final limit = _writeHeaders(request, response, readAhead);
     if (request.isGet) {
-      await out.addStream(_mediaBody(request, response, limit: limit));
+      final body = _mediaBody(request, response, limit: limit);
+      await out.addStream(request.timing?.watchOutput(body) ?? body);
     }
   }
 
@@ -656,10 +663,20 @@ class MediaRelay {
       final response = await request.close().timeout(
         const Duration(seconds: 25),
       );
-      timing?.headers(response.statusCode, range: range != null);
+      timing?.headers(
+        response.statusCode,
+        range: range != null,
+        contentType:
+            response.headers[HttpHeaders.contentTypeHeader]?.firstOrNull,
+      );
       if (!_followRedirects ||
           hop >= _maxRedirects ||
           !_redirectCodes.contains(response.statusCode)) {
+        if (_followRedirects &&
+            hop >= _maxRedirects &&
+            _redirectCodes.contains(response.statusCode)) {
+          timing?.rejectedRedirect(limit: true);
+        }
         if (timing != null &&
             method == 'GET' &&
             timing.step == RelayStep.body &&
@@ -691,6 +708,7 @@ class MediaRelay {
           !{'http', 'https'}.contains(next.scheme) ||
           next.host.isEmpty ||
           next.userInfo.isNotEmpty) {
+        timing?.rejectedRedirect(limit: false);
         return MediaResponse(response, target);
       }
       timing?.redirect(next.origin != target.origin);

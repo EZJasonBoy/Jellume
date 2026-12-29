@@ -9,6 +9,7 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/player/apple_tv_player.dart';
 import 'package:jellume/player/media_relay.dart';
 import 'package:jellume/player/playback_fields.dart';
+import 'package:jellume/player/relay_metrics.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -127,11 +128,14 @@ void main() {
     );
     final cache = await TvDiskCache.prepare(512, 96);
     expect(cache, isNotNull);
+    final clock = Stopwatch()..start();
+    final metrics = RelayMetrics(() => clock.elapsedMilliseconds);
     final relay = MediaRelay.local(
       api,
       Uri.parse('$address/fixture/truehd/sample.mkv'),
       {'Container': 'mkv'},
       cache: cache,
+      metrics: metrics,
     );
     addTearDown(relay.close);
     final url = await relay.open();
@@ -148,6 +152,11 @@ void main() {
     await player.setSubtitleDelay(const Duration(milliseconds: 100));
     await player.setSubtitleDelay(Duration.zero);
     expect(cache!.storedBytes, greaterThan(0));
+    expect(metrics.bytes.output, greaterThan(0));
+    final fields = metrics.snapshot();
+    expect(fields, contains('first_media_output_ms'));
+    expect(fields, contains('first_media_input_ms'));
+    expect(fields.toString(), isNot(contains('127.0.0.1')));
     expect(player.localAudioTracks.keys, containsAll([1, 2]));
     await player.setAudioTrack(player.localAudioTracks[1]!);
     // A platform view uses logical screen coordinates, independent of the

@@ -6,6 +6,16 @@ import 'tvos_media_compatibility.dart';
 export 'tvos_media_compatibility.dart'
     show TvPlaybackStage, tvAudioLanguage, tvSupportsNativeAudio;
 
+enum TvTranscodeRejection {
+  playlist,
+  audioSelection,
+  subtitleBurnIn,
+  audioCodec,
+  videoCodec,
+  segment,
+  streamCopy,
+}
+
 class TvPlaybackPlan {
   final Json source;
   final String playSessionId;
@@ -42,6 +52,8 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
   Json? knownSource,
   Json? capabilities,
   Future<void> Function(String playSessionId)? onDiscardEncoding,
+  void Function(Json response, String? selectedId)? onPlaybackInfo,
+  void Function(TvTranscodeRejection reason)? onTranscodeRejection,
 }) async {
   final caps = TvDecoderCapabilities(capabilities);
   TvMediaCompatibility inspect(Json raw) => TvMediaCompatibility(
@@ -74,6 +86,7 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
       scope: scope,
     ),
   );
+  if (!scope.cancelled) onPlaybackInfo?.call(result, id.isEmpty ? null : id);
   final sessionId = string(result['PlaySessionId']);
   TvMediaCompatibility selectMedia() {
     scope.check();
@@ -105,7 +118,9 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
   final hasSessionId = sessionId.trim().isNotEmpty;
   try {
     final media = selectMedia();
-    final plan = hasSessionId ? _fixedBitratePlan(api, media, sessionId) : null;
+    final plan = hasSessionId
+        ? _fixedBitratePlan(api, media, sessionId, onTranscodeRejection)
+        : null;
     if (plan != null) return plan;
     throw const FormatException('服务器无法提供所选码率，请检查转码权限');
   } catch (_) {
@@ -118,12 +133,20 @@ TvPlaybackPlan? _fixedBitratePlan(
   MediaApi api,
   TvMediaCompatibility media,
   String sessionId,
+  void Function(TvTranscodeRejection reason)? onRejected,
 ) {
+  TvPlaybackPlan? reject(TvTranscodeRejection reason) {
+    onRejected?.call(reason);
+    return null;
+  }
+
   final source = media.raw;
   final address = string(source['TranscodingUrl']);
   if (source['SupportsTranscoding'] != true || address.isEmpty) return null;
   final uri = api.resolveMedia(address);
-  if (!uri.path.toLowerCase().endsWith('.m3u8')) return null;
+  if (!uri.path.toLowerCase().endsWith('.m3u8')) {
+    return reject(TvTranscodeRejection.playlist);
+  }
   final query = {
     for (final kv in uri.queryParameters.entries)
       kv.key.toLowerCase(): kv.value.toLowerCase(),
@@ -134,29 +157,39 @@ TvPlaybackPlan? _fixedBitratePlan(
   if (media.audioIndex != null &&
       media.audioIndex != audio &&
       !(audio == null && media.audio.length == 1)) {
-    return null;
+    return reject(TvTranscodeRejection.audioSelection);
   }
   // Jellyfin 10.11 emits SubtitleMethod=Encode even when there is no
   // subtitle stream selected. Only a nonnegative index requests burn-in.
   final burnIndex = int.tryParse(query['subtitlestreamindex'] ?? '') ?? -1;
-  if (query['subtitlemethod'] == 'encode' && burnIndex >= 0) return null;
+  if (query['subtitlemethod'] == 'encode' && burnIndex >= 0) {
+    return reject(TvTranscodeRejection.subtitleBurnIn);
+  }
 
   final audioCodecs = query['audiocodec']?.split(',') ?? const <String>[];
-  if (!media.acceptsOutputAudio(audioCodecs)) return null;
+  if (!media.acceptsOutputAudio(audioCodecs)) {
+    return reject(TvTranscodeRejection.audioCodec);
+  }
   final codecs = (query['videocodec'] ?? '').split(',');
   final segment =
       query['segmentcontainer'] ??
       string(source['TranscodingContainer']).toLowerCase();
   final allowedCodecs = {'h264', if (media.caps.hevc) 'hevc'};
-  if (!codecs.every(allowedCodecs.contains)) return null;
+  if (!codecs.every(allowedCodecs.contains)) {
+    return reject(TvTranscodeRejection.videoCodec);
+  }
   final mpegTsAvc =
       segment == 'ts' && codecs.length == 1 && codecs.single == 'h264';
-  if (segment != 'mp4' && segment != 'fmp4' && !mpegTsAvc) return null;
+  if (segment != 'mp4' && segment != 'fmp4' && !mpegTsAvc) {
+    return reject(TvTranscodeRejection.segment);
+  }
 
   final copyOff =
       query['allowvideostreamcopy'] == 'false' ||
       query['enableautostreamcopy'] == 'false';
-  if (!copyOff && codecs.contains(media.videoCodec)) return null;
+  if (!copyOff && codecs.contains(media.videoCodec)) {
+    return reject(TvTranscodeRejection.streamCopy);
+  }
   return TvPlaybackPlan._(
     source,
     sessionId,

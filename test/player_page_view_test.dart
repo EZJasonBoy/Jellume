@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellume/core/api.dart';
+import 'package:jellume/core/error_reports.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/gesture_surface.dart';
 import 'package:jellume/player/next_episode_card.dart';
@@ -23,9 +25,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/fixture_api.dart';
 
 class _ViewApi extends FixtureApi {
+  Object? itemFailure;
+
   @override
-  Future<MediaItem> item(String id, RequestScope scope) async =>
-      MediaItem({'Id': id, 'Type': 'Episode', 'SeriesId': 'show'});
+  Future<MediaItem> item(String id, RequestScope scope) async {
+    if (itemFailure case final error?) throw error;
+    return MediaItem({'Id': id, 'Type': 'Episode', 'SeriesId': 'show'});
+  }
 
   @override
   Future<String> request(
@@ -51,13 +57,19 @@ Future<PlaybackSession> _mount(
   WidgetTester tester, {
   bool tv = false,
   int episodeIndex = 0,
+  _ViewApi? api,
+  ErrorReports? reports,
   Size size = const Size(960, 540),
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
   SharedPreferences.setMockInitialValues({});
-  final app = FixtureApp(await SharedPreferences.getInstance(), _ViewApi());
+  final app = FixtureApp(
+    await SharedPreferences.getInstance(),
+    api ?? _ViewApi(),
+    reports: reports,
+  );
   addTearDown(app.dispose);
   app.settings.addAll({
     'autoHideControlsSeconds': 0,
@@ -106,6 +118,13 @@ Future<PlaybackSession> _mount(
     ),
   );
   await tester.pump();
+  if (reports != null) {
+    await tester.pumpAndSettle();
+    if (find.text('不发送').evaluate().isNotEmpty) {
+      await tester.tap(find.text('不发送'));
+      await tester.pumpAndSettle();
+    }
+  }
   final video = tester.widget<ExcludeFocus>(_video);
   final session = (video.key! as ObjectKey).value! as PlaybackSession;
   expect(session.error, isFormatException);
@@ -152,6 +171,44 @@ Future<void> _replaceServer(
 }
 
 void main() {
+  testWidgets(
+    'failed episode lookup has its own opt-in preview and cancellation stays silent',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('episode-test-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final api = _ViewApi();
+      final reports = ErrorReports(
+        dsn: 'https://public@errors.invalid/1',
+        cache: dir,
+        device: 'tvOS',
+      );
+      final old = await _mount(tester, api: api, reports: reports);
+      api.itemFailure = const ApiException(404);
+      tester.widget<PlaybackTransportControls>(_transport).onNext!();
+      await tester.pumpAndSettle();
+      expect(old.closed, isFalse);
+      await tester.tap(find.text('查看报告'));
+      await tester.pumpAndSettle();
+      final preview = tester
+          .widget<Text>(find.textContaining('"event_id"'))
+          .data!;
+      expect(preview, contains('"phase": "episodeLookup"'));
+      expect(preview, contains('"http": "404"'));
+      expect(preview, isNot(contains('episode-')));
+      expect(preview, isNot(contains('player_state')));
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('不发送'));
+      await tester.pumpAndSettle();
+      api.itemFailure = const Cancelled();
+      tester.widget<PlaybackTransportControls>(_transport).onNext!();
+      await tester.pumpAndSettle();
+      expect(find.text('发送报告'), findsNothing);
+      expect(old.closed, isFalse);
+      expect(dir.listSync(recursive: true).whereType<File>(), isEmpty);
+    },
+  );
+
   testWidgets(
     'renaming a server keeps the player, rotating the login closes it',
     (tester) async {

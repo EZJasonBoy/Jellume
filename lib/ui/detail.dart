@@ -15,11 +15,13 @@ import '../core/pagination.dart';
 import '../core/presentation.dart';
 import '../core/state.dart';
 import '../player/player_page.dart';
+import '../player/playback_diagnostics.dart';
 import '../player/playback_timing.dart';
 import '../sync/trakt_coordinator.dart';
 import 'browse.dart';
 import 'detail_episodes.dart';
 import 'page_visibility.dart';
+import 'report_dialog.dart';
 import 'components.dart';
 import 'theme.dart';
 import 'trakt_resume.dart';
@@ -276,6 +278,29 @@ class _DetailPageState extends State<DetailPage>
         plan = selected.plan;
         restart = selected.restart;
       } on Cancelled {
+        return;
+      } catch (error, stack) {
+        if (!mounted ||
+            _activeLogin(work) == null ||
+            ModalRoute.isCurrentOf(context) != true) {
+          return;
+        }
+        toast(context, readableError(error, context.strings));
+        if (app.reports case final reports?) {
+          final report = preparation?.failureReport(
+            reports.device,
+            error,
+            stack,
+          );
+          if (report != null) {
+            await requestReport(
+              context,
+              reports,
+              report,
+              isValid: () => mounted && _activeLogin(work) != null,
+            );
+          }
+        }
         return;
       } finally {
         if (mounted) setState(() => _preparing = false);

@@ -21,12 +21,20 @@ import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  if (isAppleTv) {
+    // The simulator can enable platform semantics after testWidgets has
+    // counted its initial handles. Keep semantics on for the entire test
+    // so that Flutter still detects any handles leaked by the application.
+    setUpAll(() => binding.platformDispatcher.semanticsEnabledTestValue = true);
+    tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  }
 
   testWidgets('rejected negotiation and failed playback each ask once', (
     tester,
   ) async {
     final apple = isAppleTv;
+    if (apple) expect(binding.semanticsEnabled, isTrue);
     final television = apple || await TvMode.detectAndroidTv();
     if (!apple) MediaKit.ensureInitialized();
     if (!television || apple) await Glass.initialize();
@@ -53,6 +61,7 @@ void main() {
       ],
     };
     var negotiate = false;
+    var rejectVersion = false, invalidJson = false, loginPage = false;
     var mediaRequests = 0;
     host.listen((request) async {
       await request.drain<void>();
@@ -60,6 +69,18 @@ void main() {
       if (path.endsWith('/PlaybackInfo')) {
         if (!negotiate) {
           request.response.statusCode = HttpStatus.forbidden;
+        } else if (invalidJson) {
+          request.response.headers.contentType = ContentType.html;
+          request.response.write('<html>private-sign-in</html>');
+        } else if (rejectVersion) {
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'ErrorCode': 'NoCompatibleStream',
+              'Message': 'private-server-error',
+              'MediaSources': [],
+            }),
+          );
         } else {
           request.response.write(
             jsonEncode({
@@ -70,7 +91,12 @@ void main() {
         }
       } else if (path.contains('/Videos/')) {
         mediaRequests++;
-        request.response.statusCode = HttpStatus.notFound;
+        if (loginPage) {
+          request.response.headers.contentType = ContentType.html;
+          request.response.write('<html>private-sign-in</html>');
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
       } else {
         request.response.write('{}');
       }
@@ -165,8 +191,13 @@ void main() {
     expect(preview, contains('"http": "403"'));
     expect(preview, contains('"phase": "negotiation"'));
     expect(preview, contains('"negotiation_http": 403'));
+    expect(preview, contains('"negotiation_step": "rejected"'));
     expect(preview, contains('"requested_source"'));
     expect(preview, contains('"video": "h264"'));
+    if (apple) {
+      expect(preview, contains('"tv_capabilities"'));
+      expect(preview, contains('"hevcHardware"'));
+    }
     expect(preview, isNot(contains('private-')));
     expect(preview, isNot(contains('127.0.0.1')));
     await declineAfterPreview();
@@ -174,6 +205,35 @@ void main() {
     expect(session().error, isNotNull);
 
     negotiate = true;
+    Future<String> retryAndPreview() async {
+      unawaited(session().retry());
+      await waitFor(() => send.evaluate().isNotEmpty);
+      await tester.tap(view);
+      await waitFor(() => find.text('关闭').evaluate().isNotEmpty);
+      final body = tester.widget<Text>(find.textContaining('"event_id"')).data!;
+      expect(body, isNot(contains('private-')));
+      expect(body, isNot(contains('127.0.0.1')));
+      await declineAfterPreview();
+      return body;
+    }
+
+    invalidJson = true;
+    final invalid = await retryAndPreview();
+    expect(invalid, contains('"negotiation_type": "html"'));
+    expect(invalid, contains('"negotiation_step": "parse"'));
+    expect(invalid, contains('"error_kind": "invalidResponse"'));
+    invalidJson = false;
+    rejectVersion = true;
+    final rejected = await retryAndPreview();
+    expect(rejected, contains('"server_error": "noCompatibleStream"'));
+    expect(rejected, contains('"source_rejection": "noSources"'));
+    expect(rejected, contains('"negotiation_type": "json"'));
+    expect(rejected, contains('"negotiation_body_ms"'));
+    expect(rejected, contains('"negotiation_parse_ms"'));
+    expect(mediaRequests, 0);
+    expect(uploads, isEmpty);
+    rejectVersion = false;
+
     unawaited(session().retry());
     await waitFor(() => send.evaluate().isNotEmpty);
     expect(mediaRequests, greaterThan(0));
@@ -200,6 +260,11 @@ void main() {
     expect(uploads.single['tags'], containsPair('http', '404'));
     final contexts = uploads.single['contexts'] as Json;
     expect(contexts['media_relay'], containsPair('last_bad_http', 404));
+    expect(uploads.single['tags'], containsPair('relay_detail', 'http'));
+    expect(
+      (contexts['media_relay']['issues'] as List).last['resource'],
+      'media',
+    );
     expect(contexts['playback_timing'], contains('negotiation_ms'));
     expect(contexts['media_source'], containsPair('audio_tracks', 1));
     if (Platform.isAndroid) {
@@ -209,6 +274,20 @@ void main() {
     expect(jsonEncode(uploads), isNot(contains('127.0.0.1')));
     await tester.pump(const Duration(seconds: 3));
     expect(send, findsNothing);
+    expect(uploads, hasLength(1));
+
+    loginPage = true;
+    final html = await retryAndPreview();
+    expect(html, contains('"last_type": "html"'));
+    expect(html, contains('"relay_detail": "unexpectedType"'));
+    expect(html, contains('"last_http": 200'));
+    if (!apple) {
+      expect(html, contains('"player_errors"'));
+      expect(html, contains('"component"'));
+    } else {
+      expect(html, contains('"stage": "format"'));
+      expect(html, contains('"mpv": "-17"'));
+    }
     expect(uploads, hasLength(1));
 
     // There is no HTTP response at all when the media server goes away.
@@ -227,5 +306,6 @@ void main() {
     await declineAfterPreview();
     expect(uploads, hasLength(1));
     await session().stop();
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

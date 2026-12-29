@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/media_relay.dart';
+import 'package:jellume/player/relay_metrics.dart';
 import 'package:jellume/player/player_cache.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
 import 'package:jellume/sync/server_sync.dart';
@@ -134,9 +135,14 @@ void main() {
       );
       free = 1026 * mib;
       final cache = (await TvDiskCache.prepare(193, 100, store: storage))!;
-      final relay = MediaRelay.local(api, Uri.parse('$address/film'), {
-        'Container': 'mkv',
-      }, cache: cache);
+      final metrics = RelayMetrics(() => 100);
+      final relay = MediaRelay.local(
+        api,
+        Uri.parse('$address/film'),
+        {'Container': 'mkv'},
+        cache: cache,
+        metrics: metrics,
+      );
       addTearDown(relay.close);
       final url = await relay.open();
       Future<void> check(int start, int stop) async {
@@ -161,6 +167,9 @@ void main() {
       expect(cache.storedBytes, mib);
       // Both a hit and a GET at the write cursor reuse the paused prefetch.
       await check(50, 100);
+      expect(metrics.bytes.output, 150);
+      expect(metrics.snapshot()['first_media_output_ms'], 100);
+      expect(metrics.snapshot(), isNot(contains('last_issue')));
       await check(mib, mib + 10);
       expect(starts, [0]);
       await check(100, 3 * mib + 10);

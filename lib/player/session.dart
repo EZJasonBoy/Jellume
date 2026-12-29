@@ -154,6 +154,7 @@ class PlaybackSession extends ChangeNotifier {
   final List<StreamSubscription<dynamic>> subscriptions = [];
   PlaybackReporter? _reporter;
   Timer? _errorTimer;
+  Duration? _errorPosition;
   final List<String> diagnostics = [];
   PlaybackDiagnostics _diagnostic = PlaybackDiagnostics();
   PlaybackTiming get _timing => _diagnostic.timing;
@@ -186,7 +187,7 @@ class PlaybackSession extends ChangeNotifier {
 
   DiagnosticReport? takeReport({bool leaving = false}) {
     if (!hasReport(leaving: leaving)) return null;
-    if (_originalRelay case final relay?) {
+    if (_originalRelay case final relay? when !_diagnostic.captured) {
       _diagnostic.observeRelay(relay);
     }
     return _diagnostic.take(
@@ -196,12 +197,33 @@ class PlaybackSession extends ChangeNotifier {
       audioTrackId: _mobileAudioChoice ?? audioTrackId,
       transcode: transcode,
       stopped: leaving || _pausedForReport,
-      contexts: _probe?.contexts() ?? const {},
+      contexts: _diagnostic.captured
+          ? const {}
+          : _probe?.contexts() ?? const {},
     );
   }
 
+  // The dialog may have to wait for the foreground or a menu to close.
+  // Preserve the player state and phase before stop() destroys them.
+  void _captureFailure() {
+    if (app.reports == null || !_sameAccount || _diagnostic.captured) return;
+    try {
+      if (_originalRelay case final relay?) _diagnostic.observeRelay(relay);
+      _diagnostic.capture(_probe?.contexts() ?? const {});
+    } catch (_) {
+      // A failing native player may already have disposed its state.
+      _diagnostic.capture(const {});
+    }
+  }
+
   bool closed = false, ready = false, loading = true, transcode = false;
-  Object? error;
+  Object? _error;
+  Object? get error => _error;
+  set error(Object? value) {
+    _error = value;
+    if (value != null && value is! Cancelled) _captureFailure();
+  }
+
   Json? source;
   String? playSessionId;
   int? bitrate;
@@ -448,7 +470,11 @@ class PlaybackSession extends ChangeNotifier {
   void _onPosition(Duration position) {
     if (player.state.playing && !player.state.buffering) {
       _timing.position(position.inMilliseconds);
-      _probe?.health?.position(_timing.now, position.inMilliseconds);
+      _probe?.health?.position(
+        _timing.now,
+        position.inMilliseconds,
+        progressed: _timing.currentProgress != null,
+      );
     }
     final duration = player.state.duration;
     if (ready &&
@@ -460,6 +486,7 @@ class PlaybackSession extends ChangeNotifier {
       _lastDuration = duration;
       if (error is _DecoderFailure) {
         error = null;
+        _diagnostic.clearCapture();
         notifyListeners();
       }
     }
@@ -492,6 +519,27 @@ class PlaybackSession extends ChangeNotifier {
 
   void _onCompleted(bool done) {
     if (done) {
+      final state = player.state;
+      final relay = _originalRelay;
+      if (ready &&
+          _remotePaused == null &&
+          error == null &&
+          app.reports != null &&
+          _sameAccount &&
+          relay != null &&
+          state.completed &&
+          _diagnostic.observeCompletion(
+            relay,
+            duration: state.duration,
+            position: state.position > lastPosition
+                ? state.position
+                : lastPosition,
+            live:
+                source?['IsInfiniteStream'] == true ||
+                source?['LiveStreamId'] != null,
+          )) {
+        _captureFailure();
+      }
       reportProgress();
       if (ready && _remotePaused == null && error == null) {
         _trakt?.finish(lastPosition, _traktDuration, completed: true);
@@ -511,17 +559,22 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _onDecoderError(String message) {
+    if (!_timing.opened || !_sameAccount) return;
     // libmpv can emit an error during hardware decoder fallback. Only a
     // stalled playback position after the grace period indicates failure.
     _recordDiagnostic(message);
     _diagnostic.playerError();
     _probe?.playerError();
     final position = player.state.position;
+    // An error storm at a frozen clock must not postpone detection forever.
+    if (_errorTimer?.isActive == true && _errorPosition == position) return;
+    _errorPosition = position;
     final generation = _generation;
     _errorTimer?.cancel();
     _errorTimer = Timer(const Duration(seconds: 2), () {
-      if (!closed &&
-          generation == _generation &&
+      if (_isCurrentOpen(generation) &&
+          error == null &&
+          _timing.opened &&
           !player.state.completed &&
           player.state.position <= position &&
           (!ready || player.state.playing)) {
@@ -910,6 +963,7 @@ class PlaybackSession extends ChangeNotifier {
     } else {
       error = null;
       _diagnostic.missingAudio = false;
+      _diagnostic.clearCapture();
       _mobileAudioChoice = track.id;
       _audioPending = false;
       await player.setAudioTrack(track);
@@ -1226,8 +1280,15 @@ class PlaybackSession extends ChangeNotifier {
         player.state.duration.inMilliseconds,
       ),
     );
+    _errorTimer?.cancel();
     _timing.seek();
-    if (player.state.playing) _probe?.health?.seek(_timing.now);
+    if (player.state.playing) {
+      _probe?.health?.seek(
+        _timing.now,
+        fromMs: player.state.position.inMilliseconds,
+        targetMs: bounded.inMilliseconds,
+      );
+    }
     await player.seek(bounded);
     if (closed || generation != _generation) return;
     lastPosition = bounded;

@@ -173,6 +173,10 @@ void main() {
     final waiting = uploads.firstWhere(pending);
     expect(waiting['tags'], containsPair('phase', 'negotiation'));
     expect(
+      waiting['contexts']['playback_attempt'],
+      containsPair('negotiation_step', 'headers'),
+    );
+    expect(
       waiting['contexts']['playback_timing'],
       isNot(contains('first_progress_ms')),
     );
@@ -187,6 +191,11 @@ void main() {
     final timing = contexts['playback_timing'] as Json;
     expect(timing['negotiation_ms'], greaterThanOrEqualTo(6300));
     expect(timing['first_progress_ms'], greaterThanOrEqualTo(6300));
+    expect(
+      contexts['playback_attempt'],
+      containsPair('negotiation_type', 'json'),
+    );
+    expect(contexts['playback_attempt'], contains('negotiation_body_ms'));
     expect(contexts['media_relay'], contains('first_media_input_ms'));
     expect(contexts['media_relay'], contains('first_media_output_ms'));
     expect(contexts['android_playback'], contains('api'));
@@ -205,11 +214,29 @@ void main() {
     final relay = stallFields['media_relay'] as Json;
     expect(relay['since_input_ms'], greaterThanOrEqualTo(1250));
     expect(relay['oldest_step'], 'body');
-    expect(stallFields['stutter_window']['recent'], isNotEmpty);
+    expect(relay['oldest_resource'], 'media');
+    expect(relay['unpaused_input_wait_ms'], greaterThanOrEqualTo(1000));
+    final recent = stallFields['stutter_window']['recent'] as List;
+    expect(recent.last['phase'], 'playback');
+    expect(recent.last['oldest_step'], 'body');
+    expect(recent.last['unpaused_input_wait_ms'], greaterThanOrEqualTo(1000));
     await waitUntil(
       () => next.player.state.position > const Duration(seconds: 5),
       'clock resumed after waiting for media',
     );
+    bool resolved(Json event) =>
+        event['contexts']['stutter_window']['resolved_symptom'] ==
+        stalled['tags']['symptom'];
+    await waitUntil(() => uploads.any(resolved), 'completed stall duration');
+    final completion = uploads.firstWhere(resolved);
+    final end = completion['contexts']['stutter_window'] as Json;
+    final finalRelay = completion['contexts']['media_relay'] as Json;
+    expect(completion['tags']['resolved_symptom'], stalled['tags']['symptom']);
+    if (completion['tags']['symptom'] == 'stallResolved') {
+      expect(completion['level'], 'info');
+    }
+    expect(finalRelay['max_input_gap_ms'], greaterThanOrEqualTo(6500));
+    expect(end['resolved_ms'], greaterThanOrEqualTo(end['initial_ms'] as int));
     binding.reportData = {
       'decoder_counter_available': contexts['mpv']['decoder_counter_available'],
       'output_counter_available': contexts['mpv']['output_counter_available'],
@@ -219,7 +246,15 @@ void main() {
       'first_media_output_ms': contexts['media_relay']['first_media_output_ms'],
       'mpv_read_ms': contexts['mpv']['read_ms'],
       'stall_signal': stalled['tags']['symptom'],
+      'initial_stall_ms': end['initial_ms'],
+      'resolved_stall_ms': end['resolved_ms'],
+      'max_input_gap_ms': finalRelay['max_input_gap_ms'],
+      'max_unpaused_input_gap_ms': finalRelay['max_unpaused_input_gap_ms'],
+      'resolution_level': completion['level'],
       'since_input_ms': relay['since_input_ms'],
+      'unpaused_input_wait_ms': relay['unpaused_input_wait_ms'],
+      'output_pause_ms': relay['output_pause_ms'],
+      'event_bytes': utf8.encode(jsonEncode(stalled)).length,
     };
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('发送报告'), findsNothing);
@@ -255,6 +290,8 @@ void main() {
       item.name,
       'synthetic-token',
       'api_key',
+      'audio-pts',
+      'time-pos',
       '/proxy',
     ]) {
       expect(jsonEncode(uploads), isNot(contains(private)));

@@ -213,8 +213,9 @@ class TvDiskCache {
   Future<({int cursor, int stop})?> serve(
     HttpRequest request,
     OpenRange open,
-    String mime,
-  ) async {
+    String mime, {
+    void Function(int bytes)? onOutput,
+  }) async {
     final generation = ++_generation;
     final range = request.headers.value('range');
     final match = RegExp(r'^bytes=(\d+)-(\d*)$')
@@ -262,6 +263,7 @@ class TvDiskCache {
         if (!_contains(cursor)) {
           if (_probe.pending >= stop - cursor) {
             out.add(_probe.finish().sublist(0, stop - cursor));
+            onOutput?.call(stop - cursor);
             cursor = stop;
           }
           break;
@@ -276,6 +278,7 @@ class TvDiskCache {
         if (!current()) throw const Cancelled();
         if (!_contains(cursor) || data.length != count) break;
         out.add(data);
+        onOutput?.call(data.length);
         await out.flush();
         cursor += count;
         if (!current()) throw const Cancelled();
@@ -328,8 +331,9 @@ extension TvCacheContinuation on TvDiskCache {
   Future<void> serveContinuation(
     HttpResponse out,
     ({int cursor, int stop}) served,
-    Future<MediaResponse> Function(String range) open,
-  ) async {
+    Future<MediaResponse> Function(String range) open, {
+    void Function(int bytes)? onOutput,
+  }) async {
     final generation = _generation;
     bool current() => !_closed && generation == _generation;
     // A live prefetch keeps its own counters. Only a short first read has
@@ -347,6 +351,7 @@ extension TvCacheContinuation on TvDiskCache {
     )) {
       if (!current()) throw const Cancelled();
       out.add(chunk);
+      onOutput?.call(chunk.length);
       await out.flush();
     }
     if (probe.received != size) {

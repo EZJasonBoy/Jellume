@@ -32,7 +32,12 @@ final class ErrorReports {
   final _sampling = ValueNotifier(false);
   final _sampleClock = Stopwatch()..start();
   final _samples = <int>[];
+  // A pending startup event can still be in flight when the clock starts
+  // advancing. Keep the follow-up in memory until the current send ends.
+  final _waiting =
+      <({DiagnosticReport report, bool Function() current, int at})>[];
   _ReportClient? _activeSample;
+  bool _sendingSamples = false;
   bool get supportsStutterReports => device == 'Android TV' && validDsn(_dsn);
   ValueListenable<bool> get sampling => _sampling;
   Timer? _retry;
@@ -227,7 +232,10 @@ final class ErrorReports {
 
   void _updateSampling() {
     _sampling.value = _foreground && _stuttersEnabled;
-    if (!_sampling.value) _activeSample?.close();
+    if (!_sampling.value) {
+      _waiting.clear();
+      _activeSample?.close();
+    }
   }
 
   /// Foreground only, single flight, at most twelve attempts in ten minutes
@@ -238,29 +246,44 @@ final class ErrorReports {
   }) async {
     if (report.kind != ReportKind.stutter ||
         !_sampling.value ||
-        _activeSample != null) {
+        _waiting.length >= 12) {
       return;
     }
+    _waiting.add((
+      report: report,
+      current: current,
+      at: _sampleClock.elapsedMilliseconds,
+    ));
+    if (_sendingSamples) return;
+    _sendingSamples = true;
     try {
-      if (!current()) return;
-      final now = _sampleClock.elapsedMilliseconds;
-      _samples.removeWhere((at) => now - at >= 600000);
-      if (_samples.length >= 12) return;
-      _samples.add(now);
-      final client = _activeSample = _ReportClient(
-        _client(),
-        allow: () => _sampling.value && current(),
-      );
-      final sentry = _standalone(client);
-      try {
-        await _deliver(report.toEvent(), sentry);
-      } finally {
-        await sentry.close();
+      while (_sampling.value && _waiting.isNotEmpty) {
+        final next = _waiting.removeAt(0);
+        final now = _sampleClock.elapsedMilliseconds;
+        _samples.removeWhere((at) => now - at >= 600000);
+        if (_samples.length >= 12 || now - next.at > 15000) continue;
+        try {
+          if (!next.current()) continue;
+          _samples.add(now);
+          final client = _activeSample = _ReportClient(
+            _client(),
+            allow: () => _sampling.value && next.current(),
+          );
+          final sentry = _standalone(client);
+          try {
+            await _deliver(next.report.toEvent(), sentry);
+          } finally {
+            await sentry.close();
+          }
+        } catch (_) {
+          // Each event gets one attempt. A failed upload must not block others.
+        } finally {
+          _activeSample?.close();
+          _activeSample = null;
+        }
       }
-    } catch (_) {
-      // Losing a sample must never change playback or prompt the viewer.
     } finally {
-      _activeSample = null;
+      _sendingSamples = false;
     }
   }
 

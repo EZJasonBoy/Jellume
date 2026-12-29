@@ -7,6 +7,21 @@ final class PlaybackPreparation {
   final resumeCheck = Stopwatch();
   final handover = Stopwatch();
   final navigation = Stopwatch();
+  int? pendingReportedAt;
+
+  PlaybackPhase? get phase {
+    if (details.isRunning) return PlaybackPhase.episodeLookup;
+    if (resumeCheck.isRunning) return PlaybackPhase.resumeCheck;
+    if (handover.isRunning) return PlaybackPhase.handover;
+    return null;
+  }
+
+  void stop() {
+    details.stop();
+    resumeCheck.stop();
+    handover.stop();
+    navigation.stop();
+  }
 
   int get elapsedMs =>
       details.elapsedMilliseconds +
@@ -16,6 +31,9 @@ final class PlaybackPreparation {
 }
 
 enum PlaybackPhase {
+  episodeLookup,
+  resumeCheck,
+  handover,
   queue,
   retire,
   capabilities,
@@ -52,15 +70,30 @@ final class PlaybackTiming {
   final _spent = <PlaybackPhase, int>{};
   late int _phaseStart = _offset;
   int? _playerOpen, _openReturned, _firstVideo, _firstAudio, _firstPlay;
+  int? _currentOpen, _currentVideo, _currentProgress;
   int? _lastPosition;
   int? firstProgress;
   int? _ready;
   int _opens = 0, _seeks = 0, _audioChanges = 0, _subtitleChanges = 0;
+  int get opens => _opens;
   int? _lastSeek, _lastAudio, _lastSubtitle;
   int _buffers = 0, _bufferMs = 0, _maxBuffer = 0;
   int? _bufferStart;
-  bool get opened => _playerOpen != null;
-  bool get hasVideo => _firstVideo != null;
+  bool get opened => _currentOpen != null;
+  bool get hasVideo => _currentVideo != null;
+  int? get currentProgress => _currentProgress;
+
+  void retirePlayer() {
+    buffering(false);
+    _currentOpen = _currentVideo = _currentProgress = _lastPosition = null;
+  }
+
+  void openingPlayer() {
+    retirePlayer();
+    _opens++;
+    _currentOpen = now;
+    _playerOpen ??= _currentOpen;
+  }
 
   void enter(PlaybackPhase next) {
     final t = now;
@@ -69,17 +102,15 @@ final class PlaybackTiming {
     }
     _phaseStart = t;
     phase = next;
-    if (next == PlaybackPhase.open) {
-      _opens++;
-      _playerOpen ??= t;
-      _lastPosition = null;
-    }
+    if (next == PlaybackPhase.open) openingPlayer();
     if (next == PlaybackPhase.playback) _ready ??= t;
   }
 
   void openedPlayer() => _openReturned ??= now;
   void video() {
-    if (opened) _firstVideo ??= now;
+    if (!opened) return;
+    _currentVideo ??= now;
+    _firstVideo ??= _currentVideo;
   }
 
   void audio() {
@@ -99,10 +130,13 @@ final class PlaybackTiming {
   // A single position event can be the resume point, even for a decoder
   // which never started. Require a subsequent advance of the playback clock.
   void position(int milliseconds) {
-    if (!opened || firstProgress != null) return;
+    if (!opened || _currentProgress != null) return;
     final previous = _lastPosition;
     _lastPosition = milliseconds;
-    if (previous != null && milliseconds > previous) firstProgress = now;
+    if (previous != null && milliseconds > previous) {
+      _currentProgress = now;
+      firstProgress ??= _currentProgress;
+    }
   }
 
   void buffering(bool active) {
@@ -139,7 +173,10 @@ final class PlaybackTiming {
     final t = now;
     final pending = _bufferStart == null ? 0 : t - _bufferStart!;
     final spent = {..._spent};
-    if (phase != PlaybackPhase.playback) {
+    if (phase != PlaybackPhase.playback &&
+        phase != PlaybackPhase.episodeLookup &&
+        phase != PlaybackPhase.resumeCheck &&
+        phase != PlaybackPhase.handover) {
       spent[phase] = (spent[phase] ?? 0) + t - _phaseStart;
     }
     return {
@@ -151,6 +188,11 @@ final class PlaybackTiming {
       },
       for (final entry in spent.entries) '${entry.key.name}_ms': entry.value,
       'opens': _opens,
+      if (_opens > 1) ...{
+        'last_open_at_ms': ?_currentOpen,
+        'last_open_video_params_ms': ?_currentVideo,
+        'last_open_progress_ms': ?_currentProgress,
+      },
       'open_at_ms': ?_playerOpen,
       'open_returned_at_ms': ?_openReturned,
       'first_playing_ms': ?_firstPlay,

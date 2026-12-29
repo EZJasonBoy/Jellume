@@ -189,6 +189,13 @@ final class DiagnosticReport {
       if (recovered) 'recovered',
       ?tags['http'],
       ?tags['mpv'],
+      ?tags['stage'],
+      ?tags['server_error'],
+      ?tags['source_rejection'],
+      ?tags['network_detail'],
+      ?tags['relay_detail'],
+      if (tags['failure'] == 'playback' || tags['failure'] == 'negotiation')
+        ?tags['player_detail'] ?? tags['error_kind'],
     ],
   );
 
@@ -197,10 +204,14 @@ final class DiagnosticReport {
   factory DiagnosticReport.stutter({
     required Map<String, String> tags,
     required Map<String, Map<String, Object>> contexts,
+    DateTime? occurredAt,
   }) => DiagnosticReport._build(
     ReportKind.stutter,
+    occurredAt: occurredAt,
     device: 'Android TV',
-    type: 'PlaybackStutter',
+    type: tags['symptom'] == 'stallResolved'
+        ? 'PlaybackStallResolved'
+        : 'PlaybackStutter',
     value: tags['symptom']!,
     frames: const [],
     tags: tags,
@@ -239,6 +250,7 @@ final class DiagnosticReport {
             : 'development',
         level: switch (kind) {
           ReportKind.crash => SentryLevel.fatal,
+          ReportKind.stutter when value == 'stallResolved' => SentryLevel.info,
           ReportKind.recovered || ReportKind.stutter => SentryLevel.warning,
           _ => SentryLevel.error,
         },

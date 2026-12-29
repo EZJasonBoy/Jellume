@@ -278,6 +278,23 @@ void main() {
     expect(session.error, isNull);
   });
 
+  test(
+    'repeated errors cannot keep restarting the stalled clock grace period',
+    () async {
+      await setup();
+      await session.open();
+      player.emitError('initial failure');
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      player.emitError('repeated failure');
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
+      expect(session.error, isFormatException);
+      await session.retry();
+      expect(session.error, isNull);
+    },
+  );
+
   for (final protocol in ['emby', 'jellyfin']) {
     test(
       'mobile $protocol preserves original and fixed PlaybackInfo payloads',

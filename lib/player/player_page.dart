@@ -41,6 +41,7 @@ import 'volume.dart';
 import 'gesture_surface.dart';
 import 'transport_controls.dart';
 import 'playback_danmaku.dart';
+import 'playback_diagnostics.dart';
 import 'playback_timing.dart';
 import 'playback_fullscreen.dart';
 import 'playback_window.dart';
@@ -748,9 +749,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
     hide?.cancel();
     syncPlaybackWindow();
+    final app = old.app;
+    final reports = app.reports;
+    final preparation = reports == null ? null : PlaybackPreparation();
+    final cancelWatch = preparation?.watchStartup(
+      reports!,
+      current: () =>
+          mounted &&
+          switching &&
+          !exiting &&
+          _foreground &&
+          !playbackWindow.shouldPause &&
+          _activeServer != null &&
+          ModalRoute.isCurrentOf(context) == true,
+    );
     try {
-      final app = old.app;
-      final preparation = app.reports == null ? null : PlaybackPreparation();
       preparation?.details.start();
       final full = target.sources.isEmpty
           ? await app.api(_activeServer!).item(target.id, old.scope)
@@ -825,6 +838,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (_activeServer == null) return await exit();
       setState(() => switching = false);
       queue!.select(item);
+      cancelWatch?.call();
       preparation?.handover.stop();
       final opened = replacement.open(
         preparation: preparation,
@@ -838,11 +852,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         await opened;
         if (mounted && identical(session, replacement)) _focusTvTransport();
       }
-    } catch (e) {
+    } catch (e, stack) {
       if (mounted && !exiting) {
         _resumeAfterInterruptedSwitch();
+        if (e is Cancelled || _activeServer == null) return;
         toast(context, context.tr('视频切换失败，请关闭播放后重试'));
+        if (reports != null && _canPrompt(old)) {
+          final report = preparation?.failureReport(reports.device, e, stack);
+          if (report != null) {
+            await requestReport(
+              context,
+              reports,
+              report,
+              isValid: () => _canPrompt(old),
+            );
+          }
+        }
       }
+    } finally {
+      cancelWatch?.call();
     }
   }
 
