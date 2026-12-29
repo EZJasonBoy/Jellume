@@ -21,12 +21,20 @@ import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  if (isAppleTv) {
+    // The simulator can enable platform semantics after testWidgets has
+    // counted its initial handles. Keep semantics on for the entire test
+    // so that Flutter still detects any handles leaked by the application.
+    setUpAll(() => binding.platformDispatcher.semanticsEnabledTestValue = true);
+    tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  }
 
   testWidgets('rejected negotiation and failed playback each ask once', (
     tester,
   ) async {
     final apple = isAppleTv;
+    if (apple) expect(binding.semanticsEnabled, isTrue);
     final television = apple || await TvMode.detectAndroidTv();
     if (!apple) MediaKit.ensureInitialized();
     if (!television || apple) await Glass.initialize();
@@ -299,5 +307,5 @@ void main() {
     expect(uploads, hasLength(1));
     await session().stop();
     await tester.pumpWidget(const SizedBox.shrink());
-  }, semanticsEnabled: !isAppleTv);
+  });
 }
