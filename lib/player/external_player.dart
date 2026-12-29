@@ -65,7 +65,7 @@ Uri stripCredentialQuery(Uri uri) {
       kept[key] = values;
     }
   });
-  return uri.replace(queryParameters: kept.isEmpty ? null : kept);
+  return kept.isEmpty ? uri.replace(query: '') : uri.replace(queryParameters: kept);
 }
 
 /// Header lines in the "Name: value" layout DV Player parses. The JSON
