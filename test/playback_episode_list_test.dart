@@ -153,6 +153,53 @@ void main() {
     expect(queue.seasonEpisodes(next).single.id, 'ep-10');
   });
 
+  test('a partial episode lookup cannot promote its series to a season', () {
+    final first = _episode(1, season: 1, data: {'SeasonId': 's1'});
+    final second = _episode(2, data: {'SeasonId': 's2'});
+    final third = _episode(3, data: {'SeasonId': 's2'});
+    for (final series in [<String, dynamic>{}, {'SeriesId': null}]) {
+      final partial = MediaItem({
+        'Type': 'Episode',
+        'Id': second.id,
+        'ParentId': 'show',
+        ...series,
+      });
+      final queue = PlaybackQueue(FixtureApi(), first, [first, second, third]);
+      addTearDown(queue.dispose);
+      for (final playing in [partial, third, partial]) {
+        queue.select(playing);
+        expect(queue.seasonEpisodes(playing).map((e) => e.id), ['ep-2', 'ep-3']);
+      }
+    }
+  });
+
+  test(
+    'empty playback season fields keep the queue season and current progress',
+    () {
+      final indexed = _episode(2, data: {'SeasonId': 's2'});
+      final queue = PlaybackQueue(FixtureApi(), indexed, [
+        _episode(1, data: {'ParentId': 'other-season'}),
+        indexed,
+        _episode(3, data: {'SeasonId': 's2'}),
+      ]);
+      addTearDown(queue.dispose);
+      for (final empty in [null, '']) {
+        final playing = _episode(
+          2,
+          data: {
+            'SeasonId': empty,
+            'ParentId': 'show',
+            'UserData': {'PlaybackPositionTicks': 123},
+          },
+        );
+        final visible = queue.seasonEpisodes(playing);
+        expect(visible.map((e) => e.id), ['ep-2', 'ep-3']);
+        expect(visible.first.positionTicks, 123);
+        expect(playing.seasonId, isEmpty);
+      }
+    },
+  );
+
   test(
     'specials, missing season fields and single-episode seasons stay isolated',
     () {
@@ -261,6 +308,14 @@ void main() {
     final pending = queue.load();
     await _show(tester, queue, select: (_) {});
     final app = AppScope.read(tester.element(find.byType(PlaybackEpisodeList)));
+    final renamed = Server.fromJson({
+      ...fixtureServer.toJson(),
+      'name': 'Renamed',
+    });
+    app.servers = [renamed];
+    await app.select(renamed);
+    await tester.pump();
+    expect(find.text('正在加载剧集列表…'), findsOneWidget);
     final other = Server.fromJson({...fixtureServer.toJson(), 'id': 'other'});
     app.servers = [fixtureServer, other];
     await app.select(other);

@@ -15,6 +15,8 @@ import 'network_proxy.dart';
 import '../sync/trakt_api.dart';
 import '../sync/trakt_coordinator.dart';
 
+part 'state_storage.dart';
+
 class PersistenceError extends StateError {
   PersistenceError(super.message);
 }
@@ -33,9 +35,12 @@ class AppState extends ChangeNotifier {
   int settingsRevision = 0;
   final Map<String, Json> userData = {};
   int cardSettingsRevision = 0, favoriteRevision = 0;
+  late final _storage = _StateStorage(
+    preferences,
+    secure,
+    supportsNetworkProxy,
+  );
   Future<void> _writes = Future.value();
-  static const _rollbackKey = 'backupRollback';
-  static const _proxyKey = 'network.proxy.v1';
   static const _strmKey = 'embyStrmPlayback';
   NetworkProxy _proxy = NetworkProxy.off;
   NetworkProxy get networkProxy => _proxy;
@@ -45,37 +50,61 @@ class AppState extends ChangeNotifier {
     if (!_disposed) AppNetwork.configure(value);
   }
 
-  Future<void> _writeProxy(NetworkProxy value) => secure.write(
-    key: _proxyKey,
-    value: value.matches(NetworkProxy.off) ? null : jsonEncode(value.toJson()),
-  );
+  Future<void>? _pendingProxyAuthority, _pendingProxyUrl;
 
-  // Address edits retain the switch state at commit time.
+  String? normalizeProxyAddress(String text) {
+    final next = NetworkProxy.tryParse(text, type: _proxy.type, enabled: false);
+    // A queued type change or pasted URL can still change the default scheme.
+    return _pendingProxyUrl != null && !text.contains('://')
+        ? next?.authority
+        : next?.url;
+  }
+
   Future<void> saveNetworkProxy(String url, {bool? enabled, ProxyType? type}) =>
-      _enqueue(() async {
-        if (!supportsNetworkProxy) throw UnsupportedError('TV only');
-        final next = NetworkProxy.tryParse(
-          url,
-          enabled: enabled ?? (_proxy.enabled && url.trim().isNotEmpty),
-          type: type ?? _proxy.type,
-        );
-        if (next == null) {
-          throw const FormatException(NetworkProxy.invalidMessage);
-        }
-        if (_proxy.matches(next)) return;
+      _saveProxy(url: url, enabled: enabled, type: type);
+
+  Future<void> setNetworkProxyEnabled(bool enabled) =>
+      _saveProxy(enabled: enabled);
+
+  Future<void> setNetworkProxyType(ProxyType type) => _saveProxy(type: type);
+
+  Future<void> _saveProxy({String? url, bool? enabled, ProxyType? type}) {
+    // Changing the scheme only needs the host and port. Enabling needs the
+    // entire URL, including the last selected scheme.
+    final dependency = type != null ? _pendingProxyAuthority : _pendingProxyUrl;
+    final write = _enqueue(() async {
+      if (!supportsNetworkProxy) throw UnsupportedError('TV only');
+      if (url == null && enabled != false && dependency != null) {
+        await dependency;
+      }
+      final next = _proxy.edited(url: url, enabled: enabled, type: type);
+      if (_proxy.matches(next)) return;
+      if (next.blocked) {
+        // Keep the selected type in memory until the address is replaced.
+        _proxy = next;
+      } else {
         try {
-          await _writeProxy(next);
+          await _storage.writeProxy(next);
         } catch (_) {
           throw PersistenceError('设置保存失败');
         }
         _applyProxy(next);
         settingsWriteError = null;
         settingsRevision++;
-        if (!_disposed) notifyListeners();
-      });
+      }
+      if (!_disposed) notifyListeners();
+    });
+    // A switch cannot replace a failed address or scheme in the queue.
+    if (url == null && type == null) return write;
+    if (url != null) _pendingProxyAuthority = write;
+    _pendingProxyUrl = write;
+    return write.whenComplete(() {
+      if (identical(_pendingProxyUrl, write)) {
+        _pendingProxyAuthority = _pendingProxyUrl = null;
+      }
+    });
+  }
 
-  String? _pendingRollback;
-  bool _storageUnavailable = false;
   bool _disposed = false;
   PersistenceError? settingsWriteError;
   static const cardSettings = {
@@ -91,14 +120,6 @@ class AppState extends ChangeNotifier {
     'showPlayProgress',
     'thumbnailFill',
   };
-  Object? _decode(Object? raw) {
-    if (raw is! String) return null;
-    try {
-      return jsonDecode(raw);
-    } on FormatException {
-      return null;
-    }
-  }
 
   Json settings = {...defaults};
   final Map<Server, MediaApi> _apis = {};
@@ -132,6 +153,7 @@ class AppState extends ChangeNotifier {
     }
     return server;
   }
+
   late final clientIdentity = ClientIdentity(text);
   MediaApi _createApi(Server server) =>
       MediaApi(server, identity: clientIdentity);
@@ -140,7 +162,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _aiScope.cancel();
+    for (final pending in _pendingStatuses.values) {
+      pending.cancel();
+    }
+    _pendingStatuses.clear();
+    _storage.aiScope.cancel();
     badges.dispose();
     trakt.dispose();
     for (final api in _apis.values) {
@@ -158,104 +184,70 @@ class AppState extends ChangeNotifier {
     '繁体中文' => 'zh-Hant',
     _ => value,
   };
+
+  static ({Json values, bool migrated}) _migrateSettings(Json saved) {
+    // Split legacy cache budgets before defaults supply both new keys.
+    final migratedCache = migrateCacheSettings(saved);
+    final values = {...defaults, ...saved};
+    var migrated = values.remove('audioBoost') != null || migratedCache;
+    void update(String key, Object value) {
+      if (values[key] == value) return;
+      values[key] = value;
+      migrated = true;
+    }
+
+    for (final field in IdentityField.values) {
+      update(field.key, field.normalize(values[field.key]) ?? '');
+    }
+    if (values['accentColor'] == 0xffff9f0a) {
+      update('accentColor', defaults['accentColor']);
+    }
+    for (final key in ['preferredAudioLanguage', 'preferredSubtitleLanguage']) {
+      update(key, _languageId(string(values[key], 'auto')));
+    }
+    return (values: values, migrated: migrated);
+  }
+
   Future<void> load() async {
-    _storageUnavailable = false;
     settingsWriteError = null;
-    Object? saved;
-    Object? savedActive;
-    Json? loadedSettings;
-    String? savedProxy;
+    late final _StoredState saved;
     try {
-      _pendingRollback = await secure.read(key: _rollbackKey);
-      if (supportsNetworkProxy) {
-        savedProxy = await secure.read(key: _proxyKey);
-        if (object(_decode(_pendingRollback)) case {
-          'networkProxy': final previous,
-        }) {
-          savedProxy = previous as String?;
-        }
-      }
-      await _recover();
-      saved = await secure.read(key: 'servers');
-      savedActive = preferences.get('activeServer');
-      final raw = preferences.get('settings');
-      loadedSettings = raw == null ? null : object(_decode(raw));
+      saved = await _storage.load();
     } on PersistenceError catch (error) {
-      // Never combine a partially written value with the other store.
-      settingsWriteError = error;
-      final previous = object(_decode(_pendingRollback));
-      saved = previous['servers'];
-      savedActive = previous.containsKey('activeServer')
-          ? previous['activeServer']
-          : preferences.get('activeServer');
-      loadedSettings = object(previous['settings']);
-    } catch (_) {
-      // With no trustworthy snapshot, do not overwrite either store.
       _applyProxy(
         supportsNetworkProxy ? NetworkProxy.unavailable : NetworkProxy.off,
       );
-      _storageUnavailable = true;
-      settingsWriteError = PersistenceError('无法读取安全存储，请解锁设备后重启应用');
+      settingsWriteError = error;
       return;
     }
-    _applyProxy(NetworkProxy.restore(savedProxy));
+    settingsWriteError = saved.recoveryError;
+    _applyProxy(saved.proxy);
     if (_proxy.blocked) {
       settingsWriteError ??= PersistenceError('无法读取代理设置，请重新保存');
     }
-    if (loadedSettings != null) {
-      final migratedCache = migrateCacheSettings(loadedSettings);
-      settings = {...defaults, ...loadedSettings};
-      var migrated = settings.remove('audioBoost') != null || migratedCache;
-      for (final field in IdentityField.values) {
-        final normalized = field.normalize(settings[field.key]) ?? '';
-        if (normalized != settings[field.key]) {
-          settings[field.key] = normalized;
-          migrated = true;
-        }
-      }
-      if (settings['accentColor'] == 0xffff9f0a) {
-        settings['accentColor'] = defaults['accentColor'];
-        migrated = true;
-      }
-      for (final key in [
-        'preferredAudioLanguage',
-        'preferredSubtitleLanguage',
-      ]) {
-        final old = settings[key];
-        final next = _languageId(string(old, 'auto'));
-        if (next != old) {
-          settings[key] = next;
-          migrated = true;
-        }
-      }
-      if (migrated && _pendingRollback == null) {
+    if (saved.settings case final stored?) {
+      final loaded = _migrateSettings(stored);
+      settings = loaded.values;
+      if (loaded.migrated && !_storage.hasPendingRollback) {
         try {
-          await _writeSettings(settings);
+          await _storage.writeSettings(settings);
         } on PersistenceError catch (error) {
           settingsWriteError = error;
         }
       }
     }
-    if (saved != null) {
-      final list = _decode(saved);
-      if (list is List) {
-        servers = list
-            .whereType<Map>()
-            .map((s) => Server.fromStorage(object(s)))
-            .toList();
-      }
-    }
-    activeId = savedActive is String ? savedActive : null;
+    if (saved.servers case final list?) servers = list;
+    activeId = saved.activeId;
     await trakt.load();
   }
 
   // Evaluate edits inside the queue so edits made during restore are applied
   // to the committed snapshot, including when an earlier write fails.
-  Future<void> _enqueue(Future<void> Function() action) {
+  Future<T> _enqueue<T>(Future<T> Function() action) {
     final result = _writes.then((_) async {
       try {
-        await _recover();
-        await action();
+        if (await _storage.recover()) settingsWriteError = null;
+        return await action();
       } on PersistenceError catch (error) {
         settingsWriteError = error;
         if (!_disposed) notifyListeners();
@@ -263,7 +255,7 @@ class AppState extends ChangeNotifier {
       }
     });
     // Keep the queue usable while returning the original error to the caller.
-    _writes = result.catchError((Object _) {});
+    _writes = result.then<void>((_) {}, onError: (Object _) {});
     return result;
   }
 
@@ -333,7 +325,7 @@ class AppState extends ChangeNotifier {
   });
 
   Future<void> _changeSettings(Json next) async {
-    await _writeSettings(next);
+    await _storage.writeSettings(next);
     _applySettings(next);
     if (!_disposed) notifyListeners();
   }
@@ -347,79 +339,31 @@ class AppState extends ChangeNotifier {
     settingsRevision++;
   }
 
-  Future<void> _writeSettings(Json next) async {
-    try {
-      if (await preferences.setString('settings', jsonEncode(next))) return;
-    } catch (_) {
-      // Storage exceptions may contain the serialized value.
-    }
-    // SharedPreferences updates its cache before the platform acknowledges.
-    try {
-      await preferences.reload();
-    } catch (_) {
-      throw PersistenceError('设置保存失败，无法重新读取本机设置');
-    }
-    throw PersistenceError('设置保存失败');
-  }
-
-  static const _aiServicesKey = 'subtitle.ai.services.v1';
-  // Local permission is deliberately outside settings, backups and remote edits.
-  static const _aiConsentKey = 'subtitle.ai.consent.v1';
-  RequestScope _aiScope = RequestScope();
-  RequestScope get aiScope => _aiScope;
-  late String? _aiConsent = preferences.get(_aiConsentKey) as String?;
-  String? get aiConsent => _aiConsent;
+  RequestScope get aiScope => _storage.aiScope;
+  String? get aiConsent => _storage.aiConsent;
+  String? get revocableAiConsent => _storage.revocableAiConsent;
+  String? get aiTarget => _storage.aiTarget;
 
   Future<void> changeAiConsent(RequestScope expected, String? fingerprint) =>
       _enqueue(() async {
         expected.check();
-        if (expected != _aiScope || _disposed) throw const Cancelled();
-        await _writeAiConsent(
+        if (expected != _storage.aiScope || _disposed) throw const Cancelled();
+        await _storage.writeAiConsent(
           fingerprint == null ? null : '$fingerprint.${const Uuid().v4()}',
         );
       });
 
-  Future<void> _writeAiConsent(String? value) async {
-    _aiScope.cancel();
-    _aiScope = RequestScope();
-    _aiConsent = null;
-    if (value == null && preferences.get(_aiConsentKey) == null) return;
-    try {
-      final ok = value == null
-          ? await preferences.remove(_aiConsentKey)
-          : await preferences.setString(_aiConsentKey, value);
-      if (ok) {
-        _aiConsent = value;
-        return;
-      }
-    } catch (_) {
-      // The preferences cache may already reflect a failed write.
-    }
-    await preferences.reload();
-    throw PersistenceError('设置保存失败');
-  }
-
-  static const _aiTargetKey = 'subtitle.ai.target';
-  String? get aiTarget => preferences.get(_aiTargetKey) as String?;
-
-  Future<String?> readAiServices() async {
-    String? result;
-    await _enqueue(() async {
-      result = await secure.read(key: _aiServicesKey);
-    });
-    return result;
-  }
+  Future<String?> readAiServices() => _enqueue(_storage.readAiServices);
 
   Future<void> saveAiServices(String data) => _enqueue(() async {
-    await _writeAiConsent(null);
-    await secure.write(key: _aiServicesKey, value: data);
+    await _storage.writeAiServices(data);
     settingsRevision++;
   });
 
   Future<bool> saveAiTarget(String value) async {
     try {
       await _enqueue(() async {
-        await _writeAiTarget(value);
+        await _storage.writeAiTarget(value);
         settingsRevision++;
       });
       return true;
@@ -428,75 +372,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _writeAiTarget(String? target) async {
-    if (aiTarget == target) return;
-    try {
-      final ok = target == null
-          ? await preferences.remove(_aiTargetKey)
-          : await preferences.setString(_aiTargetKey, target);
-      if (ok) return;
-    } catch (_) {
-      // Reload the preference cache on failure.
-    }
-    await preferences.reload();
-    throw PersistenceError('设置保存失败');
-  }
-
-  Future<void> _recover() async {
-    if (_storageUnavailable) {
-      throw PersistenceError('无法读取安全存储，请解锁设备后重启应用');
-    }
-    final pending = _pendingRollback;
-    if (pending == null) return;
-    try {
-      final previous = jsonDecode(pending) as Json;
-      await secure.write(key: 'servers', value: previous['servers'] as String);
-      if (previous.containsKey('aiServices')) {
-        await secure.write(
-          key: _aiServicesKey,
-          value: previous['aiServices'] as String?,
-        );
-        await _writeAiTarget(previous['aiTarget'] as String?);
-      }
-      if (supportsNetworkProxy && previous.containsKey('networkProxy')) {
-        await secure.write(
-          key: _proxyKey,
-          value: previous['networkProxy'] as String?,
-        );
-      }
-      if (previous.containsKey('activeServer')) {
-        await _writeSelection(previous['activeServer'] as String?);
-      }
-      await _writeSettings(previous['settings'] as Json);
-      await secure.delete(key: _rollbackKey);
-      _pendingRollback = null;
-      settingsWriteError = null;
-    } catch (_) {
-      throw PersistenceError('备份回滚未完成，将在下次写入或启动时重试');
-    }
-  }
-
-  Future<void> _writeSelection(String? id) async {
-    if (preferences.get('activeServer') == id) return;
-    try {
-      final ok = id == null
-          ? await preferences.remove('activeServer')
-          : await preferences.setString('activeServer', id);
-      if (ok) return;
-    } catch (_) {
-      // A platform error may contain the new value.
-    }
-    try {
-      await preferences.reload();
-    } catch (_) {
-      throw PersistenceError('设置保存失败，无法重新读取本机设置');
-    }
-    throw PersistenceError('设置保存失败');
-  }
-
   Future<void> select(Server server) => _enqueue(() async {
     if (!servers.contains(server) || _disposed) return;
-    await _writeSelection(server.id);
+    await _storage.writeSelection(server.id);
     if (_disposed) return;
     final previous = active;
     activeId = server.id;
@@ -504,16 +382,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   });
 
-  Future<void> saveServers(List<Server> next, {int? expectedRevision}) {
-    final baseRevision = expectedRevision ?? revision;
-    final snapshot = List<Server>.unmodifiable(next);
-    return _enqueue(() async {
-      if (revision != baseRevision) {
-        throw const FormatException('本机服务器列表已改变，请重新预览');
-      }
-      await _persistServers(snapshot);
-    });
-  }
+  Future<void> saveServers(List<Server> next, {int? expectedRevision}) =>
+      restoreBackup(next, expectedRevision: expectedRevision);
 
   Future<void> restoreBackup(
     List<Server> nextServers, {
@@ -532,34 +402,46 @@ class AppState extends ChangeNotifier {
     final settingsSnapshot = nextSettings == null
         ? null
         : Map<String, dynamic>.unmodifiable({...defaults, ...nextSettings});
+    final includesSettings =
+        settingsSnapshot != null ||
+        nextAi != null ||
+        nextProxy != null ||
+        selection != null;
+
+    bool validSelection() {
+      if (selection == null) return true;
+      if (selection.previous != selectedServer?.id) return false;
+      return selection.next == null
+          ? serverSnapshot.isEmpty
+          : serverSnapshot.any((s) => s.id == selection.next);
+    }
+
     return _enqueue(() async {
       scope?.check();
-      if (revision != baseRevision ||
-          (selection != null &&
-              (selection.previous != selectedServer?.id ||
-                  (selection.next == null
-                      ? serverSnapshot.isNotEmpty
-                      : !serverSnapshot.any((s) => s.id == selection.next))))) {
+      if (revision != baseRevision || !validSelection()) {
         throw const FormatException('本机服务器列表已改变，请重新预览');
       }
-      if ((settingsSnapshot != null ||
-              nextAi != null ||
-              nextProxy != null ||
-              selection != null) &&
-          settingsRevision != baseSettingsRevision) {
+      if (includesSettings && settingsRevision != baseSettingsRevision) {
         throw const FormatException('本机设置已改变，请重新预览');
       }
-      if (settingsSnapshot == null &&
-          nextAi == null &&
-          nextProxy == null &&
-          selection == null &&
-          scope == null) {
-        await _persistServers(serverSnapshot);
+      // Even a server-only edit can prune local STRM settings. Derive those
+      // from the latest queued state before choosing the single-store path.
+      final updatedSettings = _settingsForServers(
+        serverSnapshot,
+        settingsSnapshot,
+      );
+      if (!includesSettings && scope == null && updatedSettings == null) {
+        try {
+          await _storage.writeServers(serverSnapshot);
+        } catch (_) {
+          throw PersistenceError('服务器连接保存失败');
+        }
+        _applyServers(serverSnapshot);
         return;
       }
       await _commitBackup(
         serverSnapshot,
-        settingsSnapshot: _settingsForServers(serverSnapshot, settingsSnapshot),
+        settingsSnapshot: updatedSettings,
         nextAi: nextAi,
         nextProxy: nextProxy,
         selection: selection,
@@ -578,43 +460,23 @@ class AppState extends ChangeNotifier {
   }) async {
     final serversChanged =
         selection == null || !listEquals(servers, serverSnapshot);
-    final selectionChanged = selection != null && selection.next != activeId;
-    // Only secure storage may hold the previous account credentials.
-    // Removing the undo record commits all writes.
+    // The effective selection can be the first server with no stored ID.
+    final selectionChange = selection != null && selection.next != activeId
+        ? (previous: activeId, next: selection.next)
+        : null;
     try {
-      final undo = jsonEncode({
-        'servers': _encodeServers(servers),
-        'settings': settings,
-        if (selectionChanged) 'activeServer': activeId,
-        if (nextProxy != null)
-          'networkProxy': await secure.read(key: _proxyKey),
-        if (nextAi != null) ...{
-          'aiServices': await secure.read(key: _aiServicesKey),
-          'aiTarget': aiTarget,
-        },
-      });
-      scope?.check();
-      await secure.write(key: _rollbackKey, value: undo);
-      _pendingRollback = undo;
-      if (serversChanged) {
-        await secure.write(
-          key: 'servers',
-          value: _encodeServers(serverSnapshot),
-        );
-      }
-      if (nextAi != null) {
-        await _writeAiConsent(null);
-        await secure.write(key: _aiServicesKey, value: nextAi.services);
-        await _writeAiTarget(nextAi.target);
-      }
-      if (nextProxy != null) await _writeProxy(nextProxy);
-      if (settingsSnapshot != null) await _writeSettings(settingsSnapshot);
-      if (selectionChanged) await _writeSelection(selection.next);
-      scope?.check();
-      await secure.delete(key: _rollbackKey);
-      _pendingRollback = null;
+      await _storage.writeBackup(
+        previousServers: servers,
+        previousSettings: settings,
+        servers: serversChanged ? serverSnapshot : null,
+        settings: settingsSnapshot,
+        ai: nextAi,
+        proxy: nextProxy,
+        selection: selectionChange,
+        scope: scope,
+      );
     } catch (error) {
-      await _recover();
+      if (await _storage.recover()) settingsWriteError = null;
       if (error is Cancelled) rethrow;
       throw PersistenceError('备份保存失败');
     }
@@ -624,28 +486,11 @@ class AppState extends ChangeNotifier {
         settingsSnapshot == null ? settings : {...settingsSnapshot},
       );
     }
-    if (serversChanged || selectionChanged) {
+    if (serversChanged || selectionChange != null) {
       _applyServers(serverSnapshot, selection: selection);
     } else if (!_disposed) {
       notifyListeners();
     }
-  }
-
-  String _encodeServers(List<Server> items) =>
-      jsonEncode(items.map((s) => s.toStorageJson()).toList());
-
-  Future<void> _persistServers(List<Server> next) async {
-    final pruned = _settingsForServers(next);
-    if (pruned != null) {
-      await _commitBackup(next, settingsSnapshot: pruned);
-      return;
-    }
-    try {
-      await secure.write(key: 'servers', value: _encodeServers(next));
-    } catch (_) {
-      throw PersistenceError('服务器连接保存失败');
-    }
-    _applyServers(next);
   }
 
   void _applyServers(
@@ -654,9 +499,11 @@ class AppState extends ChangeNotifier {
   }) {
     final previous = active;
     final retained = Set<Server>.identity()..addAll(next);
+    final approvals = {for (final server in next) ?server.httpApproval};
     for (final old in servers) {
       if (!retained.contains(old)) {
-        old.httpApproval?.revoke();
+        final approval = old.httpApproval;
+        if (approval != null && !approvals.contains(approval)) approval.revoke();
         _apis.remove(old)?.close();
       }
     }
@@ -860,27 +707,8 @@ class AppState extends ChangeNotifier {
     String? oldDevice,
     RequestScope scope,
   ) async {
-    const key = 'emby.device.namespace.v1';
-    const uuid = Uuid();
-    late String namespace;
-    await _enqueue(() async {
-      scope.check();
-      try {
-        final saved = await secure.read(key: key);
-        scope.check();
-        if (saved != null && Uuid.isValidUUID(fromString: saved)) {
-          namespace = saved;
-        } else {
-          namespace = uuid.v4();
-          await secure.write(key: key, value: namespace);
-        }
-      } on Cancelled {
-        rethrow;
-      } catch (_) {
-        throw PersistenceError('服务器连接保存失败');
-      }
-    });
-    return uuid.v5(
+    final namespace = await _enqueue(() => _storage.embyNamespace(scope));
+    return const Uuid().v5(
       namespace,
       jsonEncode([address, username.trim(), oldDevice]),
     );
@@ -916,25 +744,55 @@ class AppState extends ChangeNotifier {
       trakt.preview(server, localItem(server, item));
   Future<MediaPage> resumePage(Server server, int offset, RequestScope scope) =>
       trakt.home(api(server), offset, scope, (item) => localItem(server, item));
+
+  // A write can finish after its sheet closes or a new status arrives.
+  final _pendingStatuses = <(String, String), RequestScope>{};
+
   Future<void> toggleMediaStatus(
     Server server,
     MediaItem media,
     RequestScope scope, {
     required bool favorite,
   }) async {
-    final item = current(server, media);
-    final next = favorite ? !item.favorite : !item.played;
-    if (favorite) {
-      await api(server).favorite(item.id, next, scope);
-    } else {
-      await api(server).played(item.id, next, scope);
-    }
     scope.check();
+    final item = current(server, media);
     final field = favorite ? 'IsFavorite' : 'Played';
-    if (!favorite) trakt.mark(server, item);
+    final next = favorite ? !item.favorite : !item.played;
+    final key = _userDataKey(server, item.id);
+    final status = (key, field);
+    final previous = _pendingStatuses.remove(status);
+    previous?.cancel();
+    final work = _pendingStatuses[status] = RequestScope.linked([scope]);
+    try {
+      final response = favorite
+          ? api(server).favorite(item.id, next, work)
+          : api(server).played(item.id, next, work);
+      // Returning to the account may race an outstanding HTTP response.
+      await Future.any([response, work.whenCancelled]);
+      scope.check();
+      if (work.cancelled) return;
+    } catch (error) {
+      if (_pendingStatuses[status] != work) return;
+      // A rejected retry tells us nothing about an earlier write that
+      // might already have reached the server.
+      if (previous != null || scope.cancelled || error is Cancelled) {
+        _discardStatus(server, key, field);
+      }
+      rethrow;
+    } finally {
+      if (_pendingStatuses[status] == work) _pendingStatuses.remove(status);
+      work.cancel();
+    }
+    final login = active;
+    final mark =
+        !favorite &&
+        login != null &&
+        server.sameLogin(login) &&
+        trakt.appliesTo(login);
+    if (mark) trakt.mark(login, item);
     updateUserData(server, item, {
       field: next,
-      if (!favorite && trakt.appliesTo(server)) ...{
+      if (mark) ...{
         'PlaybackPositionTicks': 0,
         'PlayedPercentage': next ? 100.0 : 0.0,
         'LastPlayedDate': trakt.api.now().toUtc().toIso8601String(),
@@ -947,6 +805,19 @@ class AppState extends ChangeNotifier {
   int historyRevision(Server server) =>
       _historyRevisions[_userDataKey(server, '')] ?? 0;
 
+  // Cancellation cannot tell us whether the server accepted the change.
+  // Let the next server value through without changing the other fields.
+  void _discardStatus(Server server, String key, String field) {
+    final patch = userData[key];
+    if (patch == null || !patch.containsKey(field)) return;
+    if (patch.length == 1) {
+      userData.remove(key);
+    } else {
+      userData[key] = {...patch}..remove(field);
+    }
+    _userDataChanged(server, key, [field]);
+  }
+
   void updateUserData(Server server, MediaItem item, Json patch) {
     if (!servers.any(
       (s) =>
@@ -958,24 +829,26 @@ class AppState extends ChangeNotifier {
       return;
     }
     final key = _userDataKey(server, item.id);
-    if (patch.containsKey('IsFavorite')) favoriteRevision++;
-    if (patch.containsKey('Played') ||
-        patch.containsKey('PlaybackPositionTicks')) {
-      _historyRevisions[_userDataKey(server, '')] = historyRevision(server) + 1;
-    }
     userData[key] = {...?userData.remove(key), ...patch};
     if (userData.length > 4096) userData.remove(userData.keys.first);
-    notifyListeners();
+    _userDataChanged(server, key, patch.keys);
   }
 
-  Json libraryPreference(Server server, String id) => object(
-    _decode(
-      preferences.get('library/${server.id}/${server.userId}/$id') ?? '{}',
-    ),
-  );
+  void _userDataChanged(Server server, String key, Iterable<String> fields) {
+    // A later write wins even if it assigns the same value. Independent
+    // progress updates must not preserve a stale favorite or vice versa.
+    for (final field in fields) {
+      _pendingStatuses.remove((key, field))?.cancel();
+    }
+    if (fields.contains('IsFavorite')) favoriteRevision++;
+    if (fields.contains('Played') || fields.contains('PlaybackPositionTicks')) {
+      _historyRevisions[_userDataKey(server, '')] = historyRevision(server) + 1;
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Json libraryPreference(Server server, String id) =>
+      _storage.libraryPreference(server, id);
   Future<void> saveLibraryPreference(Server server, String id, Json value) =>
-      preferences.setString(
-        'library/${server.id}/${server.userId}/$id',
-        jsonEncode(value),
-      );
+      _storage.saveLibraryPreference(server, id, value);
 }

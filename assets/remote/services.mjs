@@ -142,7 +142,8 @@ function backup(ui) {
     password.value = secret.value = '';
   };
   provider.onchange();
-  directory.oninput = () => (password.value = '');
+  directory.oninput = user.oninput = () => (password.value = '');
+  const httpNotice = () => hint('HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。');
   async function preview(upload) {
     if (secret.value.length < 10) throw problem('加密口令至少 10 个字符');
     if (!dav.hidden && !directory.value.trim()) throw problem('请填写 WebDAV 目录');
@@ -196,7 +197,7 @@ function backup(ui) {
           : result.proxyEnabled === null
             ? hint('此备份不含代理设置，将保留本机配置。')
             : hint(result.proxyEnabled ? '将恢复代理设置并开启代理。' : '将恢复代理设置并关闭代理。'),
-        result.blockedHttp && hint('HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。'),
+        result.blockedHttp && httpNotice(),
         hint('配置包含登录令牌和应用设置，以加密形式保存。'),
       );
       if (!(await confirmAction(upload ? '确认上传？' : '确认恢复？', body))) return;
@@ -204,8 +205,12 @@ function backup(ui) {
       active = false;
       dialog.close();
       ui.accept(applied.state);
-      if (applied.failed) {
-        sheet('备份已恢复', hint('有 {0} 个连接无法验证，请在服务器列表中重新登录。', applied.failed));
+      if (!upload && (applied.failed || result.blockedHttp)) {
+        sheet(
+          '备份已恢复',
+          applied.failed > 0 && hint('有 {0} 个连接无法验证，请在服务器列表中重新登录。', applied.failed),
+          result.blockedHttp && httpNotice(),
+        );
       } else toast(upload ? '加密配置已上传' : '备份已恢复');
     } finally {
       if (active) await ui.call('cancel').catch(() => {});

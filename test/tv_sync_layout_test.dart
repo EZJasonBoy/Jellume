@@ -89,7 +89,10 @@ void main() {
         isTrue,
       );
       await press(tester, LogicalKeyboardKey.select);
-      expect(app.preferences.getString('cloudBackup/provider'), 'webDav');
+      expect(
+        app.preferences.backupLocation(BackupProvider.values).provider,
+        BackupProvider.webDav,
+      );
       final controls = find.byType(TvKeyboardTarget);
       expect(controls, findsNWidgets(4));
       final upload = find.widgetWithText(GlassActionButton, '预览并上传');

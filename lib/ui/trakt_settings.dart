@@ -53,7 +53,17 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
     });
   }
 
-  String _message(Object? error) => switch (error) {
+  FocusNode get _primaryFocus {
+    final app = AppScope.read(context);
+    if (app.trakt.account == null) return _connectFocus;
+    return app.active == null ? _disconnectFocus : _profileFocus;
+  }
+
+  bool _autofocus(FocusNode? node) =>
+      node != null && TvMode.of(context) && node == _primaryFocus;
+
+  String? _message(Object? error) => switch (error) {
+    null => null,
     TraktFailure.denied => '你拒绝了 Trakt 授权。',
     TraktFailure.expired => '授权码已过期，请重新连接。',
     TraktFailure.unauthorized => 'Trakt 授权已失效，请断开后重新连接。',
@@ -65,6 +75,7 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
     if (_login != null || _saving) return;
     final trakt = AppScope.read(context).trakt;
     final scope = RequestScope();
+    bool current() => mounted && scope == _login;
     setState(() {
       _login = scope;
       _feedback = null;
@@ -75,32 +86,23 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
         clientId: _client.text,
         scope: scope,
         onCode: (code) {
-          if (mounted && !scope.cancelled && scope == _login) {
+          if (current() && !scope.cancelled) {
             setState(() => _code = code);
             _focus(_cancelFocus);
           }
         },
       );
     } catch (error) {
-      if (!scope.cancelled &&
-          error is! Cancelled &&
-          mounted &&
-          scope == _login) {
+      if (current() && !scope.cancelled && error is! Cancelled) {
         _feedback = _message(error);
       }
     } finally {
-      if (mounted && scope == _login) {
+      if (current()) {
         setState(() {
           _login = null;
           _code = null;
         });
-        _focus(
-          trakt.account == null
-              ? _connectFocus
-              : AppScope.read(context).active == null
-              ? _disconnectFocus
-              : _profileFocus,
-        );
+        _focus(_primaryFocus);
       }
     }
   }
@@ -139,27 +141,14 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
 
   Future<void> _disconnect(TraktCoordinator trakt) async {
     if (_saving) return;
-    final confirm = await showDialog<bool>(
-      context: context,
-      animationStyle: TvMode.animationStyleOf(context),
-      builder: (dialog) => GlassConfirmation(
-        title: Text(dialog.tr('断开 Trakt 连接')),
-        content: Text(dialog.tr('将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。')),
-        actions: [
-          TextButton(
-            autofocus: TvMode.of(dialog),
-            onPressed: () => Navigator.pop(dialog, false),
-            child: Text(dialog.tr('取消')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(dialog.tr('断开连接')),
-          ),
-        ],
-      ),
+    final confirm = await GlassConfirmation.ask(
+      context,
+      title: '断开 Trakt 连接',
+      message: '将清除此设备上所有服务器账号的 Trakt 设置和待同步记录。已上传的观看记录会保留。',
+      confirmLabel: '断开连接',
     );
     if (!mounted) return;
-    if (confirm != true) {
+    if (!confirm) {
       _focus(_disconnectFocus);
       return;
     }
@@ -188,9 +177,16 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
     }
   }
 
-  Widget _row(Widget child) => Focus(
-    canRequestFocus: false,
-    child: TvFocusHighlight(radius: 16, child: child),
+  Widget _group(List<Widget> controls, {Widget? header}) => SettingsGroup(
+    divided: true,
+    children: [
+      ?header,
+      for (final control in controls)
+        Focus(
+          canRequestFocus: false,
+          child: TvFocusHighlight(radius: 16, child: control),
+        ),
+    ],
   );
 
   Widget _note(String text) => Padding(
@@ -220,27 +216,167 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
         : field;
   }
 
+  Widget _action(
+    String id,
+    String title,
+    VoidCallback onTap, {
+    IconData? icon,
+    FocusNode? focus,
+    Widget? subtitle,
+  }) => ListTile(
+    key: ValueKey('trakt-$id'),
+    focusNode: focus,
+    autofocus: _autofocus(focus),
+    leading: icon == null ? null : Icon(icon),
+    title: Text(context.tr(title)),
+    subtitle: subtitle,
+    onTap: onTap,
+  );
+
+  Widget _toggle(
+    String id,
+    String title,
+    String subtitle,
+    bool value,
+    Future<void> Function(bool) update, {
+    FocusNode? focus,
+  }) => SwitchListTile.adaptive(
+    key: ValueKey('trakt-$id'),
+    focusNode: focus,
+    autofocus: _autofocus(focus),
+    title: Text(context.tr(title)),
+    subtitle: Text(subtitle),
+    value: value,
+    onChanged: (next) => _save(() => update(next)),
+  );
+
+  List<Widget> _connectPrompt(String? profile) => [
+    _note(
+      context.tr(
+        '授权后，Jellume 会读取你的 Trakt 用户名和账号 ID。同步时，Jellume 会向 Trakt 发送匹配影片的公开编号、播放进度和观看时间，并读取进度与近期观看记录。不会上传媒体文件或服务器登录信息。',
+      ),
+    ),
+    if (profile != null)
+      _note(context.tr('仅为 {0} 开启。其他服务器账号需要单独开启。', [profile])),
+    if (traktClientId.isEmpty) _clientField(),
+    _group([
+      _action(
+        'connect',
+        '连接 Trakt',
+        _connect,
+        icon: CupertinoIcons.link,
+        focus: _connectFocus,
+      ),
+    ]),
+  ];
+
+  List<Widget> _authorizing(TraktCoordinator trakt) {
+    final code = _code;
+    return [
+      if (code != null)
+        _Activation(code: code, now: trakt.api.now)
+      else
+        InlineStatus(StatusKind.loading, context.tr('正在获取授权码')),
+      const SizedBox(height: 12),
+      _group([
+        if (code != null && !TvMode.isTelevision(context))
+          _action(
+            'open',
+            '复制授权码并打开 Trakt',
+            () => _open(code),
+            icon: CupertinoIcons.arrow_up_right_square,
+          ),
+        _action('cancel', '取消', () => _login?.cancel(), focus: _cancelFocus),
+      ]),
+    ];
+  }
+
+  Widget? _syncSubtitle(TraktCoordinator trakt) {
+    final pending = trakt.pending;
+    if (pending > 0) return Text(context.tr('有 {0} 条观看进度待同步', [pending]));
+    final last = trakt.lastSync?.toLocal();
+    if (last == null) return null;
+    final date = MaterialLocalizations.of(context).formatShortDate(last);
+    final time = TimeOfDay.fromDateTime(last).format(context);
+    return Text(context.tr('上次同步 {0}', ['$date $time']));
+  }
+
+  List<Widget> _connected(
+    TraktCoordinator trakt,
+    TraktAccount account,
+    String? profile,
+  ) => [
+    _group(
+      [
+        if (profile != null)
+          _toggle(
+            'profile',
+            '为当前服务器账号开启同步',
+            profile,
+            trakt.enabled,
+            (value) => trakt.configure(enabled: value),
+            focus: _profileFocus,
+          ),
+        if (trakt.enabled) ...[
+          _toggle(
+            'record',
+            '向 Trakt 记录观看进度',
+            context.tr('播放、暂停和结束时更新进度，符合条件的影片会记为已看。'),
+            trakt.record,
+            (value) => trakt.configure(record: value),
+          ),
+          _toggle(
+            'resume',
+            '从 Trakt 续播',
+            context.tr('在首页和播放前核对进度，无法判断时由你选择。'),
+            trakt.resume,
+            (value) => trakt.configure(resume: value),
+          ),
+        ],
+      ],
+      header: ListTile(
+        leading: const Icon(CupertinoIcons.person_crop_circle),
+        title: Text(account.username.isEmpty ? 'Trakt' : account.username),
+        subtitle: Text(context.tr('已连接 Trakt')),
+      ),
+    ),
+    if (profile == null) _note(context.tr('添加媒体服务器后，可为该账号开启同步。')),
+    const SizedBox(height: 16),
+    _group([
+      if (trakt.record || trakt.resume)
+        _action(
+          'sync',
+          _syncing ? '正在同步' : '立即同步',
+          () => _sync(trakt),
+          icon: CupertinoIcons.arrow_clockwise,
+          subtitle: _syncSubtitle(trakt),
+        ),
+      _action(
+        'disconnect',
+        '断开 Trakt 连接',
+        () => _disconnect(trakt),
+        icon: CupertinoIcons.link,
+        focus: _disconnectFocus,
+      ),
+    ]),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final trakt = app.trakt;
-    final account = trakt.account, server = app.active;
-    final code = _code;
-    final tv = TvMode.of(context);
+    final server = app.active;
     final profile = server == null
         ? null
         : [
             server.name,
             if (server.userName.isNotEmpty) server.userName,
           ].join(' · ');
-    final last = trakt.lastSync?.toLocal();
     final problem =
         _feedback ??
-        (trakt.api.requiresLogin
-            ? _message(TraktFailure.unauthorized)
-            : trakt.lastError == null
-            ? null
-            : _message(trakt.lastError));
+        _message(
+          trakt.api.requiresLogin ? TraktFailure.unauthorized : trakt.lastError,
+        );
 
     return PopScope(
       onPopInvokedWithResult: (popped, _) {
@@ -253,147 +389,12 @@ class _TraktSettingsPageState extends State<TraktSettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (account == null && _login == null) ...[
-                _note(
-                  context.tr(
-                    '授权后，Jellume 会读取你的 Trakt 用户名和账号 ID。同步时，Jellume 会向 Trakt 发送匹配影片的公开编号、播放进度和观看时间，并读取进度与近期观看记录。不会上传媒体文件或服务器登录信息。',
-                  ),
-                ),
-                if (profile != null)
-                  _note(context.tr('仅为 {0} 开启。其他服务器账号需要单独开启。', [profile])),
-                if (traktClientId.isEmpty) _clientField(),
-                SettingsGroup(
-                  children: [
-                    _row(
-                      ListTile(
-                        key: const ValueKey('trakt-connect'),
-                        focusNode: _connectFocus,
-                        autofocus: tv,
-                        leading: const Icon(CupertinoIcons.link),
-                        title: Text(context.tr('连接 Trakt')),
-                        onTap: _connect,
-                      ),
-                    ),
-                  ],
-                ),
-              ] else if (account == null) ...[
-                if (code != null)
-                  _Activation(code: code, now: trakt.api.now)
-                else
-                  InlineStatus(StatusKind.loading, context.tr('正在获取授权码')),
-                const SizedBox(height: 12),
-                SettingsGroup(
-                  divided: true,
-                  children: [
-                    if (code != null && !TvMode.isTelevision(context))
-                      _row(
-                        ListTile(
-                          key: const ValueKey('trakt-open'),
-                          leading: const Icon(
-                            CupertinoIcons.arrow_up_right_square,
-                          ),
-                          title: Text(context.tr('复制授权码并打开 Trakt')),
-                          onTap: () => _open(code),
-                        ),
-                      ),
-                    _row(
-                      ListTile(
-                        key: const ValueKey('trakt-cancel'),
-                        focusNode: _cancelFocus,
-                        title: Text(context.tr('取消')),
-                        onTap: () => _login?.cancel(),
-                      ),
-                    ),
-                  ],
-                ),
-              ] else ...[
-                SettingsGroup(
-                  divided: true,
-                  children: [
-                    ListTile(
-                      leading: const Icon(CupertinoIcons.person_crop_circle),
-                      title: Text(
-                        account.username.isEmpty ? 'Trakt' : account.username,
-                      ),
-                      subtitle: Text(context.tr('已连接 Trakt')),
-                    ),
-                    if (profile != null)
-                      _row(
-                        SwitchListTile.adaptive(
-                          key: const ValueKey('trakt-profile'),
-                          focusNode: _profileFocus,
-                          autofocus: tv,
-                          title: Text(context.tr('为当前服务器账号开启同步')),
-                          subtitle: Text(profile),
-                          value: trakt.enabled,
-                          onChanged: (value) =>
-                              _save(() => trakt.configure(enabled: value)),
-                        ),
-                      ),
-                    if (trakt.enabled) ...[
-                      _row(
-                        SwitchListTile.adaptive(
-                          key: const ValueKey('trakt-record'),
-                          value: trakt.record,
-                          title: Text(context.tr('向 Trakt 记录观看进度')),
-                          subtitle: Text(
-                            context.tr('播放、暂停和结束时更新进度，符合条件的影片会记为已看。'),
-                          ),
-                          onChanged: (value) =>
-                              _save(() => trakt.configure(record: value)),
-                        ),
-                      ),
-                      _row(
-                        SwitchListTile.adaptive(
-                          key: const ValueKey('trakt-resume'),
-                          value: trakt.resume,
-                          title: Text(context.tr('从 Trakt 续播')),
-                          subtitle: Text(context.tr('在首页和播放前核对进度，无法判断时由你选择。')),
-                          onChanged: (value) =>
-                              _save(() => trakt.configure(resume: value)),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                if (server == null) _note(context.tr('添加媒体服务器后，可为该账号开启同步。')),
-                const SizedBox(height: 16),
-                SettingsGroup(
-                  divided: true,
-                  children: [
-                    if (trakt.record || trakt.resume)
-                      _row(
-                        ListTile(
-                          key: const ValueKey('trakt-sync'),
-                          leading: const Icon(CupertinoIcons.arrow_clockwise),
-                          title: Text(context.tr(_syncing ? '正在同步' : '立即同步')),
-                          subtitle: trakt.pending > 0
-                              ? Text(
-                                  context.tr('有 {0} 条观看进度待同步', [trakt.pending]),
-                                )
-                              : last == null
-                              ? null
-                              : Text(
-                                  context.tr('上次同步 {0}', [
-                                    '${MaterialLocalizations.of(context).formatShortDate(last)} ${TimeOfDay.fromDateTime(last).format(context)}',
-                                  ]),
-                                ),
-                          onTap: () => _sync(trakt),
-                        ),
-                      ),
-                    _row(
-                      ListTile(
-                        key: const ValueKey('trakt-disconnect'),
-                        focusNode: _disconnectFocus,
-                        autofocus: tv && server == null,
-                        leading: const Icon(CupertinoIcons.link),
-                        title: Text(context.tr('断开 Trakt 连接')),
-                        onTap: () => _disconnect(trakt),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+              if (trakt.account case final account?)
+                ..._connected(trakt, account, profile)
+              else if (_login != null)
+                ..._authorizing(trakt)
+              else
+                ..._connectPrompt(profile),
               if (problem != null)
                 InlineStatus(StatusKind.error, context.tr(problem)),
               _note(

@@ -29,6 +29,18 @@ class RequestScope {
   final _parents = <RequestScope>{};
   final _children = <RequestScope>{};
   final _requests = <Completer<void>>{};
+
+  /// Completes once, including for late listeners. Use a linked scope and
+  /// cancel it in finally when racing work that may ignore cancellation.
+  late final Future<void> whenCancelled = _cancellationSignal();
+
+  Future<void> _cancellationSignal() {
+    if (cancelled) return Future.value();
+    final signal = Completer<void>();
+    _requests.add(signal);
+    return signal.future;
+  }
+
   Future<void> delay(Duration duration) async {
     check();
     final done = Completer<void>();

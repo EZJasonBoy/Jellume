@@ -36,6 +36,12 @@ Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
   await settle(tester);
 }
 
+Future<void> finishLogin(WidgetTester tester) async {
+  await advance(tester, const Duration(seconds: 1));
+  await advance(tester, const Duration(seconds: 1));
+  await settle(tester);
+}
+
 Future<AppState> open(
   WidgetTester tester,
   TraktFixture fixture, {
@@ -116,11 +122,15 @@ void main() {
     (tester) async {
       final fixture = TraktFixture()..seed(linked: false);
       final app = await open(tester, fixture, large: true);
-      expect(find.textContaining('Trakt username and account ID'), findsOneWidget);
-      expect(find.textContaining('public IDs, progress and viewing times'), findsOneWidget);
-      expect(find.textContaining('progress and recent history'), findsOneWidget);
-      expect(find.textContaining('Sync will start for'), findsOneWidget);
-      expect(find.textContaining('separately for other server accounts'), findsOneWidget);
+      for (final notice in [
+        'Trakt username and account ID',
+        'public IDs, progress and viewing times',
+        'progress and recent history',
+        'Sync will start for',
+        'separately for other server accounts',
+      ]) {
+        expect(find.textContaining(notice), findsOneWidget);
+      }
       final messenger = tester.binding.defaultBinaryMessenger;
       const device = MethodChannel('app.altriayu.jellume/device');
       MethodCall? activation;
@@ -154,9 +164,7 @@ void main() {
       expect(activation?.method, 'openTraktActivation');
       expect(activation?.arguments, 'https://trakt.tv/activate');
       expect(clipboard, 'ABCD1234');
-      await advance(tester, const Duration(seconds: 1));
-      await advance(tester, const Duration(seconds: 1));
-      await settle(tester);
+      await finishLogin(tester);
       expect(app.trakt.account?.username, 'Test account');
       expect(app.trakt.enabled && app.trakt.record && app.trakt.resume, isTrue);
       expect(
@@ -166,6 +174,9 @@ void main() {
         findsOneWidget,
       );
       expect(control('sync'), findsOneWidget);
+      expect(find.text('Sync this server account'), findsOneWidget);
+      expect(find.text('Fixture · fixture'), findsOneWidget);
+      expect(find.text('Resume from Trakt'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -187,6 +198,30 @@ void main() {
     },
   );
 
+  testWidgets(
+    'TV login without a server focuses disconnect and new servers start opted out',
+    (tester) async {
+      final fixture = TraktFixture()..seed(linked: false);
+      final app = await open(tester, fixture, tv: true);
+      await app.saveServers([]);
+      await settle(tester);
+      await press(tester, LogicalKeyboardKey.select);
+      await finishLogin(tester);
+      expect(focused(control('disconnect')), isTrue);
+      expect(find.text('添加媒体服务器后，可为该账号开启同步。'), findsOneWidget);
+      expect(control('profile'), findsNothing);
+      expect(control('sync'), findsNothing);
+
+      await app.saveServers([fixtureServer]);
+      await settle(tester);
+      expect(find.text('添加媒体服务器后，可为该账号开启同步。'), findsNothing);
+      expect(tester.widget<SwitchListTile>(control('profile')).value, isFalse);
+      expect(control('record'), findsNothing);
+      expect(control('resume'), findsNothing);
+      expect(control('sync'), findsNothing);
+    },
+  );
+
   for (final apple in [false, true]) {
     final select = apple ? LogicalKeyboardKey.enter : LogicalKeyboardKey.select;
     const down = LogicalKeyboardKey.arrowDown;
@@ -204,9 +239,7 @@ void main() {
         expect(focused(control('connect')), isTrue);
         expect(app.trakt.account, isNull);
         await press(tester, select);
-        await advance(tester, const Duration(seconds: 1));
-        await advance(tester, const Duration(seconds: 1));
-        await settle(tester);
+        await finishLogin(tester);
         expect(app.trakt.enabled, isTrue);
         expect(focused(control('profile')), isTrue);
         await press(tester, select);
@@ -219,10 +252,24 @@ void main() {
         expect(app.trakt.record, isFalse);
         await press(tester, down);
         expect(focused(control('resume')), isTrue);
+        await press(tester, select);
+        expect(app.trakt.resume, isFalse);
+        expect(control('sync'), findsNothing);
+        expect(focused(control('resume')), isTrue);
+        await press(tester, select);
+        expect(app.trakt.resume, isTrue);
         await press(tester, down);
         expect(focused(control('sync')), isTrue);
+        fixture.online = false;
         await press(tester, select);
+        final offline = find.text('暂时无法连接 Trakt，请稍后重试。');
+        expect(offline, findsOneWidget);
+        expect(focused(control('sync')), isTrue);
+        fixture.online = true;
+        await press(tester, select);
+        expect(offline, findsNothing);
         expect(app.trakt.lastSync, isNotNull);
+        expect(find.textContaining('上次同步 '), findsOneWidget);
         await press(tester, down);
         expect(focused(control('disconnect')), isTrue);
         await press(tester, select);

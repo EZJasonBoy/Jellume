@@ -154,10 +154,15 @@ void main() {
 
       await check(0, 100);
       final file = root.listSync(recursive: true).whereType<File>().single;
-      for (var i = 0; i < 100 && file.lengthSync() < 512 * 1024; i++) {
+      for (var i = 0; i < 100 && cache.storedBytes < cache.forwardBytes; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       expect(file.lengthSync(), greaterThanOrEqualTo(512 * 1024));
+      expect(cache.storedBytes, mib);
+      // Both a hit and a GET at the write cursor reuse the paused prefetch.
+      await check(50, 100);
+      await check(mib, mib + 10);
+      expect(starts, [0]);
       await check(100, 3 * mib + 10);
       await check(3 * mib - 1000, 3 * mib);
       expect(starts, [0]);

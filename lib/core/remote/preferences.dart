@@ -25,11 +25,13 @@ class TvPreferences {
         labels: ['跟随系统', '浅色', '深色'],
       ),
       const _Field('accentColor', '主题强调色', options: accentPresets),
-      const _Field(
-        'defaultModule',
+      _Field(
+        defaultModuleSetting,
         '默认打开',
-        options: [0, 1, 2, 3, 4],
-        labels: ['首页', '服务器', '搜索', '观看记录', '设置'],
+        options: List.unmodifiable(AppModule.values.map((module) => module.id)),
+        labels: List.unmodifiable(
+          AppModule.values.map((module) => module.title),
+        ),
       ),
     ],
     '高级设置': [

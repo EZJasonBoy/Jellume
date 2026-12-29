@@ -20,16 +20,19 @@ final _controlChars = RegExp(r'[\x00-\x1f\x7f]');
 const _forbiddenKeys = {'__proto__', 'constructor', 'prototype'};
 const _intSettings = {
   'accentColor',
-  'defaultModule',
+  defaultModuleSetting,
   'playerCacheSizeMB',
   forwardCacheSetting,
   backCacheSetting,
   tvForwardCacheSetting,
   tvBackCacheSetting,
 };
-const _settingRanges = <String, (num, num)>{
+final _settingRanges = <String, (num, num)>{
   'accentColor': (0, 0xffffffff),
-  'defaultModule': (0, 4),
+  defaultModuleSetting: (
+    AppModule.homeId,
+    AppModule.values.map((module) => module.id).reduce(max),
+  ),
   'previewTimePercent': (0, 100),
   'rewindSeconds': (1, 3600),
   'forwardSeconds': (1, 3600),

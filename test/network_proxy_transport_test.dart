@@ -104,6 +104,31 @@ subjectAltName=IP:127.0.0.1,DNS:media.invalid
   }
 }
 
+Future<Uint8List> _socksMessage(
+  StreamIterator<Uint8List> input, {
+  required bool greeting,
+}) async {
+  final bytes = <int>[];
+  while (await input.moveNext()) {
+    bytes.addAll(input.current);
+    // The method count is byte 2. A domain CONNECT gives its length in byte 5.
+    if (bytes.length < (greeting ? 2 : 5)) continue;
+    final length = greeting
+        ? 2 + bytes[1]
+        : switch (bytes[3]) {
+            1 => 4 + 4 + 2,
+            3 => 5 + bytes[4] + 2,
+            4 => 4 + 16 + 2,
+            _ => fail('Unexpected SOCKS5 address type'),
+          };
+    if (bytes.length < length) continue;
+    // The client waits for our reply before sending the next message.
+    expect(bytes, hasLength(length));
+    return Uint8List.fromList(bytes);
+  }
+  throw const SocketException.closed();
+}
+
 Future<String> _headers(StreamIterator<Uint8List> input) async {
   var text = '';
   while (await input.moveNext()) {
@@ -112,6 +137,18 @@ Future<String> _headers(StreamIterator<Uint8List> input) async {
     if (text.length > 8192) break;
   }
   throw const HttpException('Missing headers');
+}
+
+Future<void> _streamVideo(Socket socket) async {
+  const chunks = 64;
+  final chunk = ascii.encode('a' * 4096);
+  socket.write(
+    'HTTP/1.1 200 OK\r\nContent-Length: ${chunks * chunk.length}\r\n\r\n',
+  );
+  for (var i = 0; i < chunks; i++) {
+    socket.add(chunk);
+    await socket.flush();
+  }
 }
 
 /// This fixture never resolves the requested destination or forwards outside
@@ -126,7 +163,6 @@ class _ProxyServer {
   final sockets = <Socket>{};
   bool reject = false;
   bool stall = false;
-  bool reuse = false;
   final entered = Completer<void>();
   final disconnected = Completer<void>();
 
@@ -158,12 +194,11 @@ class _ProxyServer {
         socket = await SecureSocket.secureServer(socket, context);
         sockets.add(socket);
       }
-      final input = StreamIterator(socket);
+      var input = StreamIterator(socket);
       var secure = false;
-      String? request;
+      String? forwardedRequest;
       if (type == ProxyType.socks5) {
-        if (!await input.moveNext()) return;
-        expect(input.current, [5, 1, 0]);
+        expect(await _socksMessage(input, greeting: true), [5, 1, 0]);
         if (!entered.isCompleted) entered.complete();
         if (stall) {
           await input.moveNext();
@@ -173,8 +208,8 @@ class _ProxyServer {
         await socket.flush();
         await Future<void>.delayed(const Duration(milliseconds: 5));
         socket.add([reject ? 255 : 0]);
-        if (reject || !await input.moveNext()) return;
-        final data = input.current;
+        if (reject) return;
+        final data = await _socksMessage(input, greeting: false);
         expect(data.take(3), [5, 1, 0]);
         final port = data[data.length - 2] * 256 + data.last;
         final host = data[3] == 3
@@ -207,22 +242,20 @@ class _ProxyServer {
           if (reject) return;
           secure = true;
         } else {
-          request = head;
+          forwardedRequest = head;
         }
       }
       if (secure) {
         socket = await SecureSocket.secureServer(socket, context);
         sockets.add(socket);
-        request = await _headers(StreamIterator(socket));
+        input = StreamIterator(socket);
       }
-      requests.add(request ?? await _headers(input));
-      if (reuse) {
-        socket.write('HTTP/1.1 200 OK\r\nContent-Length: 262144\r\n\r\n');
-        for (var i = 0; i < 64; i++) {
-          socket.add(Uint8List(4096)..fillRange(0, 4096, 97));
-          await socket.flush();
-        }
-        requests.add(await _headers(input));
+      var request = forwardedRequest ?? await _headers(input);
+      while (true) {
+        requests.add(request);
+        if (!request.startsWith('GET /video ')) break;
+        await _streamVideo(socket);
+        request = await _headers(input);
       }
       socket.write(
         'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy',
@@ -336,21 +369,59 @@ void main() {
       expect(proxy.entered.isCompleted, isTrue);
     });
   }
+
   test(
-    'SOCKS5 streams an IPv6 response and reuses the negotiated tunnel',
+    'SOCKS5 fixture reads a fragmented greeting and domain CONNECT',
     () async {
-      final proxy = await _ProxyServer.start(ProxyType.socks5, tls.server)
-        ..reuse = true;
-      final client = proxy.config.createHttpClient();
-      addTearDown(() => client.close(force: true));
-      const origin = 'http://[fd00::1]:8096';
-      expect(await _get(client, '$origin/video'), 'a' * 262144);
-      expect(await _get(client, '$origin/next'), 'proxy');
-      expect(proxy.connections, ['fd00::1:8096']);
-      expect(proxy.requests.first, startsWith('GET /video HTTP/1.1'));
-      expect(proxy.requests.last, startsWith('GET /next HTTP/1.1'));
+      const greeting = [5, 1, 0];
+      const connect = [5, 1, 0, 3, 3, 97, 98, 99, 1, 187]; // abc:443
+      final input = StreamIterator(
+        Stream.fromIterable([
+          for (final byte in [...greeting, ...connect])
+            Uint8List.fromList([byte]),
+        ]),
+      );
+      expect(await _socksMessage(input, greeting: true), greeting);
+      expect(await _socksMessage(input, greeting: false), connect);
+      expect(await input.moveNext(), isFalse);
     },
   );
+
+  group('SOCKS5', () {
+    const origin = 'http://[fd00::1]:8096';
+    final videoBody = 'a' * (256 * 1024);
+    late _ProxyServer proxy;
+    late HttpClient client;
+
+    setUp(() async {
+      proxy = await _ProxyServer.start(ProxyType.socks5, tls.server);
+      // The body can finish before HttpClient returns the tunnel to its pool.
+      // Queue the next request until the tunnel is idle or closed.
+      client = proxy.config.createHttpClient()..maxConnectionsPerHost = 1;
+      addTearDown(() => client.close(force: true));
+    });
+
+    test('streams an IPv6 response and reuses the negotiated tunnel', () async {
+      expect(await _get(client, '$origin/video'), videoBody);
+      expect(await _get(client, '$origin/next'), 'proxy');
+      expect(proxy.connections, ['fd00::1:8096']);
+      expect(proxy.requests, [
+        startsWith('GET /video HTTP/1.1'),
+        startsWith('GET /next HTTP/1.1'),
+      ]);
+    });
+
+    test('negotiates a new tunnel after Connection: close', () async {
+      expect(await _get(client, '$origin/next'), 'proxy');
+      expect(await _get(client, '$origin/video'), videoBody);
+      expect(proxy.connections, ['fd00::1:8096', 'fd00::1:8096']);
+      expect(proxy.requests, [
+        startsWith('GET /next HTTP/1.1'),
+        startsWith('GET /video HTTP/1.1'),
+      ]);
+    });
+  });
+
   test(
     'HTTPS proxy requires a trusted proxy certificate even for HTTP',
     () async {

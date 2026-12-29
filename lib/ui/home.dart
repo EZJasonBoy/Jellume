@@ -44,59 +44,54 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
   HomeController? controller;
-  int? _historyRevision, _favoriteRevision, _traktRevision;
+  (int, int)? _progressRevision;
+  int? _favoriteRevision;
+
   @override
   bool get pageEnabled => widget.active;
-  List<MediaItem> get libraries => controller?.libraries ?? [];
-  Map<String, MediaPager> get rows => controller?.rows ?? {};
-  bool get loading => controller?.loading ?? false;
-  Object? get error => controller?.error;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _syncHome();
+  }
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    final changed = oldWidget.server != widget.server;
+    if (changed) {
+      controller?.dispose();
+      controller = null;
+    }
+    super.didUpdateWidget(oldWidget);
+    if (changed) _syncHome();
+  }
+
+  static PageFetcher _resumeFetcher(AppState app, Server server) =>
+      (offset, scope) => app.resumePage(server, offset, scope);
+
+  void _syncHome() {
     final server = widget.server;
     if (server == null) return;
-    final app = AppScope.select(
-      context,
-      (s) => (
-        s.active,
-        s.historyRevision(server),
-        s.favoriteRevision,
-        s.trakt.revision,
-      ),
-    )!;
-    final revision = app.historyRevision(server);
-    final changed =
-        _historyRevision != revision || _traktRevision != app.trakt.revision;
-    _traktRevision = app.trakt.revision;
-    _historyRevision = revision;
+    final app = AppScope.read(context);
+    final progress = (app.historyRevision(server), app.trakt.revision);
+    final progressChanged = _progressRevision != progress;
     final favoritesChanged = _favoriteRevision != app.favoriteRevision;
+    _progressRevision = progress;
     _favoriteRevision = app.favoriteRevision;
-    if (controller != null) {
-      final favorites = rows[HomeController.favorites];
-      if (favoritesChanged && app.active == server && favorites != null) {
-        final count = favorites.items.length;
-        favorites.removeWhere((item) => !app.current(server, item).favorite);
-        if (favorites.items.length == count ||
-            (favorites.items.isEmpty && !favorites.complete)) {
-          if (favorites.refreshing) favorites.cancel();
-          unawaited(favorites.load(refresh: true));
-        }
+    if (controller case final home?) {
+      if (app.active != server) return;
+      if (favoritesChanged) {
+        home.refreshFavorites((item) => app.current(server, item).favorite);
       }
-      if (changed && app.active == server) {
-        for (final key in ['resume', 'next']) {
-          final pager = rows[key];
-          if (pager == null) continue;
-          if (pager.refreshing) pager.cancel();
-          unawaited(pager.load(refresh: true));
-        }
-      }
+      if (progressChanged) home.refreshProgress();
       return;
     }
+
     final preload = widget.topShelf != null && !isPageActive;
     final home = controller = HomeController(
       app.api(server),
-      resume: (offset, scope) => app.resumePage(server, offset, scope),
+      resume: _resumeFetcher(app, server),
       active: isPageActive || preload,
     )..addListener(update);
     unawaited(
@@ -108,7 +103,7 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
 
   @override
   void visibilityChanged(bool active) => controller?.setActive(active);
-  Future<void> load() => controller?.refresh() ?? Future.value();
+
   void update() {
     if (mounted) setState(() {});
   }
@@ -129,6 +124,8 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
         onAdd: ServerForm.show,
       );
     }
+    // AppScope keeps the selections from the latest build. Include Trakt even
+    // on carousel or pager rebuilds that skip didChangeDependencies.
     final app = AppScope.select(
       context,
       (s) => (
@@ -136,100 +133,36 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
         s.revision,
         s.favoriteRevision,
         s.historyRevision(server),
+        s.trakt.revision,
         s.flag('showPreviewImage'),
       ),
     )!;
     final api = app.api(server);
-    final heroes = controller?.heroes ?? <MediaItem>[];
-    final hero = controller?.hero;
-    if (controller != null && !loading && error == null) {
-      widget.topShelf?.publish(api, heroes, context.strings);
-    }
+    final data = controller!;
+    final ready = !data.loading && data.error == null;
+    final heroes = data.heroes;
+    final hero = data.hero;
+    if (ready) widget.topShelf?.publish(api, heroes, context.strings);
     final tv = TvMode.of(context);
-    final sections =
-        controller?.sections.where((entry) => entry.key != 'resume').toList() ??
-        [];
-    final actions = <Widget>[
-      if (!tv) ...[
-        Builder(
-          builder: (trigger) => IconButton(
-            tooltip: context.tr('选择服务器'),
-            onPressed: () => sheet(
-              trigger,
-              SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SheetHeader(context.tr('切换服务器')),
-                    ...app.servers.map(
-                      (s) => ListTile(
-                        leading: ServerIcon(s.protocol),
-                        title: Text(s.name),
-                        subtitle: Text(serverSubtitle(context, s)),
-                        trailing: s.id == server.id
-                            ? const Icon(CupertinoIcons.checkmark)
-                            : null,
-                        onTap: () async {
-                          Navigator.pop(context);
-                          try {
-                            await selectSavedServer(context, app, s);
-                          } on PersistenceError {
-                            // The app displays the storage error.
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                  ],
-                ),
-              ),
-            ),
-            icon: const Icon(CupertinoIcons.square_stack_3d_up),
-          ),
-        ),
-        IconButton(
-          tooltip: context.tr('搜索'),
-          onPressed: widget.search,
-          icon: const Icon(CupertinoIcons.search),
-        ),
-      ],
-    ];
     final home = Ambient(
       contentBackground: true,
       image: hero == null ? null : api.artwork(hero, 'Backdrop', 480),
       child: RefreshIndicator(
-        onRefresh: load,
+        onRefresh: data.refresh,
         child: CustomScrollView(
           key: PageStorageKey('home/${server.id}'),
           scrollCacheExtent: tv ? const ScrollCacheExtent.viewport(.75) : null,
           slivers: [
-            SliverToBoxAdapter(
-              child: tv
-                  ? Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-                      child: Text(
-                        server.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(color: secondaryText(context)),
-                      ),
-                    )
-                  : PageTitle(
-                      context.tr('现在，开始放映'),
-                      subtitle: server.name,
-                      actions: actions,
-                    ),
-            ),
-            if (error != null)
+            SliverToBoxAdapter(child: _header(server, app, tv)),
+            if (data.error case final error?)
               SliverToBoxAdapter(
                 child: FeedbackPane(
                   title: context.tr('媒体库加载失败'),
-                  message: readableError(error!, context.strings),
-                  retry: load,
+                  message: readableError(error, context.strings),
+                  retry: data.refresh,
                 ),
               ),
-            if (loading && libraries.isEmpty)
+            if (data.loading && data.libraries.isEmpty)
               const SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.all(60),
@@ -238,126 +171,32 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
               ),
             if (heroes.isNotEmpty)
               SliverToBoxAdapter(
+                key: ObjectKey(data),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                   child: HeroCarousel(
                     server: server,
                     items: heroes,
                     active: isPageActive,
-                    onChanged: controller!.selectHero,
+                    onChanged: data.selectHero,
                   ),
                 ),
               ),
-            if (rows['resume'] case final resume?)
+            if (data.resumePager case final resume?)
               SliverToBoxAdapter(
-                child: MediaSection(
-                  key: ValueKey(resume),
-                  active: isPageActive,
-                  server: server,
-                  title: context.tr('继续观看'),
-                  pager: resume,
-                  landscape: true,
+                child: _section(context, server, HomeFeed.resume, resume),
+              ),
+            if (data.libraries.isNotEmpty)
+              SliverToBoxAdapter(
+                child: _libraryShelf(
+                  server,
+                  data,
+                  tv,
+                  app.flag('showPreviewImage') ? api : null,
                 ),
               ),
-            if (libraries.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(20, 0, 20, 12),
-                      child: Text(
-                        context.tr('我的媒体'),
-                        style: tv
-                            ? Theme.of(context).textTheme.headlineSmall
-                            : const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w600,
-                              ),
-                      ),
-                    ),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final width = tv
-                            ? _tvShelfCardWidth(constraints.maxWidth)
-                            : 188.0;
-                        return SizedBox(
-                          height: tv
-                              ? width * 9 / 16 + _tvShelfFocusGutter * 2
-                              : 116,
-                          child: ListView.separated(
-                            scrollCacheExtent: tv
-                                ? const ScrollCacheExtent.viewport(.5)
-                                : null,
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: tv ? _tvShelfFocusGutter : 0,
-                            ),
-                            scrollDirection: Axis.horizontal,
-                            itemCount: libraries.length,
-                            separatorBuilder: (_, _) =>
-                                SizedBox(width: tv ? _tvShelfGap : 12),
-                            itemBuilder: (context, i) {
-                              final lib = libraries[i];
-                              final image = app.flag('showPreviewImage')
-                                  ? api.artwork(lib)
-                                  : null;
-                              return LibraryTile(
-                                width: width,
-                                server: server,
-                                library: lib,
-                                items: rows[lib.id]?.items ?? const [],
-                                cover: image,
-                                onTap: () => openMedia(
-                                  context,
-                                  server,
-                                  lib,
-                                  libraryRoot: true,
-                                ),
-                              );
-                            },
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 24),
-                  ],
-                ),
-              ),
-            if (sections.isNotEmpty)
-              SliverList.builder(
-                itemCount: sections.length,
-                findChildIndexCallback: (key) {
-                  final index = sections.indexWhere(
-                    (entry) => ValueKey(entry.key) == key,
-                  );
-                  return index < 0 ? null : index;
-                },
-                itemBuilder: (context, index) {
-                  final entry = sections[index];
-                  return MediaSection(
-                    key: ValueKey(entry.key),
-                    isLatest: entry.key != 'next',
-                    isFavorites: entry.key == HomeController.favorites,
-                    active: isPageActive,
-                    server: server,
-                    title: entry.key == HomeController.favorites
-                        ? 'Favourite'
-                        : entry.key == 'next'
-                        ? context.tr('接下来')
-                        : context.tr('最新{0}', [
-                            libraries
-                                    .where((l) => l.id == entry.key)
-                                    .firstOrNull
-                                    ?.localizedName(context.strings) ??
-                                '',
-                          ]),
-                    pager: entry.value,
-                    landscape: entry.key == 'next',
-                  );
-                },
-              ),
-            if (!loading && error == null && libraries.isEmpty)
+            if (data.shelves.isNotEmpty) _shelves(server, data),
+            if (ready && data.libraries.isEmpty)
               SliverToBoxAdapter(
                 child: FeedbackPane(
                   title: context.tr('还没有媒体库'),
@@ -384,10 +223,197 @@ class _HomePageState extends State<HomePage> with PageVisibility<HomePage> {
       child: home,
     );
   }
+
+  Widget _header(Server server, AppState app, bool tv) {
+    if (tv) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+        child: Text(
+          server.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: secondaryText(context)),
+        ),
+      );
+    }
+    return PageTitle(
+      context.tr('现在，开始放映'),
+      subtitle: server.name,
+      actions: [
+        Builder(
+          builder: (trigger) => IconButton(
+            tooltip: context.tr('选择服务器'),
+            onPressed: () => _chooseServer(trigger, app, server),
+            icon: const Icon(CupertinoIcons.square_stack_3d_up),
+          ),
+        ),
+        IconButton(
+          tooltip: context.tr('搜索'),
+          onPressed: widget.search,
+          icon: const Icon(CupertinoIcons.search),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _chooseServer(
+    BuildContext trigger,
+    AppState app,
+    Server current,
+  ) async {
+    final selected = await sheet<Server>(
+      trigger,
+      SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SheetHeader(context.tr('切换服务器')),
+            for (final server in app.servers)
+              ListTile(
+                leading: ServerIcon(server.protocol),
+                title: Text(server.name),
+                subtitle: Text(serverSubtitle(context, server)),
+                trailing: server.id == current.id
+                    ? const Icon(CupertinoIcons.checkmark)
+                    : null,
+                onTap: () => Navigator.pop(context, server),
+              ),
+            const SizedBox(height: 18),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    try {
+      await selectSavedServer(context, app, selected);
+    } on PersistenceError {
+      // The app displays the storage error.
+    }
+  }
+
+  Widget _shelves(Server server, HomeController data) {
+    final shelves = data.shelves;
+    return SliverList.builder(
+      itemCount: shelves.length,
+      findChildIndexCallback: (key) =>
+          key is ValueKey<String> ? data.shelfIndex(key.value) : null,
+      itemBuilder: (context, index) {
+        final section = shelves[index];
+        return _section(context, server, section, data.rows[section.key]!);
+      },
+    );
+  }
+
+  Widget _section(
+    BuildContext context,
+    Server server,
+    HomeSection section,
+    MediaPager pager,
+  ) {
+    final progress = section == HomeFeed.resume || section == HomeFeed.next;
+    final title = switch (section) {
+      HomeFeed.resume => context.tr('继续观看'),
+      HomeFeed.next => context.tr('接下来'),
+      HomeFeed.favorites => 'Favourite',
+      LatestInLibrary(:final library) => context.tr('最新{0}', [
+        library.localizedName(context.strings),
+      ]),
+    };
+    return MediaSection(
+      key: section == HomeFeed.resume ? ValueKey(pager) : ValueKey(section.key),
+      active: isPageActive,
+      server: server,
+      title: title,
+      pager: pager,
+      landscape: progress,
+      isLatest: !progress,
+      isFavorites: section == HomeFeed.favorites,
+    );
+  }
+
+  Widget _libraryShelf(
+    Server server,
+    HomeController data,
+    bool tv,
+    MediaApi? coverApi,
+  ) {
+    final libraries = data.libraries;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: Text(
+            context.tr('我的媒体'),
+            style: tv
+                ? Theme.of(context).textTheme.headlineSmall
+                : const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = tv ? _tvShelfCardWidth(constraints.maxWidth) : 188.0;
+            return _horizontalShelf(
+              tv: tv,
+              libraryTiles: true,
+              cardHeight: tv ? width * 9 / 16 : 116,
+              itemCount: libraries.length,
+              itemBuilder: (context, index) {
+                final library = libraries[index];
+                return LibraryTile(
+                  width: width,
+                  server: server,
+                  library: library,
+                  items: data.rows[library.id]?.items ?? const [],
+                  cover: coverApi?.artwork(library),
+                  onTap: () =>
+                      openMedia(context, server, library, libraryRoot: true),
+                );
+              },
+            );
+          },
+        ),
+        const SizedBox(height: 24),
+      ],
+    );
+  }
 }
 
 const _tvShelfGap = 20.0;
 const _tvShelfFocusGutter = 10.0;
+
+Widget _horizontalShelf({
+  required bool tv,
+  required double cardHeight,
+  required int itemCount,
+  required IndexedWidgetBuilder itemBuilder,
+  bool libraryTiles = false,
+  Key? storageKey,
+  ScrollController? controller,
+}) {
+  final gutter = tv ? _tvShelfFocusGutter : 0.0;
+  final padding = EdgeInsets.fromLTRB(
+    20,
+    gutter,
+    20,
+    libraryTiles ? gutter : 0,
+  );
+  final gap = tv ? _tvShelfGap : (libraryTiles ? 12.0 : 13.0);
+  return SizedBox(
+    height: cardHeight + padding.vertical,
+    child: ListView.separated(
+      key: storageKey,
+      controller: controller,
+      scrollCacheExtent: tv ? const ScrollCacheExtent.viewport(.5) : null,
+      padding: padding,
+      scrollDirection: Axis.horizontal,
+      itemCount: itemCount,
+      separatorBuilder: (_, _) => SizedBox(width: gap),
+      itemBuilder: itemBuilder,
+    ),
+  );
+}
 
 // Four landscape cards across a standard TV content pane, after the rail.
 double _tvShelfCardWidth(double viewport, {bool portrait = false}) {
@@ -419,6 +445,9 @@ class MediaSection extends StatefulWidget {
 }
 
 class _MediaSectionState extends State<MediaSection> {
+  // A lazy row can be rebuilt with the same pager. Keep its offset without
+  // letting the route's PageStorage bucket retain the pager and its media.
+  static final _scrollKeys = Expando<PageStorageKey<Object>>();
   final scroll = ScrollController();
   @override
   void initState() {
@@ -447,93 +476,21 @@ class _MediaSectionState extends State<MediaSection> {
 
   Widget _section(BuildContext context, BoxConstraints constraints) {
     final pager = widget.pager;
-    final tv = TvMode.of(context);
-    final cardWidth = tv
-        ? _tvShelfCardWidth(constraints.maxWidth, portrait: !widget.landscape)
-        : widget.landscape
-        ? 235.0
-        : 130.0;
-    if (!pager.loading && pager.error == null && pager.items.isEmpty) {
+    // A filtered batch may have no cards yet. Keep the heading so the
+    // browse page can load the next batch on demand.
+    if (!pager.loading && pager.complete && pager.items.isEmpty) {
       return const SizedBox.shrink();
     }
-    void openSection() => Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => BrowsePage(
-          server: widget.server,
-          title: widget.title,
-          isLatest: widget.isLatest,
-          params: widget.isFavorites
-              ? const {'Filters': 'IsFavorite'}
-              : const {},
-          fetch: pager.fetch,
-          pageSize: pager.batchSize,
-        ),
-      ),
-    );
-
+    final tv = TvMode.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (tv)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Semantics(
-                header: true,
-                child: TextButton(
-                  onPressed: openSection,
-                  style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.onSurface,
-                    textStyle: Theme.of(context).textTheme.headlineSmall,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          widget.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.chevron_right),
-                    ],
-                  ),
-                ),
-              ),
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: openSection,
-                    child: Text(
-                      context.tr('查看全部'),
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (pager.items.isEmpty)
+          _heading(context, tv),
+          if (pager.items.isNotEmpty)
+            _cards(context, tv, constraints.maxWidth)
+          else if (pager.loading || pager.error != null)
             SizedBox(
               height: 100,
               child: Center(
@@ -544,57 +501,113 @@ class _MediaSectionState extends State<MediaSection> {
                         child: Text(context.tr('加载失败，点此重试')),
                       ),
               ),
-            )
-          else
-            SizedBox(
-              height:
-                  mediaCardExtent(
-                    context,
-                    cardWidth,
-                    landscape: widget.landscape,
-                  ) +
-                  (tv ? _tvShelfFocusGutter : 0),
-              child: ListView.separated(
-                key: PageStorageKey(widget.pager),
-                scrollCacheExtent: tv
-                    ? const ScrollCacheExtent.viewport(.5)
-                    : null,
-                controller: scroll,
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  tv ? _tvShelfFocusGutter : 0,
-                  20,
-                  0,
-                ),
-                scrollDirection: Axis.horizontal,
-                itemCount:
-                    pager.items.length +
-                    (pager.complete || pager.refreshing ? 0 : 1),
-                separatorBuilder: (_, _) =>
-                    SizedBox(width: tv ? _tvShelfGap : 13),
-                itemBuilder: (context, i) => i == pager.items.length
-                    ? SizedBox(width: 130, child: PagerFooter(pager: pager))
-                    : SizedBox(
-                        width: cardWidth,
-                        child: MediaCard(
-                          server: widget.server,
-                          item: pager.items[i],
-                          tvLongPress: widget.isFavorites,
-                          landscape: widget.landscape,
-                          onTap: () =>
-                              openMedia(context, widget.server, pager.items[i]),
-                          onLongPress: () => mediaActions(
-                            context,
-                            widget.server,
-                            pager.items[i],
-                            fromFavorites: widget.isFavorites,
-                          ),
-                        ),
-                      ),
-              ),
             ),
         ],
       ),
+    );
+  }
+
+  void _openSection() {
+    final pager = widget.pager;
+    final page = BrowsePage(
+      server: widget.server,
+      title: widget.title,
+      isLatest: widget.isLatest,
+      params: widget.isFavorites ? const {'Filters': 'IsFavorite'} : const {},
+      fetch: pager.fetch,
+      pageSize: pager.batchSize,
+    );
+    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+  }
+
+  Widget _heading(BuildContext context, bool tv) {
+    if (tv) {
+      final theme = Theme.of(context);
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Semantics(
+          header: true,
+          child: TextButton(
+            onPressed: _openSection,
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.onSurface,
+              textStyle: theme.textTheme.headlineSmall,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    widget.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_right),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              widget.title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            onPressed: _openSection,
+            child: Text(
+              context.tr('查看全部'),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cards(BuildContext context, bool tv, double viewport) {
+    final pager = widget.pager;
+    final items = pager.items;
+    final width = tv
+        ? _tvShelfCardWidth(viewport, portrait: !widget.landscape)
+        : (widget.landscape ? 235.0 : 130.0);
+    return _horizontalShelf(
+      tv: tv,
+      storageKey: _scrollKeys[pager] ??= PageStorageKey(Object()),
+      controller: scroll,
+      cardHeight: mediaCardExtent(context, width, landscape: widget.landscape),
+      itemCount: items.length + (pager.complete || pager.refreshing ? 0 : 1),
+      itemBuilder: (context, index) {
+        if (index == items.length) {
+          return SizedBox(width: 130, child: PagerFooter(pager: pager));
+        }
+        final item = items[index];
+        return SizedBox(
+          width: width,
+          child: MediaCard(
+            server: widget.server,
+            item: item,
+            tvLongPress: widget.isFavorites,
+            landscape: widget.landscape,
+            onTap: () => openMedia(context, widget.server, item),
+            onLongPress: () => mediaActions(
+              context,
+              widget.server,
+              item,
+              fromFavorites: widget.isFavorites,
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -628,47 +641,25 @@ class LibraryTile extends StatelessWidget {
     final preview = app.flag('showPreviewImage');
     final useServerCover =
         preview && app.libraryCoverSource == 'server' && cover != null;
+    final name = library.localizedName(context.strings);
+    final fit = app.flag('thumbnailFill') ? BoxFit.cover : BoxFit.contain;
     final seen = <String>{};
     final posters = preview
         ? items
-              .map((item) => app.api(server).artwork(item))
+              .map(app.api(server).artwork)
               .nonNulls
               .where(seen.add)
               .take(4)
               .toList()
-        : <String>[];
+        : const <String>[];
     final hasImageBackdrop = useServerCover || posters.isNotEmpty;
-    final fallback = DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isDark(context)
-              ? const [Color(0xff24364f), Color(0xff35283d)]
-              : const [Color(0xffe3edfa), Color(0xfff4e9f6)],
-        ),
-      ),
-      child: posters.isNotEmpty
-          ? LibraryCoverCollage(
-              posters: posters,
-              fit: app.flag('thumbnailFill') ? BoxFit.cover : BoxFit.contain,
-            )
-          : Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 14, top: 16),
-                child: Icon(
-                  library.collectionType == 'tvshows'
-                      ? CupertinoIcons.tv
-                      : CupertinoIcons.film,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-              ),
-            ),
-    );
+    final fallback = _fallback(context, posters, fit);
+    final artwork = useServerCover
+        ? Artwork(url: cover, fit: fit, fallback: fallback)
+        : fallback;
     return Semantics(
       button: true,
-      label: library.localizedName(context.strings),
+      label: name,
       excludeSemantics: true,
       onTap: onTap,
       child: PressableCard(
@@ -683,18 +674,7 @@ class LibraryTile extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  MediaArtworkFrame(
-                    radius: 22,
-                    child: useServerCover
-                        ? Artwork(
-                            url: cover,
-                            fit: app.flag('thumbnailFill')
-                                ? BoxFit.cover
-                                : BoxFit.contain,
-                            fallback: fallback,
-                          )
-                        : fallback,
-                  ),
+                  MediaArtworkFrame(radius: 22, child: artwork),
                   if (hasImageBackdrop)
                     const DecoratedBox(
                       decoration: BoxDecoration(
@@ -710,7 +690,7 @@ class LibraryTile extends StatelessWidget {
                     end: 14,
                     bottom: 10,
                     child: Text(
-                      library.localizedName(context.strings),
+                      name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -731,4 +711,31 @@ class LibraryTile extends StatelessWidget {
       ),
     );
   }
+
+  Widget _fallback(BuildContext context, List<String> posters, BoxFit fit) =>
+      DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark(context)
+                ? const [Color(0xff24364f), Color(0xff35283d)]
+                : const [Color(0xffe3edfa), Color(0xfff4e9f6)],
+          ),
+        ),
+        child: posters.isNotEmpty
+            ? LibraryCoverCollage(posters: posters, fit: fit)
+            : Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 14, top: 16),
+                  child: Icon(
+                    library.collectionType == 'tvshows'
+                        ? CupertinoIcons.tv
+                        : CupertinoIcons.film,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ),
+      );
 }

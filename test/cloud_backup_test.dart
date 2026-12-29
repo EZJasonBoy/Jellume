@@ -591,7 +591,10 @@ void main() {
       expect(find.text('WebDAV'), findsOneWidget);
       await tester.tap(find.text('WebDAV'));
       await tester.pumpAndSettle();
-      expect(prefs.getString('cloudBackup/provider'), 'webDav');
+      expect(
+        prefs.backupLocation(BackupProvider.values).provider,
+        BackupProvider.webDav,
+      );
       expect(find.text('预览并上传'), findsOneWidget);
       expect(find.text('预览并恢复'), findsOneWidget);
 

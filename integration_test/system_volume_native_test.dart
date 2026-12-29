@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -95,6 +96,22 @@ void main() {
       dynamic page() => tester.state(find.byType(PlayerPage));
       PlaybackSession session() => page().session as PlaybackSession;
       PlaybackVolume volume() => page().volume as PlaybackVolume;
+      final slider = find.byKey(const ValueKey('system-volume-slider'));
+      Future<void> openVolume() async {
+        final more = find
+            .byWidgetPredicate((w) => w is IconButton && w.tooltip == '更多播放设置')
+            .hitTestable();
+        if (more.evaluate().isEmpty) {
+          await tester.tap(find.byType(PlaybackGestureSurface));
+          await wait(() => more.evaluate().isNotEmpty);
+        }
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(slider);
+        await tester.pumpAndSettle();
+        expect(slider.hitTestable(), findsOneWidget);
+      }
+
       Future<void> external(String name) async {
         finished = Completer<void>();
         stage = name;
@@ -111,10 +128,7 @@ void main() {
       );
       await session().player.pause();
       expect(session().player.state.volume, 100);
-      page().more();
-      await tester.pumpAndSettle();
-      final slider = find.byKey(const ValueKey('system-volume-slider'));
-      await tester.ensureVisible(slider);
+      await openVolume();
       expect(tester.widget<Slider>(slider).max, 100);
       final beforeSlider = await native.read();
       await tester.drag(slider, const Offset(55, 0));
@@ -193,11 +207,7 @@ void main() {
       expect(session().player.state.volume, 100);
       await session().player.pause();
       if (Platform.isAndroid) await binding.convertFlutterSurfaceToImage();
-      page().more();
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('system-volume-slider')),
-      );
+      await openVolume();
       await binding.takeScreenshot('system-volume-native-slider');
       Navigator.of(tester.element(find.byType(PlayerPage))).pop();
       await tester.pumpAndSettle();

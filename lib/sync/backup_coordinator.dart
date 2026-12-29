@@ -101,9 +101,7 @@ class BackupCoordinator {
     final failures = await checkRestoredSessions(
       // Restored exceptions stay offline. Selecting each server explicitly
       // prompts on this device before its token can be used.
-      plan.servers
-          .take(plan.added + plan.updated)
-          .where((s) => !s.needsHttpConsent),
+      preview._incoming.where((s) => !s.needsHttpConsent),
       scope,
       restoringProxy: proxy,
       identity: settings.included
@@ -165,8 +163,14 @@ final class RestorePreview extends BackupPreview {
   @override
   List<Server> get servers => plan.servers;
 
-  String get httpDestinations => servers
-      .take(plan.added + plan.updated)
+  // Local connections retained by the merge keep their current permission.
+  Iterable<Server> get _incoming => servers.take(plan.added + plan.updated);
+  Iterable<Server> get pendingHttp =>
+      _incoming.where((s) => s.needsHttpConsent);
+  @override
+  bool get hasBlockedHttp => pendingHttp.isNotEmpty;
+
+  String get httpDestinations => _incoming
       .where((server) => !server.blockedHttp)
       .map((server) => normalizeAddress(server.address))
       .where((uri) => uri.scheme == 'http')

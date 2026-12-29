@@ -26,8 +26,8 @@ class RemoteBackup {
   _Operation? _operation;
 
   Json get options {
-    final selected = app.preferences.get('cloudBackup/provider');
-    var directory = string(app.preferences.get('webdav/directory'));
+    final location = app.preferences.backupLocation(providers);
+    var directory = location.directory;
     if (directory.isNotEmpty) {
       try {
         syncAddress(directory);
@@ -37,11 +37,9 @@ class RemoteBackup {
     }
     return {
       'providers': [for (final provider in providers) provider.name],
-      'provider':
-          providers.where((v) => v.name == selected).firstOrNull?.name ??
-          providers.first.name,
+      'provider': location.provider.name,
       'directory': directory,
-      'user': string(app.preferences.get('webdav/user')),
+      'user': location.user,
     };
   }
 
@@ -126,13 +124,11 @@ class RemoteBackup {
         };
       });
       final result = await Future.any([work.preview, work.versions.future]);
-      store.check();
-      // Match the native form. Passwords and passphrases stay in this operation.
-      if (dav) {
-        await app.preferences.setString('webdav/directory', directory);
-        await app.preferences.setString('webdav/user', user);
-      }
-      await app.preferences.setString('cloudBackup/provider', selected.name);
+      await app.preferences.saveBackupLocation(
+        provider: selected,
+        webDav: dav ? (directory: directory, user: user) : null,
+        check: store.check,
+      );
       store.check();
       return result;
     } catch (_) {

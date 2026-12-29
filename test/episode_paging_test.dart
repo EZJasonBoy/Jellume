@@ -6,11 +6,13 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/ui/components.dart';
 import 'package:jellume/ui/detail.dart';
+import 'package:jellume/ui/page_visibility.dart';
 import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_api.dart';
+import 'support/player_route.dart';
 
 class _LongSeries extends FixtureApi {
   final series = MediaItem({'Id': 'show', 'Type': 'Series', 'Name': 'Series'});
@@ -22,6 +24,20 @@ class _LongSeries extends FixtureApi {
   Completer<Object?>? pending;
   RequestScope? lastScope;
   Completer<void>? holdIndex;
+  List<Json>? index;
+
+  void finishIndexAt(int season, int episode) {
+    index = [
+      {
+        'Id': 's$season-$episode',
+        'SeriesId': 'show',
+        'Type': 'Episode',
+        'ParentIndexNumber': season,
+        'IndexNumber': episode,
+      },
+    ];
+    holdIndex!.complete();
+  }
 
   @override
   Future<Object?> get(
@@ -52,6 +68,7 @@ class _LongSeries extends FixtureApi {
     if (season == null) {
       indexPages.add(offset);
       await holdIndex?.future;
+      if (index != null) return index;
     } else {
       pages.add(offset);
       requests.add(params);
@@ -93,15 +110,21 @@ Future<_LongSeries> _open(
   if (hold) api.holdIndex = Completer<void>();
   final app = FixtureApp(await SharedPreferences.getInstance(), api);
   addTearDown(app.dispose);
+  final observer = BrowseRouteObserver();
+  addTearDown(observer.dispose);
   await tester.pumpWidget(
     AppScope(
       state: app,
       child: TvMode(
         enabled: tv,
         appleTv: apple,
-        child: MaterialApp(
-          theme: tv ? tvTheme(ThemeData.dark()) : null,
-          home: DetailPage(server: fixtureServer, initial: api.series),
+        child: NavigationActivity(
+          observer: observer,
+          child: MaterialApp(
+            navigatorObservers: [observer],
+            theme: tv ? tvTheme(ThemeData.dark()) : null,
+            home: DetailPage(server: fixtureServer, initial: api.series),
+          ),
         ),
       ),
     ),
@@ -173,13 +196,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.pages, [0, 0, 24]);
   });
+  testWidgets('show all uses the season still on screen before a rebuild', (
+    tester,
+  ) async {
+    final api = await _open(tester, hold: true);
+    final all = find.widgetWithText(TextButton, '查看全部');
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    api.finishIndexAt(2, 5);
+    await tester.idle();
+    expect(api.requests.last['SeasonId'], 's2');
+    final picker = tester.widget<GlassPicker<String>>(
+      find.byType(GlassPicker<String>),
+    );
+    expect(picker.value, 's1');
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(api.requests.map((r) => r['SeasonId']), ['s1', 's2', 's1']);
+    expect(find.text('Series · Season 1'), findsOneWidget);
+  });
   testWidgets('slow index does not block browsing or change shelf offset', (
     tester,
   ) async {
     final api = await _open(tester, hold: true);
     expect(api.pages, [0]);
+    final play = find.widgetWithText(GlassActionButton, '播放');
+    final headerAction = tester.widget<GlassActionButton>(play);
     await end(tester);
     expect(api.pages, [0, 24]);
+    expect(tester.widget<GlassActionButton>(play), same(headerAction));
     final scroll = tester.widget<ListView>(shelf()).controller!;
     final position = scroll.offset;
     api.holdIndex!.complete();
@@ -188,6 +233,130 @@ void main() {
     expect(find.text('S01E600 · 00:10'), findsOneWidget);
     expect(api.indexPages, List.generate(8, (i) => 100 * i));
   });
+  testWidgets('a covered shelf keeps its pages while only the index restarts', (
+    tester,
+  ) async {
+    final api = await _open(tester, hold: true);
+    await end(tester);
+    final scroll = tester.widget<ListView>(shelf()).controller!;
+    final offset = scroll.offset;
+    final navigator = Navigator.of(tester.element(shelf()));
+    navigator.push(MaterialPageRoute(builder: (_) => const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    final stale = api.holdIndex!;
+    api.holdIndex = Completer<void>();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    stale.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('S01E600 · 00:10'), findsNothing);
+    api.holdIndex!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('S01E600 · 00:10'), findsOneWidget);
+    expect(api.pages, [0, 24]);
+    expect(tester.widget<ListView>(shelf()).controller, same(scroll));
+    expect(scroll.offset, offset);
+  });
+  testWidgets('disposing detail cancels both the index and an append', (
+    tester,
+  ) async {
+    final api = await _open(tester, hold: true);
+    api.pending = Completer<Object?>();
+    await end(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(api.lastScope!.cancelled, isTrue);
+    api.pending!.completeError(TimeoutException('late page'));
+    api.holdIndex!.complete();
+    await tester.pumpAndSettle();
+    expect(api.indexPages, [0]);
+    expect(api.pages, [0, 24]);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('a late match scrolls the untouched strip to its episode', (
+    tester,
+  ) async {
+    final api = await _open(tester, hold: true);
+    final scroll = tester.widget<ListView>(shelf()).controller!;
+    expect(scroll.offset, 0);
+    api.finishIndexAt(1, 6);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 5 * (235 + 12));
+    expect(find.text('播放 S01E06'), findsOneWidget);
+    expect(api.pages, [0]);
+  });
+  testWidgets(
+    'TV focus locks the shelf while a different season becomes playable',
+    (tester) async {
+      final api = await _open(tester, tv: true, hold: true);
+      for (var i = 0; i < 2; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      final focus = FocusManager.instance.primaryFocus!;
+      expect(
+        focus.context!.findAncestorWidgetOfExactType<MediaCard>()!.item.id,
+        's1-1',
+      );
+      api.finishIndexAt(2, 5);
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(api.pages, [0]);
+      final play = find.widgetWithText(GlassActionButton, '播放 S02E05');
+      for (var i = 0; i < 2; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+      }
+      expect(
+        tester.widget<GlassActionButton>(play).focusNode!.hasFocus,
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      final player = popPlayerRoute(tester.element(play));
+      expect(player.item.id, 's2-5');
+      expect(player.queue.single.id, 's2-5');
+      await tester.pumpAndSettle();
+    },
+  );
+  for (final move in [false, true]) {
+    testWidgets(
+      'restart restores focus after a slow refresh unless moved (move=$move)',
+      (tester) async {
+        final api = await _open(tester, tv: true);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        final restart = find.widgetWithText(GlassActionButton, '从头观看');
+        final trigger = tester.element(restart);
+        final app = AppScope.read(trigger);
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        api.holdIndex = Completer<void>();
+        app.updateUserData(fixtureServer, MediaItem({'Id': 's1-600'}), {
+          'PlaybackPositionTicks': 200000000,
+        });
+        expect(popPlayerRoute(trigger).restart, isTrue);
+        await tester.pumpAndSettle();
+        expect(restart, findsNothing);
+        if (move) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pumpAndSettle();
+        }
+        api.holdIndex!.complete();
+        await tester.pumpAndSettle();
+        expect(restart, findsOneWidget);
+        if (move) {
+          final focus = FocusManager.instance.primaryFocus!;
+          expect(
+            focus.context!.findAncestorWidgetOfExactType<GlassPicker<String>>(),
+            isNotNull,
+          );
+        } else {
+          expect(
+            tester.widget<GlassActionButton>(restart).focusNode!.hasFocus,
+            isTrue,
+          );
+        }
+      },
+    );
+  }
   testWidgets('retry preserves shelf, season change discards late page', (
     tester,
   ) async {

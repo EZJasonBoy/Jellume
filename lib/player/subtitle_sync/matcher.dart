@@ -122,10 +122,7 @@ Future<({SyncResult result, String referenceLabel})?> matchSubtitle(
   final account = session.app.active;
   void check() {
     scope.check();
-    if (account?.id != session.server.id ||
-        account?.userId != session.server.userId ||
-        account?.address != session.server.address ||
-        account?.token != session.server.token ||
+    if (!session.server.sameLogin(account) ||
         session.closed ||
         !identical(source, session.source) ||
         session.app.active != account) {

@@ -361,6 +361,14 @@ void main() {
     () async {
       final server = await login(confirm: (_) async => true);
       calls.clear();
+      final unrelated = RestorePreview(
+        planImport([server], [fixtureServer]),
+        planSettingsImport({}, null),
+        null,
+      );
+      expect(unrelated.hasBlockedHttp, isFalse);
+      expect(unrelated.servers.last, same(server));
+      expect(server.hasHttpException, isTrue);
       final preview = RestorePreview(
         planImport([server], [server]),
         planSettingsImport({}, null),

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -47,7 +48,7 @@ def main():
                 try:
                     with urlopen('http://127.0.0.1:5280/', timeout=.5) as response:
                         stage = json.load(response).get('stage')
-                except (URLError, TimeoutError, ConnectionError):
+                except (URLError, TimeoutError, socket.timeout, ConnectionError):
                     time.sleep(.2)
                     continue
                 if stage and stage not in handled:

@@ -1,6 +1,13 @@
 part of 'player_page.dart';
 
 extension _PlayerPageOptions on _PlayerPageState {
+  Future<void> danmakuMenu([BuildContext? trigger]) => _presentMenu(
+    context.tr('弹幕来源'),
+    DanmakuMenu(controller: _danmaku, appleTv: _appleTv),
+    trigger,
+    bottomSpacing: 12,
+  );
+
   void _seasonDurations(PlaybackSession s, BuildContext trigger) {
     final key = s.seasonKey!;
     final seconds = {
@@ -39,13 +46,7 @@ extension _PlayerPageOptions on _PlayerPageState {
               ],
               FilledButton(
                 onPressed: () async {
-                  if (saving ||
-                      !mounted ||
-                      session != s ||
-                      s.closed ||
-                      s.app.active != s.server) {
-                    return;
-                  }
+                  if (saving || !_canUseMenu(s)) return;
                   saving = true;
                   try {
                     await s.app.setSetting(key, Map.of(seconds));
@@ -119,7 +120,8 @@ extension _PlayerPageOptions on _PlayerPageState {
     final route = ModalRoute.of(row);
     final current = session;
     final media = item;
-    if (route == null || !route.isCurrent || current == null) return;
+    if (route == null || !route.isCurrent || !_canUseMenu(current)) return;
+    final playerRoute = ModalRoute.of(context);
     Navigator.pop(row);
     if (parent != null) {
       if (!parent.isCurrent) return;
@@ -127,32 +129,29 @@ extension _PlayerPageOptions on _PlayerPageState {
       await parent.completed;
     }
     await route.completed;
-    if (!mounted ||
+    if (!_canUseMenu(current) ||
         menuOpen ||
-        !_canChangeMedia ||
-        session != current ||
         item != media ||
-        current.app.active != widget.server ||
-        ModalRoute.isCurrentOf(context) != true) {
+        playerRoute?.isCurrent != true) {
       return;
     }
     await action();
   }
 
   void more([BuildContext? trigger]) {
-    final title = context.tr('播放设置');
     final s = session!;
+    final changes = Listenable.merge([s, queue, playbackWindow, s.app]);
     _presentMenu(
-      title,
+      context.tr('播放设置'),
       StreamBuilder(
         stream: s.player.stream.rate,
         builder: (_, _) => ListenableBuilder(
-          listenable: Listenable.merge([s, queue, playbackWindow, s.app]),
+          listenable: changes,
           builder: (sheet, _) => SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final option in _moreOptions(sheet))
+                for (final option in _moreOptions(sheet, s))
                   if (_tv)
                     Focus(
                       canRequestFocus: false,
@@ -169,17 +168,16 @@ extension _PlayerPageOptions on _PlayerPageState {
     );
   }
 
-  List<Widget> _moreOptions(BuildContext sheet) {
-    final s = session!;
-    final generation = s.mediaGeneration;
+  List<Widget> _moreOptions(BuildContext sheet, PlaybackSession s) {
     final state = s.player.state;
+    final subtitlesFirst = s.app.flag('subtitlesInMenu');
     final subtitleButton = playbackSubmenu(
       CupertinoIcons.captions_bubble,
       context.tr('字幕'),
       subtitles,
     );
     return [
-      if (s.app.flag('subtitlesInMenu')) subtitleButton,
+      if (subtitlesFirst) subtitleButton,
       if (s.app.flag('danmakuInMenu'))
         SwitchListTile.adaptive(
           secondary: const Icon(CupertinoIcons.text_bubble),
@@ -188,14 +186,12 @@ extension _PlayerPageOptions on _PlayerPageState {
           onChanged: _setDanmaku,
         ),
       if (!_tv && playbackWindow.supported && s.app.flag('pipInMenu'))
-        Builder(
-          builder: (row) => ListTile(
-            leading: const Icon(Icons.picture_in_picture_alt),
-            title: Text(context.tr('小窗播放')),
-            onTap: _canControlPlayback
-                ? () => _afterMenu(row, enterPictureInPicture)
-                : null,
-          ),
+        ListTile(
+          leading: const Icon(Icons.picture_in_picture_alt),
+          title: Text(context.tr('小窗播放')),
+          onTap: _canControlPlayback
+              ? () => _afterMenu(sheet, enterPictureInPicture)
+              : null,
         ),
       if (item.isEpisode && s.app.flag('smartContinuation'))
         ListTile(
@@ -227,7 +223,7 @@ extension _PlayerPageOptions on _PlayerPageState {
           context.tr('音轨'),
           (trigger) => menus.audio(trigger),
         ),
-      if (!s.app.flag('subtitlesInMenu')) subtitleButton,
+      if (!subtitlesFirst) subtitleButton,
       if (item.isEpisode)
         playbackSubmenu(
           CupertinoIcons.list_bullet,
@@ -240,34 +236,9 @@ extension _PlayerPageOptions on _PlayerPageState {
         (trigger) => menus.versions(trigger),
       ),
       if (s.dolbyVisionMode case final mode? when !state.completed)
-        ListTile(
-          key: const ValueKey('dolby-vision-compatibility'),
-          leading: const Icon(Icons.hdr_on),
-          title: Text(
-            mode == DolbyVisionMode.original
-                ? context.tr('尝试 Dolby Vision 8.1 兼容播放')
-                : context.tr('恢复 Dolby Vision 7 原片'),
-          ),
-          subtitle: Text(
-            mode == DolbyVisionMode.original
-                ? context.tr('仅本次播放，在电视上移除增强层')
-                : context.tr('当前码流 · {0}', [
-                    mode == DolbyVisionMode.profile81
-                        ? 'Dolby Vision 8.1'
-                        : 'HDR10',
-                  ]),
-          ),
-          onTap: _canControlPlayback
-              ? () => _afterMenu(sheet, () async {
-                  if (s.mediaGeneration == generation &&
-                      s.dolbyVisionMode == mode) {
-                    await s.toggleDolbyVision();
-                  }
-                })
-              : null,
-        ),
+        _dolbyVisionOption(sheet, s, mode),
       if (s.app.flag('skipSegmentButton') &&
-          s.app.active == s.server &&
+          _canUseMenu(s) &&
           s.seasonKey != null)
         playbackSubmenu(
           CupertinoIcons.forward_end,
@@ -293,7 +264,7 @@ extension _PlayerPageOptions on _PlayerPageState {
           Navigator.pop(context);
         },
       ),
-      if (!_appleTv && session!.app.flag('showScreenshotButton'))
+      if (!_appleTv && s.app.flag('showScreenshotButton'))
         ListTile(
           leading: const Icon(CupertinoIcons.camera),
           title: Text(context.tr('视频截图')),
@@ -308,55 +279,94 @@ extension _PlayerPageOptions on _PlayerPageState {
         (trigger) => menu(context.tr('媒体信息'), [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: SourceInformation(source: session!.source ?? {}),
+            child: SourceInformation(source: s.source ?? {}),
           ),
         ], trigger),
       ),
-      if (session!.app.flag('showSwitchMediaButton') &&
-          queue?.hasContext == true) ...[
-        ListTile(
-          title: Text(context.tr('上一个视频')),
-          enabled: !switching && queue!.adjacent(-1) != null,
-          onTap: () => _afterMenu(sheet, () => adjacent(-1)),
-        ),
-        ListTile(
-          title: Text(context.tr('下一个视频')),
-          enabled: !switching && queue!.adjacent(1) != null,
-          onTap: () => _afterMenu(sheet, () => adjacent(1)),
+      if (_showSwitchButtons(s)) ...[
+        _switchOption(sheet, -1, context.tr('上一个视频')),
+        _switchOption(sheet, 1, context.tr('下一个视频')),
+      ],
+      if (!_appleTv) _volumeControl(),
+    ];
+  }
+
+  Widget _switchOption(BuildContext sheet, int direction, String title) {
+    final action = _switchAction(direction);
+    return ListTile(
+      title: Text(title),
+      enabled: action != null,
+      onTap: action == null ? null : () => _afterMenu(sheet, action),
+    );
+  }
+
+  Widget _dolbyVisionOption(
+    BuildContext sheet,
+    PlaybackSession s,
+    DolbyVisionMode mode,
+  ) {
+    final generation = s.mediaGeneration;
+    return ListTile(
+      key: const ValueKey('dolby-vision-compatibility'),
+      leading: const Icon(Icons.hdr_on),
+      title: Text(
+        mode == DolbyVisionMode.original
+            ? context.tr('尝试 Dolby Vision 8.1 兼容播放')
+            : context.tr('恢复 Dolby Vision 7 原片'),
+      ),
+      subtitle: Text(
+        mode == DolbyVisionMode.original
+            ? context.tr('仅本次播放，在电视上移除增强层')
+            : context.tr('当前码流 · {0}', [
+                mode == DolbyVisionMode.profile81
+                    ? 'Dolby Vision 8.1'
+                    : 'HDR10',
+              ]),
+      ),
+      onTap: _canControlPlayback
+          ? () => _afterMenu(sheet, () async {
+              if (s.mediaGeneration == generation &&
+                  s.dolbyVisionMode == mode) {
+                await s.toggleDolbyVision();
+              }
+            })
+          : null,
+    );
+  }
+
+  Widget _volumeControl() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 20),
+    child: Row(
+      children: [
+        const Icon(CupertinoIcons.speaker_1),
+        Expanded(
+          child: ListenableBuilder(listenable: volume, builder: _volumeSlider),
         ),
       ],
-      if (!_appleTv)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
-            children: [
-              const Icon(CupertinoIcons.speaker_1),
-              Expanded(
-                child: ListenableBuilder(
-                  listenable: volume,
-                  builder: (context, _) => tvSliderNavigation(
-                    context,
-                    Slider(
-                      key: const ValueKey('system-volume-slider'),
-                      value: volume.value ?? 0,
-                      max: 100,
-                      label: '${(volume.value ?? 0).round()}%',
-                      onChanged: volume.value == null
-                          ? null
-                          : (v) {
-                              volume.set(v).catchError((Object _) {
-                                if (context.mounted && !exiting) {
-                                  toast(context, context.tr('调节失败，请重试'));
-                                }
-                              });
-                            },
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-    ];
+    ),
+  );
+
+  Widget _volumeSlider(BuildContext context, Widget? _) {
+    final value = volume.value;
+    Future<void> adjust(double next) async {
+      try {
+        await volume.set(next);
+      } catch (_) {
+        if (context.mounted && !exiting) {
+          toast(context, context.tr('调节失败，请重试'));
+        }
+      }
+    }
+
+    return tvSliderNavigation(
+      context,
+      Slider(
+        key: const ValueKey('system-volume-slider'),
+        value: value ?? 0,
+        max: 100,
+        label: '${(value ?? 0).round()}%',
+        onChanged: value == null ? null : adjust,
+      ),
+    );
   }
 }

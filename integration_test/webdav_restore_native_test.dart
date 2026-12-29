@@ -74,8 +74,7 @@ void main() {
           child: const MaterialApp(home: SyncPage()),
         ),
       );
-      Future<void> tapText(String text) async {
-        final target = find.text(text);
+      Future<void> reveal(Finder target) async {
         if (target.evaluate().isEmpty) {
           await tester.scrollUntilVisible(
             target,
@@ -88,9 +87,14 @@ void main() {
                 .first,
           );
         }
-        await tester.ensureVisible(target);
+        await Scrollable.ensureVisible(tester.element(target), alignment: .5);
         await tester.pumpAndSettle();
-        await tester.tap(target);
+      }
+
+      Future<void> tapText(String text) async {
+        final target = find.text(text);
+        await reveal(target);
+        await tester.tap(target.hitTestable());
         await tester.pump();
       }
 
@@ -125,15 +129,23 @@ void main() {
         );
         await tapText('Google Drive');
         expect(
-          app.preferences.getString('cloudBackup/provider'),
-          'googleDrive',
+          app.preferences.backupLocation(BackupProvider.values).provider,
+          BackupProvider.googleDrive,
         );
         await tapText('iCloud');
-        expect(app.preferences.getString('cloudBackup/provider'), 'iCloud');
+        expect(
+          app.preferences.backupLocation(BackupProvider.values).provider,
+          BackupProvider.iCloud,
+        );
       }
       await tapText('WebDAV');
-      expect(app.preferences.getString('cloudBackup/provider'), 'webDav');
-      expect(find.widgetWithText(GlassActionButton, '预览并上传'), findsOneWidget);
+      expect(
+        app.preferences.backupLocation(BackupProvider.values).provider,
+        BackupProvider.webDav,
+      );
+      final upload = find.widgetWithText(GlassActionButton, '预览并上传');
+      await reveal(upload);
+      expect(upload.hitTestable(), findsOneWidget);
       await tester.enterText(find.byType(TextField).at(3), passphrase);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await restore();

@@ -16,24 +16,30 @@ class PersonCard extends StatelessWidget {
     required this.server,
     this.shelfWidth,
   });
+
+  void _open(BuildContext context) {
+    if (!context.mounted) return;
+    final backdrop = context.findAncestorWidgetOfExactType<Ambient>()?.image;
+    _openDetailBrowse(
+      context,
+      server,
+      (_) => BrowsePage(
+        server: server,
+        title: string(person['Name']),
+        backdrop: backdrop,
+        params: {
+          'PersonIds': person['Id'],
+          'IncludeItemTypes': 'Movie,Series,BoxSet,MusicAlbum',
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.select(context, (s) => s.flag('showPreviewImage'))!;
     return PressableCard(
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => BrowsePage(
-            server: server,
-            title: string(person['Name']),
-            backdrop: context.findAncestorWidgetOfExactType<Ambient>()?.image,
-            params: {
-              'PersonIds': person['Id'],
-              'IncludeItemTypes': 'Movie,Series,BoxSet,MusicAlbum',
-            },
-          ),
-        ),
-      ),
+      onTap: () => _open(context),
       child: SizedBox(
         width: shelfWidth ?? 88,
         child: Column(
@@ -99,28 +105,37 @@ class PersonCard extends StatelessWidget {
   }
 }
 
-void showPeople(BuildContext context, List<Json> people, Server server) =>
-    sheet(
-      context,
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SheetHeader(context.tr('全部演职人员')),
-          Flexible(
-            child: GridView.builder(
-              shrinkWrap: true,
-              padding: const EdgeInsets.all(20),
-              itemCount: people.length,
-              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 120,
-                mainAxisExtent: PersonCard.extent(context),
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-              ),
-              itemBuilder: (context, i) =>
-                  PersonCard(person: people[i], server: server),
-            ),
+void showPeople(BuildContext context, List<Json> people, Server server) {
+  if (!_canOpenDetail(context, server)) return;
+  final grid = GridView.builder(
+    shrinkWrap: true,
+    padding: const EdgeInsets.all(20),
+    itemCount: people.length,
+    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 120,
+      mainAxisExtent: PersonCard.extent(context),
+      crossAxisSpacing: 12,
+      mainAxisSpacing: 12,
+    ),
+    itemBuilder: (context, i) => PersonCard(person: people[i], server: server),
+  );
+  sheet(
+    context,
+    Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SheetHeader(context.tr('全部演职人员')),
+        Flexible(
+          child: Builder(
+            builder: (context) => _watchDetailLogin(context, server)
+                ? grid
+                : Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(context.tr('操作已取消')),
+                  ),
           ),
-        ],
-      ),
-    );
+        ),
+      ],
+    ),
+  );
+}

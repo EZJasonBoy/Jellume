@@ -214,7 +214,7 @@ class RemoteEditor {
       }
       next = name.isEmpty || name == saved.name
           ? saved
-          : Server.fromStorage({...saved.toStorageJson(), 'name': name});
+          : saved.renamed(name);
     }
     scope.check();
     check(data);

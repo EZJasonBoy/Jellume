@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/strings.dart';
-import '../ui/tv_mode.dart';
+import 'player_page_menu_sheet.dart';
 import 'session.dart';
 
 enum SyncOutcome {
@@ -18,13 +18,9 @@ Future<SyncOutcome?> showSubtitleSync(
   PlaybackSession session,
   int target, {
   bool Function()? autoApplyWhile,
-}) => showDialog<SyncOutcome>(
-  context: context,
-  useRootNavigator: false,
-  animationStyle: TvMode.reduceMotionOf(context)
-      ? AnimationStyle.noAnimation
-      : null,
-  builder: (_) => _SyncDialog(session, target, autoApplyWhile),
+}) => showPlaybackDialog<SyncOutcome>(
+  context,
+  _SyncDialog(session, target, autoApplyWhile),
 );
 
 class _SyncDialog extends StatefulWidget {

@@ -196,11 +196,7 @@ class _SearchHistoryPageState extends State<SearchHistoryPage>
       MaterialPageRoute<void>(
         builder: (context) {
           final active = AppScope.select(context, (s) => s.active)?.active;
-          final sameAccount =
-              active?.id == server.id &&
-              active?.userId == server.userId &&
-              active?.token == server.token &&
-              active?.address == server.address;
+          final sameAccount = server.sameLogin(active);
           final page = SearchHistoryPage(
             key: ValueKey(sameAccount),
             server: sameAccount ? active : null,
