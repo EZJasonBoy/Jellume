@@ -32,6 +32,7 @@ import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
     private var exportResult: MethodChannel.Result? = null
+    private var externalPlayerResult: MethodChannel.Result? = null
     private var exportFile: File? = null
     private var playbackChannel: MethodChannel? = null
     private var batteryChannel: EventChannel? = null
@@ -239,6 +240,16 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/external_player")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "play") {
+                    result.notImplemented()
+                } else if (externalPlayerResult != null) {
+                    result.error("busy", null, null)
+                } else {
+                    playExternal(call, result)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/storage")
             .setMethodCallHandler { call, result ->
                 if (call.method != "availableBytes") {
@@ -322,10 +333,111 @@ class MainActivity : FlutterActivity() {
         window.decorView.addOnLayoutChangeListener(layoutListener)
     }
 
-    private companion object { const val POSTER_EXPORT = 4711 }
+    // Extras follow the protocol DV Player implements (PlayerActivity
+    // openVideoIntent/finish): title, position (int ms), return_result,
+    // headers (String[] of "Name: value"), subs/subs.enable (Uri arrays),
+    // subs.name (String[]); the result carries position/duration/end_by.
+    // Credentials travel in headers only, never in the URL or logs.
+    private fun playExternal(
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val url = call.argument<String>("url")
+        val uri = url?.let { android.net.Uri.parse(it) }
+        if (uri == null || (uri.scheme != "http" && uri.scheme != "https")) {
+            result.error("unavailable", null, null)
+            return
+        }
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/*")
+            addCategory(Intent.CATEGORY_DEFAULT)
+            call.argument<String>("title")?.let { putExtra("title", it) }
+            putExtra("position", call.argument<Int>("positionMs") ?: 0)
+            putExtra("return_result", true)
+            call.argument<List<String>>("headers")?.let {
+                if (it.isNotEmpty()) putExtra("headers", it.toTypedArray())
+            }
+            val subtitles = call.argument<List<Map<String, Any?>>>("subtitles")
+                .orEmpty()
+                .filter { (it["url"] as? String)?.isNotEmpty() == true }
+            if (subtitles.isNotEmpty()) {
+                putExtra(
+                    "subs",
+                    subtitles.map { android.net.Uri.parse(it["url"] as String) }
+                        .toTypedArray(),
+                )
+                putExtra(
+                    "subs.name",
+                    subtitles.map { it["name"] as? String ?: "" }.toTypedArray(),
+                )
+                val enabled = subtitles.filter { it["enabled"] == true }
+                if (enabled.isNotEmpty()) {
+                    putExtra(
+                        "subs.enable",
+                        enabled.map { android.net.Uri.parse(it["url"] as String) }
+                            .toTypedArray(),
+                    )
+                }
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        // Exclude ourselves: Jellume must not appear as its own external
+        // player. A chosen default handler opens directly; otherwise the
+        // system chooser lets the user pick (and set a default).
+        val handlers = packageManager.queryIntentActivities(
+            view,
+            PackageManager.MATCH_DEFAULT_ONLY,
+        ).filter { it.activityInfo.packageName != packageName }
+        if (handlers.isEmpty()) {
+            result.error("no_player", null, null)
+            return
+        }
+        val resolved = view.resolveActivity(packageManager)
+        val target = if (resolved != null &&
+            resolved.packageName != packageName &&
+            resolved.packageName != "android" &&
+            !resolved.className.contains("ResolverActivity")
+        ) {
+            view
+        } else {
+            Intent.createChooser(view, call.argument<String>("title"))
+        }
+        externalPlayerResult = result
+        try {
+            startActivityForResult(target, EXTERNAL_PLAYER)
+        } catch (_: android.content.ActivityNotFoundException) {
+            externalPlayerResult = null
+            result.error("no_player", null, null)
+        } catch (_: SecurityException) {
+            externalPlayerResult = null
+            result.error("unavailable", null, null)
+        }
+    }
+
+    private companion object {
+        const val POSTER_EXPORT = 4711
+        const val EXTERNAL_PLAYER = 4712
+    }
 
     @Deprecated("Activity result forwarded from FlutterActivity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == EXTERNAL_PLAYER) {
+            val result = externalPlayerResult
+            externalPlayerResult = null
+            if (result == null) return
+            // A player that returns nothing still counts as handled; the
+            // Dart side keeps the previous progress in that case.
+            result.success(
+                mapOf(
+                    "position" to data?.takeIf { it.hasExtra("position") }
+                        ?.getIntExtra("position", -1)?.takeIf { it >= 0 },
+                    "duration" to data?.takeIf { it.hasExtra("duration") }
+                        ?.getIntExtra("duration", -1)?.takeIf { it > 0 },
+                    "endBy" to data?.getStringExtra("end_by"),
+                ),
+            )
+            return
+        }
         if (requestCode != POSTER_EXPORT) {
             super.onActivityResult(requestCode, resultCode, data)
             return
