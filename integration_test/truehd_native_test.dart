@@ -267,6 +267,12 @@ void main() {
     expect(fallback.kind, ReportKind.recovered);
     expect(fallback.toEvent().tags, containsPair('fallback', 'software'));
     expect(fallback.toEvent().tags, containsPair('decoder', 'software'));
+    expect(
+      fallback.toEvent().contexts['playback_timing'],
+      containsPair('opens', 2),
+    );
+    final recovered = fallback.toEvent().contexts['playback_attempt'] as Map;
+    expect((recovered['retries'] as List).single['step'], 'software');
     expect(session.takeReport(leaving: true), isNull);
     await rejectVideo();
     for (var i = 0; i < 20 && session.error == null; i++) {
@@ -296,6 +302,10 @@ void main() {
     expect(audio.kind, ReportKind.recovered);
     expect(audio.toEvent().tags, containsPair('fallback', 'alternateAudio'));
     expect(audio.toEvent().tags, containsPair('audio', 'ac3'));
+    final audioAttempt = audio.toEvent().contexts['playback_attempt'] as Map;
+    expect(audioAttempt['negotiations'], 2);
+    expect((audioAttempt['retries'] as List).single['audio'], 'truehd');
+    expect(audio.toEvent().tags, containsPair('failure', 'audio'));
     expect(await mpv.getProperty('hwdec'), policy);
     expect(requests, hasLength(3));
     expect(requests.last['EnableDirectPlay'], true);

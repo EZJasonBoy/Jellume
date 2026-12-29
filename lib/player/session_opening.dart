@@ -16,16 +16,17 @@ final class _PlaybackScope extends RequestScope {
     Future<T> Function(RequestScope) request,
   ) async {
     check();
+    diagnostic.beginNegotiation();
     if (bitrate == null) {
-      onResponseStatus = diagnostic.negotiationHeaders;
+      responseObserver = diagnostic.negotiationObserver;
       try {
         return await request(this);
       } finally {
-        onResponseStatus = null;
+        responseObserver = null;
       }
     }
     final work = RequestScope()
-      ..onResponseStatus = diagnostic.negotiationHeaders;
+      ..responseObserver = diagnostic.negotiationObserver;
     final expired = Completer<T>();
     _expire = () {
       work.cancel();

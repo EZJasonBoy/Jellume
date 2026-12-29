@@ -42,6 +42,7 @@ class _Api extends FixtureApi {
 
   final events = <({String path, Json values})>[];
   int negotiations = 0;
+  Object? secondFailure;
   Completer<void>? pending;
   final source = <String, dynamic>{
     'Id': 'disc',
@@ -74,6 +75,7 @@ class _Api extends FixtureApi {
     if (path.endsWith('/PlaybackInfo')) {
       final id = ++negotiations;
       await pending?.future;
+      if (id == 2 && secondFailure != null) throw secondFailure!;
       final copy = values['AllowVideoStreamCopy'] == true;
       final audio = values['AudioStreamIndex'] ?? 2;
       final sourceAudio = objects(source['MediaStreams'])
@@ -642,6 +644,16 @@ void main() {
       final report = session.takeReport(leaving: true)!;
       expect(report.kind, ReportKind.recovered);
       expect(report.toEvent().tags, containsPair('fallback', 'software'));
+      expect(report.toEvent().tags, containsPair('failure', 'video'));
+      final attempt = report.toEvent().contexts['playback_attempt'] as Map;
+      expect(attempt['negotiations'], 2);
+      final first = (attempt['retries'] as List).single;
+      expect(first['stage'], 'output');
+      expect(first['mpv'], -15);
+      expect(first['phase'], 'open');
+      expect(first['open'], 1);
+      expect(first['decoder'], 'hardwareRequested');
+      expect(report.toEvent().tags, isNot(contains('mpv')));
       expect(report.encoded, isNot(contains('secret')));
       expect(session.hasReport(leaving: true), isFalse);
       expect(
@@ -676,6 +688,28 @@ void main() {
     expect(session.playbackFailureDetail, contains('mpv video -20'));
     expect(session.playbackFailureDetail, contains('SW'));
     expect(api.events.where((e) => e.path.endsWith('/Stopped')), hasLength(2));
+  });
+
+  test('a rejected renegotiation does not inherit the old decoder and media response', () async {
+    api.source['Container'] = 'mkv';
+    api.secondFailure = const SocketException('secret');
+    player.failures.add(failure('video', -20));
+    await session.open();
+    expect(session.ready, isFalse);
+    final report = session.takeReport()!;
+    final event = report.toEvent();
+    expect(event.tags, containsPair('phase', 'negotiation'));
+    expect(event.tags, containsPair('backend', 'negotiation'));
+    expect(event.tags, containsPair('decoder', 'unknown'));
+    expect(event.tags, containsPair('failure', 'connection'));
+    expect(event.tags, isNot(contains('mpv')));
+    expect(event.contexts, isNot(contains('player_state')));
+    expect(event.contexts, isNot(contains('media_relay')));
+    final attempt = event.contexts['playback_attempt'] as Map;
+    expect(attempt, isNot(contains('session_returned')));
+    expect(attempt['negotiations'], 2);
+    expect((attempt['retries'] as List).single['mpv'], -20);
+    expect(report.encoded, isNot(contains('secret')));
   });
 
   test(
@@ -880,6 +914,15 @@ void main() {
       final report = session.takeReport()!;
       expect(report.toEvent().tags, containsPair('http', '403'));
       expect(report.toEvent().tags, containsPair('failure', 'http'));
+      expect(report.toEvent().tags, containsPair('phase', 'playback'));
+      expect(
+        report.toEvent().contexts['playback_setup'],
+        containsPair('ready', true),
+      );
+      expect(
+        report.toEvent().contexts['player_state'],
+        containsPair('playing', true),
+      );
       expect(session.takeReport(), isNull);
       await session.open();
       player.onTerminalError!(const SocketException('private-host'));

@@ -99,6 +99,44 @@ void main() {
     expect(poll(14000, counters: {'frame-drop-count': '92'}), isNull);
   });
 
+  test(
+    'an overdue episode lookup and its new session share the startup cooldown',
+    () {
+      health = PlaybackHealth(start: 0, pendingReportedAt: 5000);
+      expect(poll(6300, loading: true, playing: false, first: null), isNull);
+      expect(poll(7300, first: 6900), PlaybackSymptom.slowStart);
+    },
+  );
+
+  test('each decoder open needs its own progress and video parameters', () {
+    var now = 500;
+    final timing = PlaybackTiming(clock: () => now)
+      ..enter(PlaybackPhase.open)
+      ..video()
+      ..position(880000)
+      ..position(880045);
+    expect(timing.currentProgress, 500);
+    timing.retirePlayer();
+    timing.video();
+    expect(timing.hasVideo, isFalse);
+    expect(timing.opened, isFalse);
+    now = 1500;
+    timing
+      ..openingPlayer()
+      ..position(880045);
+    expect(timing.hasVideo, isFalse);
+    expect(timing.currentProgress, isNull);
+    now = 1800;
+    timing
+      ..video()
+      ..position(880100);
+    expect(timing.currentProgress, 1800);
+    expect(timing.firstProgress, 500);
+    expect(timing.snapshot(), containsPair('opens', 2));
+    expect(timing.snapshot(), containsPair('last_open_progress_ms', 1800));
+    expect(timing.snapshot().toString(), isNot(contains('8800')));
+  });
+
   test('slow UI during load is included without blaming the decoder', () {
     health.frame(3000, 150000, 16667);
     expect(poll(1000, loading: true, first: null), isNull);
@@ -112,6 +150,11 @@ void main() {
     expect(MpvMetrics.parse({}).outputUnavailable, isFalse);
     expect(MpvMetrics.parse({'current-vo': 'null'}).outputUnavailable, isTrue);
     expect(MpvMetrics.parse({'vo-configured': 'no'}).outputUnavailable, isTrue);
+    final disabled = MpvMetrics.parse({'vid': 'no', 'aid': '87654321'});
+    expect(disabled.outputUnavailable, isTrue);
+    expect(disabled.snapshot(), containsPair('audio_selected', true));
+    expect(disabled.snapshot().toString(), isNot(contains('87654321')));
+    expect(MpvMetrics.parse({'vid': 'auto'}).outputUnavailable, isFalse);
     for (var i = 1; i <= 4; i++) {
       health.position(i * 1000, i * 1000);
       expect(poll(i * 1000, videoPending: true), isNull);
@@ -185,6 +228,67 @@ void main() {
     expect(health.window['waits_30s'], 3);
   });
 
+  test('a reported wait closes once with its actual edge-to-edge duration', () {
+    poll(1000);
+    health.buffering(1100, true);
+    expect(poll(2000, buffering: true), isNull);
+    expect(poll(3000, buffering: true), PlaybackSymptom.rebuffer);
+    for (final at in [4000, 5000, 6000]) {
+      expect(poll(at, buffering: true), isNull);
+    }
+    health.buffering(6350, false);
+    expect(poll(7000), PlaybackSymptom.stallResolved);
+    expect(health.window['signals'], 'stallResolved');
+    expect(health.window['resolved_symptom'], 'rebuffer');
+    expect(health.window['initial_ms'], 1900);
+    expect(health.window['resolved_ms'], 5250);
+    expect(poll(8000), isNull);
+  });
+
+  test('a resolved seek never survives a pause or different seek', () {
+    for (final reset in ['pause', 'seek', 'none']) {
+      health = PlaybackHealth(start: 0);
+      poll(1000);
+      health.seek(1100);
+      health.position(1300, 76543210);
+      poll(2000);
+      poll(3000);
+      expect(poll(4000), PlaybackSymptom.slowSeek);
+      if (reset == 'pause') health.suspend(4250);
+      if (reset == 'seek') health.seek(4250);
+      health.position(4690, 76543240);
+      expect(
+        poll(5000),
+        reset == 'none' ? PlaybackSymptom.stallResolved : null,
+      );
+      if (reset == 'none') {
+        expect(health.window['resolved_ms'], 3590);
+        expect(health.window['resolved_symptom'], 'slowSeek');
+        expect(health.window.toString(), isNot(contains('76543')));
+      }
+    }
+  });
+
+  test('skipped native polls neither split a cache wait nor invent one', () {
+    const waiting = {'paused-for-cache': 'yes'};
+    const resumed = {'paused-for-cache': 'no'};
+    poll(1000);
+    expect(poll(2000, counters: waiting), isNull);
+    expect(poll(3000), isNull);
+    expect(poll(4000, counters: waiting), PlaybackSymptom.rebuffer);
+    expect(health.window['rebuffer_ms'], 2000);
+    expect(health.window['waits_30s'], 0);
+    expect(health.window['signals'], 'rebuffer');
+
+    health = PlaybackHealth(start: 0);
+    poll(1000);
+    health.position(1400, 10);
+    expect(poll(2000, counters: waiting), isNull);
+    health.position(2100, 120);
+    expect(poll(3000), isNull);
+    expect(poll(4000, counters: resumed), isNull);
+  });
+
   test(
     'frozen playback with no buffering signal is reported and coalesced',
     () {
@@ -203,6 +307,66 @@ void main() {
     },
   );
 
+  test('a freeze which resolves between polls keeps its full duration', () {
+    poll(1000);
+    health
+      ..position(1260, 88888800)
+      ..position(1400, 88888940);
+    expect(poll(2000), isNull);
+    expect(poll(3000), isNull);
+    health
+      ..position(3960, 88889100)
+      ..position(3990, 88889130);
+    expect(poll(4000), PlaybackSymptom.noProgress);
+    expect(health.window['progress_resumed'], isTrue);
+    expect(health.window['no_progress_ms'], 2560);
+    expect(health.window.toString(), isNot(contains('8888')));
+    expect(poll(5000), isNull);
+  });
+
+  test(
+    'a queued old position and a seek jump alone do not indicate motion',
+    () {
+      poll(1000);
+      health
+        ..seek(1100, fromMs: 500, targetMs: 90000)
+        ..position(1240, 550)
+        ..position(1320, 90000);
+      expect(poll(2000), isNull);
+      expect(poll(3000), isNull);
+      expect(poll(4000), PlaybackSymptom.slowSeek);
+      expect(health.window['seek_ms'], 2900);
+      expect(health.window.toString(), isNot(contains('90000')));
+    },
+  );
+
+  test('a delayed callback with normal clock motion is only scheduler lag', () {
+    poll(1000, rate: .25);
+    health
+      ..position(1100, 100)
+      ..position(1200, 125)
+      ..position(3900, 800);
+    expect(poll(4000, rate: .25), PlaybackSymptom.eventLoopLag);
+    expect(health.window['signals'], 'eventLoopLag');
+  });
+
+  test('timed recovery and buffering can finish between polls', () {
+    health
+      ..position(350, 400, progressed: true)
+      ..buffering(500, true);
+    expect(poll(1000, buffering: true), isNull);
+    health.buffering(1800, false);
+    expect(poll(2000), PlaybackSymptom.rebuffer);
+    health.recovery(2060, true);
+    for (final t in [3000, 4000, 5000]) {
+      expect(poll(t, recovering: true, playing: false), isNull);
+    }
+    health.recovery(5150, false);
+    expect(poll(6000), PlaybackSymptom.recovery);
+    expect(health.window['recovery_ms'], 3090);
+    expect(health.window['signals'], 'recovery');
+  });
+
   test('slow movement accounts for the requested playback speed', () {
     for (final speed in [0.25, 1.0, 2.0]) {
       health = PlaybackHealth(start: 0);
@@ -214,6 +378,10 @@ void main() {
           result,
           n == 5 && speed > 0.25 ? PlaybackSymptom.slowProgress : null,
         );
+        if (result == PlaybackSymptom.slowProgress) {
+          expect(health.window['motion_window_ms'], 4000);
+          expect(health.window['expected_speed_pct'], (20 / speed).round());
+        }
       }
     }
   });
@@ -271,6 +439,51 @@ void main() {
     expect(poll(5000, counters: {'frame-drop-count': '200'}), isNull);
   });
 
+  test(
+    'native clocks expose direction only, never raw timestamps or deltas',
+    () {
+      final first = MpvMetrics.parse({
+        'audio-pts': '876543.10',
+        'time-pos': '876543.25',
+      });
+      final second = MpvMetrics.parse({
+        'audio-pts': '876545.15',
+        'time-pos': '876543.25',
+        'idle-active': 'yes',
+        'eof-reached': 'no',
+      });
+      expect(second.motionSince(first), {
+        'audio_clock': 'advanced',
+        'mpv_clock': 'unchanged',
+      });
+      expect(second.snapshot(), containsPair('idle', true));
+      expect(second.snapshot().toString(), isNot(contains('87654')));
+      expect(
+        second.motionSince(MpvMetrics.parse({'audio-pts': 'NaN'})),
+        isEmpty,
+      );
+      expect(
+        second.motionSince(
+          MpvMetrics.parse({'audio-pts': '876540.01', 'seeking': 'yes'}),
+        ),
+        isEmpty,
+      );
+      poll(1000, counters: {'audio-pts': '876543.1', 'time-pos': '876543.25'});
+      poll(2000);
+      poll(3000);
+      expect(
+        poll(
+          4000,
+          counters: {'audio-pts': '876546.15', 'time-pos': '876543.25'},
+        ),
+        PlaybackSymptom.noProgress,
+      );
+      expect(health.window, containsPair('audio_clock', 'advanced'));
+      expect(health.window, containsPair('mpv_clock', 'unchanged'));
+      expect(health.window.toString(), isNot(contains('87654')));
+    },
+  );
+
   test('sync, display delays and UI timing remain separate observations', () {
     expect(
       poll(1000, counters: {'avsync': '-.25', 'vo-delayed-frame-count': '3'}),
@@ -307,7 +520,9 @@ void main() {
           i == 10 ? PlaybackSymptom.recovery : null,
         );
       }
-      expect(poll(11000), isNull);
+      expect(poll(11000), PlaybackSymptom.stallResolved);
+      expect(health.window['resolved_symptom'], 'recovery');
+      expect(health.window['resolved_ms'], 4000);
     },
   );
 

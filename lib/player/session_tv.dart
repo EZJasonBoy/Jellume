@@ -27,6 +27,7 @@ extension _TvPlayback on PlaybackSession {
     Object? failure,
     TvPlaybackPlan plan,
   ) {
+    _captureFailure();
     if (_originalRelay case final relay?) {
       // Decoder recovery can renegotiate a signed URL, but must keep the
       // route selected by the first decoder for this playback attempt.
@@ -151,6 +152,8 @@ extension _TvPlayback on PlaybackSession {
       timing.enter(PlaybackPhase.capabilities);
       final capabilities = await (_tvCapabilities ??= appleTvPlayer!
           .capabilities());
+      if (!current()) return;
+      if (app.reports != null) _diagnostic.observeCapabilities(capabilities);
       while (stage != null && current()) {
         final api = app.api(server);
         final minimum = stage;
@@ -175,6 +178,10 @@ extension _TvPlayback on PlaybackSession {
             preferredAudioIndex: selection.audioIndex,
             preferredAudioLanguage: app.text('preferredAudioLanguage'),
             minimumStage: minimum,
+            onPlaybackInfo: app.reports == null
+                ? null
+                : _diagnostic.negotiationResponse,
+            onTranscodeRejection: _diagnostic.transcodeRejected,
             onDiscardEncoding: (id) => _discardPlaybackInfo(api, id, true),
           ),
         );
@@ -278,7 +285,6 @@ extension _TvPlayback on PlaybackSession {
         : DecoderMode.software;
     _diagnostic.relayStatus = null;
     _diagnostic.tvStage = plan.stage;
-    _diagnostic.sessionReturned = plan.playSessionId.trim().isNotEmpty;
     tv.onPlayerSnapshot = (data) {
       if (active() && app.reports != null) _diagnostic.observeAvPlayer(data);
     };

@@ -7,6 +7,8 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/player/matroska_dolby_vision.dart';
 import 'package:jellume/player/media_relay.dart';
+import 'package:jellume/player/playback_diagnostics.dart';
+import 'package:jellume/player/playback_timing.dart';
 import 'package:jellume/player/player_cache.dart';
 import 'package:jellume/player/relay_metrics.dart';
 import 'package:jellume/player/tv_disk_cache.dart';
@@ -124,6 +126,159 @@ void main() {
   );
 
   test(
+    'pause and resume stay transparent and isolate downstream backpressure',
+    () async {
+      var t = 0;
+      final metrics = RelayMetrics(() => t);
+      final read =
+          metrics.begin(
+              get: true,
+              playlist: false,
+              hls: false,
+              current: () => true,
+            )
+            ..connecting(true)
+            ..connected()
+            ..headers(206, range: true);
+      final input = StreamController<List<int>>(sync: true);
+      final received = <List<int>>[];
+      final output = read.watchOutput(input.stream).listen(received.add);
+      final chunk = [1, 2, 3];
+      read.input(3);
+      input.add(chunk);
+      expect(received.single, same(chunk));
+      output.pause();
+      output.pause();
+      t = 500;
+      output.resume();
+      expect(input.isPaused, isTrue);
+      expect(metrics.snapshot()['oldest_paused_ms'], 500);
+      t = 2100;
+      output.resume();
+      expect(input.isPaused, isFalse);
+      t = 2450;
+      read.input(3);
+      expect(metrics.snapshot(), containsPair('max_input_gap_ms', 2450));
+      expect(
+        metrics.snapshot(),
+        containsPair('max_unpaused_input_gap_ms', 350),
+      );
+      expect(metrics.snapshot(), containsPair('max_output_pause_ms', 2100));
+      final signal = Completer<void>();
+      output.pause(signal.future);
+      t = 2650;
+      signal.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(output.isPaused, isFalse);
+      expect(metrics.snapshot(), containsPair('output_pause_ms', 2300));
+      await output.cancel();
+      expect(input.hasListener, isFalse);
+      await input.close();
+      read.finish();
+    },
+  );
+
+  test(
+    'early EOF requires a recent failure, time remaining and prior motion',
+    () async {
+      var t = 12;
+      var code = 503;
+      respond = (request) => request.response.statusCode = code;
+      final relay = MediaRelay.local(
+        api,
+        source,
+        {},
+        metrics: RelayMetrics(() => t),
+      );
+      addTearDown(relay.close);
+      final uri = await relay.open();
+      final diagnostic = PlaybackDiagnostics()..backend = PlaybackBackend.mpv;
+      diagnostic.timing.enter(PlaybackPhase.open);
+      bool completed({bool live = false, int seconds = 123}) =>
+          diagnostic.observeCompletion(
+            relay,
+            duration: const Duration(minutes: 10),
+            position: Duration(seconds: seconds),
+            live: live,
+          );
+      await http.get(uri);
+      expect(completed(), isFalse);
+      diagnostic.timing
+        ..position(123000)
+        ..position(123040)
+        ..enter(PlaybackPhase.playback);
+      expect(completed(seconds: 598), isFalse);
+      expect(completed(live: true), isFalse);
+      t += 15000;
+      expect(completed(), isFalse);
+      code = 416;
+      await http.get(uri);
+      expect(completed(), isFalse);
+      code = 403;
+      await http.get(uri);
+      expect(completed(), isTrue);
+      final report = diagnostic.take(
+        device: 'Android TV',
+        error: null,
+        source: null,
+        transcode: false,
+        stopped: true,
+      )!;
+      expect(
+        report.toEvent().tags,
+        containsPair('error_kind', 'interruptedEnd'),
+      );
+      expect(report.toEvent().tags, containsPair('category', 'playback'));
+      expect(report.toEvent().tags, containsPair('http', '403'));
+      expect(report.encoded, isNot(contains('123040')));
+      expect(report.encoded, isNot(contains('private')));
+      expect(diagnostic.available(null, stopped: true), isFalse);
+    },
+  );
+
+  test('a 200 login page, empty body and rejected redirects leave bounded evidence', () async {
+    final metrics = RelayMetrics(() => 45);
+    final relay = MediaRelay.local(api, source, {}, metrics: metrics);
+    addTearDown(relay.close);
+    final url = await relay.open();
+    respond = (request) {
+      request.response.headers.set(
+        'content-type',
+        'text/html; charset=private',
+      );
+      request.response.write('<html>private</html>');
+    };
+    expect((await http.get(url)).statusCode, 200);
+    expect(metrics.snapshot()['last_type'], 'html');
+    expect(metrics.snapshot()['last_issue'], 'unexpectedType');
+    respond = (request) {};
+    expect((await http.get(url)).bodyBytes, isEmpty);
+    expect(metrics.snapshot()['last_issue'], 'emptyBody');
+    respond = (request) => request.response.statusCode = 302;
+    expect((await http.get(url)).statusCode, 502);
+    expect(metrics.snapshot()['last_issue'], 'invalidRedirect');
+    respond = (request) {
+      request.response.statusCode = 302;
+      request.response.headers.set('location', '/again?private');
+    };
+    expect((await http.get(url)).statusCode, 502);
+    expect(metrics.snapshot()['last_issue'], 'redirectLimit');
+    respond = (request) => request.response.statusCode = 403;
+    for (var i = 0; i < 8; i++) {
+      expect((await http.get(url)).statusCode, 403);
+    }
+    final fields = metrics.snapshot();
+    final issues = fields['issues'] as List;
+    expect(issues, hasLength(6));
+    expect(issues.first['kind'], 'unexpectedType');
+    expect(issues.last['http'], 403);
+    expect(issues.last['resource'], 'media');
+    expect(issues.last['method'], 'GET');
+    expect(fields.toString(), isNot(contains('private')));
+    expect(fields.toString(), isNot(contains('127.0.0.1')));
+  });
+
+  test(
     'upstream HTTP 200 can still result in a rejected HLS manifest',
     () async {
       respond = (request) => request.response.write('<html>private</html>');
@@ -143,6 +298,7 @@ void main() {
       expect(stats['last_bad_relay_http'], 502);
       expect(stats['relay_rejections'], 1);
       expect(stats['last_error'], 'playlist');
+      expect((stats['issues'] as List).last['resource'], 'playlist');
       expect(stats.toString(), isNot(contains('private')));
     },
   );
@@ -215,6 +371,8 @@ void main() {
     expect(fields['playlists'], 2);
     expect(fields['segments'], 1);
     expect(fields['range_retries'], 1);
+    expect((fields['issues'] as List).last['resource'], 'segment');
+    expect((fields['issues'] as List).last['kind'], 'rangeRetry');
     expect(fields['range_requests'], 3);
     expect(fields, contains('first_playlist_ready_ms'));
     expect(fields, contains('first_media_input_ms'));

@@ -50,6 +50,7 @@ Json _source(String container, Json video, [List<Json>? audio]) => {
 
 class _Fixture extends MediaApi {
   final Json source;
+  String? transcodingUrl;
   final requests = <Json>[];
   final urls = <Uri>[];
   _Fixture(this.source, {String protocol = 'jellyfin'})
@@ -88,6 +89,7 @@ class _Fixture extends MediaApi {
               'DefaultAudioStreamIndex': index,
               'SupportsTranscoding': true,
               'TranscodingUrl':
+                  transcodingUrl ??
                   '/Videos/item/master.m3u8?$query&AudioStreamIndex=$index&PlaySessionId=$current',
             },
           ],
@@ -120,6 +122,50 @@ class _Fixture extends MediaApi {
 }
 
 void main() {
+  for (final (reason, path) in [
+    (TvTranscodeRejection.playlist, 'stream.mp4'),
+    (TvTranscodeRejection.audioSelection, 'a.m3u8?AudioStreamIndex=99'),
+    (
+      TvTranscodeRejection.subtitleBurnIn,
+      'a.m3u8?SubtitleMethod=Encode&SubtitleStreamIndex=3',
+    ),
+    (TvTranscodeRejection.audioCodec, 'a.m3u8?AudioCodec=truehd'),
+    (TvTranscodeRejection.videoCodec, 'a.m3u8?AudioCodec=aac&VideoCodec=av1'),
+    (
+      TvTranscodeRejection.segment,
+      'a.m3u8?AudioCodec=aac&VideoCodec=h264&SegmentContainer=mkv',
+    ),
+    (
+      TvTranscodeRejection.streamCopy,
+      'a.m3u8?AudioCodec=aac&VideoCodec=h264&SegmentContainer=fmp4',
+    ),
+  ]) {
+    test(
+      'a rejected fixed-bitrate plan records ${reason.name} and releases the encoder',
+      () async {
+        final api = _Fixture(_source('mp4', {'Codec': 'h264'}))
+          ..transcodingUrl = '/$path';
+        addTearDown(api.close);
+        final rejected = <TvTranscodeRejection>[];
+        final discarded = <String>[];
+        await expectLater(
+          negotiateTvPlayback(
+            api: api,
+            itemId: 'item',
+            scope: RequestScope(),
+            maxBitrate: 5000000,
+            preferredAudioIndex: 1,
+            onTranscodeRejection: rejected.add,
+            onDiscardEncoding: (id) async => discarded.add(id),
+          ),
+          throwsFormatException,
+        );
+        expect(rejected, [reason]);
+        expect(discarded, ['attempt-1']);
+      },
+    );
+  }
+
   for (final scenario in [
     (
       'mp4',

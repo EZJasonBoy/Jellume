@@ -457,21 +457,31 @@ rustup target add --toolchain stable armv7-linux-androideabi aarch64-linux-andro
 
 Dart Sentry SDK 负责发送逐次确认的错误报告和电视上开启自动上报后的卡顿事件。Android 在本机记录 JVM 异常，并通过 Sentry Native 的文件传输方式记录原生崩溃。iOS 和 tvOS 使用 PLCrashReporter 在本机采集。版本标记为 `jellume@版本号+构建号`，环境分为 `development`、`profile` 和 `production`。请为每个构建保留对应的 Apple dSYM、Android 原生符号和 R8 `mapping.txt`。应用会嵌入 R8 映射文件的 UUID，符号文件需另行上传。随包提供的 Android libmpv 等已剥离符号的第三方库可能只能显示地址。系统强制终止、内存压力或记录器启动前的异常可能没有可用堆栈。
 
-运行 `flutter test test/error_reports_test.dart test/report_dialog_test.dart test/tvos_playback_session_test.dart` 检查授权、脱敏与重试。原生测试 `integration_test/error_reports_native_test.dart` 使用本机回环服务器和模拟的 Sentry 接收端验证 HTTP 403、404 和连接被拒绝的情况，不会发送真实事件。
+运行 `flutter test test/error_reports_test.dart test/report_dialog_test.dart test/tvos_playback_session_test.dart test/player_page_view_test.dart` 检查授权、脱敏、重试和切集。原生测试 `integration_test/error_reports_native_test.dart` 使用本机回环服务器和模拟的 Sentry 接收端，覆盖 HTTP 403、404、连接被拒绝，以及三种返回 HTTP 200 却无法播放的情况，分别是协商数据无效、没有可用版本和媒体请求返回 HTML 页面。
 
 #### 排查 Android TV 播放卡顿
 
-先筛选 `category=stutter`，再查看 `symptom`、`phase`、`backend` 和 `stutter_window.signals`。同时出现的症状合并为一份报告。每次持续采样期间，同一症状间隔至少 60 秒才会再次上报。每个电视应用进程在 10 分钟内最多尝试自动发送 12 次，一次只发送一份。
+先筛选 `category=stutter`，再查看 `symptom`、`phase`、`backend` 和 `stutter_window.signals`。同时出现的症状合并为一份报告。每次持续采样期间，同一症状间隔至少 60 秒才会再次上报。每个电视应用进程在 10 分钟内最多尝试自动发送 12 次，一次只发送一份。发送期间，最多有 12 份报告可以在内存中等待。发送前会丢弃已等待超过 15 秒的报告，并检查原播放会话是否仍符合上报条件。关闭开关或转入后台会清空队列。
 
 | 观察到的现象 | 排查方向 |
 | --- | --- |
 | 等待 5 秒仍未起播的 `startupPending`，或起播耗时至少 3 秒的 `slowStart` | 在 `playback_timing` 中对比剧集查询、续播核对、播放器页面初始化、旧会话退出、画质选择、PlaybackInfo 协商、缓存和画面输出准备、打开媒体、续播跳转与选轨耗时。连续两次读取播放时钟并确认进度向前后才记录首次推进。视频参数和进度都无法证明屏幕实际显示首帧的时刻。 |
-| `rebuffer`、`slowSeek`、`noProgress`、`slowProgress` | 关注单次缓冲至少 1.25 秒、30 秒内至少 3 次各 300 毫秒以上的短缓冲、跳转或进度停滞至少 2.5 秒，以及 4 秒内推进速度低于预期的一半。对比最近 6 次缓冲余量与吞吐采样、码率、代理、网络变化、转码、HLS 和 STRM 回退。 |
-| 中继传输慢 | `media_relay` 分开记录上游连接、等待响应头和正文、HLS 播放列表处理、首批媒体数据到达与交给播放器的时间。对比上游的 `last_http` 和中继的 `last_relay_http`，检查重定向、Range 被忽略、续传、并发和超时。建连可能包含 DNS、TCP 和 TLS 耗时。输入间隔还会受播放器读取速度影响。 |
+| `rebuffer`、`slowSeek`、`noProgress`、`slowProgress` | 关注单次缓冲至少 1.25 秒、30 秒内至少 3 次各 300 毫秒以上的短缓冲、跳转或进度停滞至少 2.5 秒，以及 4 秒内推进速度低于预期的一半。查看 `expected_speed_pct` 和 `stutter_window.recent` 中最近 6 次采样。`mpv_clock` 和 `audio_clock` 只记录时钟变化方向。跳转后还需观察到进度继续推进。 |
+| `stallResolved` | 统计卡顿次数时排除这类信息事件。缓冲、慢跳转、进度停滞或解码恢复仍在持续时，首次报告的时长只是下限。若持续采样至结束，可根据 `resolved_symptom` 对照 `stutter_window.initial_ms` 和 `resolved_ms`。这些字段也可能合并到同时发生的其他事件中。冷却、限流、取消或断网都可能导致缺少结束记录。 |
+| 中继传输慢 | 对比 `media_relay.last_http` 与 `last_relay_http`，检查建连、响应头、首次输入与输出、重定向、续传、缓存和 HLS 处理。最早仍在读取正文的请求中，`unpaused_input_wait_ms` 扣除了观测到的输出订阅暂停时间。对照 `max_input_gap_ms`、`max_unpaused_input_gap_ms` 和 `max_output_pause_ms`。这些数据来自应用内的数据流，也受调度和本地处理影响。建连可能包含 DNS、TCP 和 TLS 耗时。 |
 | `decoderDrops`、`outputDrops`、`presentationDelay`、`videoPending`、`avDrift`、`recovery` | 分别查看 [mpv 各类计数器](https://mpv.io/manual/stable/#command-interface-decoder-frame-drop-count)、音画偏差、片源帧率、屏幕刷新率、位深、HDR、软硬解切换、杜比视界转换、画面输出和字幕回退。10 秒内解码或输出环节各自累计掉帧达到 3 帧即可触发。读取不到计数时保留未知状态。还要关注持续 5 秒缺少视频参数或画面输出、恢复耗时达到 3 秒、音画偏差连续两次达到 200 毫秒的情况。 |
 | `uiJank`、`eventLoopLag` | 对照 Flutter 构建与光栅化耗时、采样延迟、控件、字幕、弹幕、内存、应用 CPU 负载（每个核心为 100%）、热状态和省电模式。仅凭界面慢帧无法判断解码是否掉帧。 |
 
-排查播放失败时，筛选 `category=playback` 或 `category=recovered`，先看 `failure`、`error_kind`、`phase` 和 `playback_errors`。协商失败时对照 `requested_source` 和 `playback_attempt`，再查看可用的 `media_source`、`player_state`、`mpv` 或 `av_player` 字段。缺失的字段表示数据不可用或已过滤。
+#### 排查播放失败
+
+筛选 `category=playback` 或 `category=recovered`，先看 `phase`、`backend`、`failure` 和 `error_kind`。应用会在清理播放器前保留故障阶段和可用的播放器状态。缺失字段表示数据不可用或已过滤。
+
+| 播放停止的环节 | 排查依据 |
+| --- | --- |
+| 打开播放器之前 | `backend=preparation` 可区分剧集查询、续播核对和会话交接。取消切集、切换账号和等待用户选择续播位置都不计为失败。 |
+| 协商或选择媒体源 | 对照 `requested_source`、`source_rejection`、`server_error` 和 `network_detail`。在 `playback_attempt` 中检查预设码率权限、`negotiation_step`、HTTP 状态、响应类型，以及等待响应头、首批数据、正文接收完成和解析的耗时。即使 HTTP 返回 200，正文也可能是 HTML 登录页。 |
+| 读取媒体 | 查看 `relay_detail` 和 `media_relay.issues`，核对请求方法、资源类型、阶段、状态码和故障顺序。后续成功请求可能改变 `last_http`。只有播放时钟推进过、剩余时长至少 30 秒且至少占全片 10%、最近 10 秒内又发生过中继失败，才会标记 `interruptedEnd`。直播和单独的 HTTP 416 除外。 |
+| 解码或输出 | 将 `player_detail`、`playback_errors.recent` 和 `playback_attempt.retries` 与 `media_source`、`player_state`、`mpv`、`av_player`、`tv_capabilities` 对照。中继和播放器的错误记录各保留首条及最近最多 5 条。播放器错误只记录预设类别，连续重复的错误合并计数。无声故障上报后，后续中断仍可单独上报。 |
 
 已确认存在加载慢的问题。解码掉帧和中继开销是否导致卡顿仍需实测。本机中继继续负责重定向时的凭据隔离、网络策略和代理、HLS 改写、STRM 回退与断流续传，并为杜比视界和内嵌字幕处理提供数据。埋点保持原有播放路径。
 

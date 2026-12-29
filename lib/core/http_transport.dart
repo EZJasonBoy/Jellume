@@ -9,6 +9,42 @@ class Cancelled implements Exception {
   const Cancelled();
 }
 
+/// Coarse types only. MIME parameters and arbitrary subtypes can identify a
+/// server or file and must never reach an observer.
+enum HttpContentKind {
+  playlist,
+  video,
+  audio,
+  html,
+  json,
+  binary,
+  text,
+  other;
+
+  static HttpContentKind? parse(String? raw) {
+    if (raw == null || raw.length > 256) return null;
+    final mime = raw.split(';').first.trim().toLowerCase();
+    if (mime.contains('mpegurl') || mime == 'application/dash+xml') {
+      return playlist;
+    }
+    if (mime.startsWith('audio/')) return audio;
+    if (mime.startsWith('video/')) return video;
+    return switch (mime) {
+      'text/html' || 'application/xhtml+xml' => html,
+      'application/json' || 'application/problem+json' => json,
+      'application/octet-stream' => binary,
+      'text/plain' => text,
+      _ => other,
+    };
+  }
+}
+
+typedef ResponseObserver = ({
+  void Function(int status, HttpContentKind? kind) headers,
+  void Function() firstByte,
+  void Function() complete,
+});
+
 class RequestScope {
   RequestScope();
 
@@ -25,8 +61,7 @@ class RequestScope {
     }
   }
 
-  // A scoped timing observer only sees the HTTP status, never the headers.
-  void Function(int status)? onResponseStatus;
+  ResponseObserver? responseObserver;
   bool cancelled = false;
   final _parents = <RequestScope>{};
   final _children = <RequestScope>{};
@@ -139,7 +174,11 @@ Future<Uint8List> readHttpBytes(
         await response.stream.listen(null).cancel();
         throw const Cancelled();
       }
-      scope?.onResponseStatus?.call(response.statusCode);
+      final observer = scope?.responseObserver;
+      observer?.headers(
+        response.statusCode,
+        HttpContentKind.parse(response.headers['content-type']),
+      );
       onResponse?.call(response.statusCode, response.headers);
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
@@ -178,12 +217,14 @@ Future<Uint8List> readHttpBytes(
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in response.stream.timeout(timeout)) {
         scope?.check();
+        if (bytes.isEmpty && chunk.isNotEmpty) observer?.firstByte();
         if (bytes.length + chunk.length > limit) {
           throw FormatException(sizeError);
         }
         bytes.add(chunk);
       }
       scope?.check();
+      observer?.complete();
       return bytes.takeBytes();
     }
   } catch (_) {

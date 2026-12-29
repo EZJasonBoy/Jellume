@@ -58,6 +58,44 @@ void main() {
     expect(canProbe(), isFalse);
   });
 
+  test(
+    'only terminal player messages identify missing media or audio output',
+    () {
+      const audio = 'Failed to initialize audio driver private';
+      const format = 'Failed to recognize file format. private';
+      expect(
+        isAudioOutputFailure(
+          const PlayerLog(prefix: 'cplayer', level: 'error', text: audio),
+        ),
+        isTrue,
+      );
+      expect(
+        isAudioOutputFailure(
+          const PlayerLog(prefix: 'ao', level: 'warn', text: audio),
+        ),
+        isFalse,
+      );
+      expect(
+        isAudioOutputFailure(
+          const PlayerLog(prefix: 'ao', level: 'error', text: 'underrun'),
+        ),
+        isFalse,
+      );
+      expect(
+        isUnplayableMedia(
+          const PlayerLog(prefix: 'cplayer', level: 'fatal', text: format),
+        ),
+        isTrue,
+      );
+      expect(
+        isUnplayableMedia(
+          const PlayerLog(prefix: 'sub', level: 'fatal', text: format),
+        ),
+        isFalse,
+      );
+    },
+  );
+
   test('only final output rejection is a failure candidate', () {
     bool matches(String prefix, String text, String level) =>
         isVideoOutputFailure(

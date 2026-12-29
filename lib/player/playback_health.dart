@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'mpv_metrics.dart';
+import 'playback_timing.dart';
+import 'relay_metrics.dart';
 
 /// Symptom names describe observations, not inferred causes. UI timing and
 /// the decoder and renderer counters are deliberately separate signals.
@@ -19,23 +21,35 @@ enum PlaybackSymptom {
   avDrift,
   uiJank,
   eventLoopLag,
+  stallResolved,
 }
 
 /// One foreground interval of a single Android TV route. The caller supplies
 /// monotonic milliseconds and discards this instance on cancellation.
 final class PlaybackHealth {
-  PlaybackHealth({required int start, bool resumed = false})
-    : _start = start,
-      _tick = start,
-      _progressAt = start,
-      _baselineFromOpen = !resumed;
+  PlaybackHealth({
+    required int start,
+    bool resumed = false,
+    int? pendingReportedAt,
+  }) : _start = start,
+       _tick = start,
+       _progressAt = start,
+       _baselineFromOpen = !resumed {
+    if (pendingReportedAt != null) {
+      _lastReport[PlaybackSymptom.startupPending] = pendingReportedAt;
+    }
+  }
 
   int _start, _tick, _progressAt;
   bool _baselineFromOpen, _started = false, _paused = false;
+  bool _checkedStart = false;
   int? _seek, _wait, _recovery, _noVideo, _lastPosition;
+  int? _mpvWait;
+  int? _seekTarget, _seekFrom;
   int? _motionStart, _motionPosition;
   double? _motionRate;
-  int _recentWait = 0, _lastSeekMs = 0;
+  int _recentWait = 0, _lastSeekMs = 0, _recentFreeze = 0, _lastRecoveryMs = 0;
+  int? _motionMs, _motionPercent;
   final _shortWaits = <int>[];
   MpvMetrics? _previous;
   int? _sampleTime;
@@ -47,6 +61,8 @@ final class PlaybackHealth {
   final _recent = <({int at, Map<String, Object> fields})>[];
   ({int input, int output})? _lastTraffic;
   final _lastReport = <PlaybackSymptom, int>{};
+  ({PlaybackSymptom symptom, int start, int detected})? _pending;
+  ({PlaybackSymptom symptom, int initialMs, int durationMs})? _resolved;
   final _frames = _FlutterFrames();
   Map<String, Object> _window = const {};
   Map<String, Object> get window => _window;
@@ -55,12 +71,18 @@ final class PlaybackHealth {
     if (!_paused) _frames.add(buildUs, rasterUs, budgetUs);
   }
 
-  void _resetMotion(int now) {
+  void _resetMotion(int now, {bool keepTrend = false}) {
     _revision++;
-    _recent.clear();
+    _pending = null;
+    _resolved = null;
+    if (!keepTrend) _recent.clear();
     _lastTraffic = null;
     _progressAt = now;
     _motionStart = _motionPosition = _lastPosition = null;
+    _motionMs = _motionPercent = null;
+    _recentFreeze = 0;
+    _seekTarget = _seekFrom = null;
+    _mpvWait = null;
     _previous = null;
     _sampleTime = null;
     _drops.clear();
@@ -70,20 +92,66 @@ final class PlaybackHealth {
     _frames.clear();
   }
 
+  // An ongoing stall only has a lower bound when we report it. Match the
+  // end to that exact interval, never across a pause, seek or new player.
+  void _finish(PlaybackSymptom symptom, int now) {
+    final pending = _pending;
+    if (pending == null || pending.symptom != symptom) return;
+    _resolved = (
+      symptom: symptom,
+      initialMs: pending.detected - pending.start,
+      durationMs: now - pending.start,
+    );
+    _pending = null;
+  }
+
+  void _remember(PlaybackSymptom symptom, int now) {
+    final start = switch (symptom) {
+      PlaybackSymptom.rebuffer => _wait ?? _mpvWait,
+      PlaybackSymptom.slowSeek => _seek,
+      PlaybackSymptom.noProgress when now - _progressAt >= 2500 => _progressAt,
+      PlaybackSymptom.recovery => _recovery,
+      _ => null,
+    };
+    if (start != null) {
+      _pending ??= (symptom: symptom, start: start, detected: now);
+    }
+  }
+
   void suspend(int now) {
     _resetMotion(now);
     _paused = true;
     _seek = _wait = _recovery = _noVideo = null;
-    _recentWait = _lastSeekMs = 0;
+    _recentWait = _lastSeekMs = _lastRecoveryMs = 0;
     _shortWaits.clear();
   }
 
-  void seek(int now) {
+  void seek(int now, {int? targetMs, int? fromMs}) {
     _resetMotion(now);
     _noVideo = _wait = null;
     _recentWait = _lastSeekMs = 0;
     _shortWaits.clear();
     _seek = now;
+    _seekTarget = targetMs;
+    _seekFrom = fromMs;
+  }
+
+  // Use the actual boundaries as well as polling. A three-second recovery
+  // can otherwise start and finish between the first and fourth polls.
+  void recovery(int now, bool active) {
+    if (active) {
+      if (_recovery != null) return;
+      _resetMotion(now, keepTrend: true);
+      _seek = _wait = _noVideo = null;
+      _recentWait = _lastSeekMs = 0;
+      _shortWaits.clear();
+      _recovery = now;
+    } else if (_recovery case final start?) {
+      _finish(PlaybackSymptom.recovery, now);
+      _lastRecoveryMs = now - start;
+      _recovery = null;
+      _progressAt = now;
+    }
   }
 
   /// Buffer edges come directly from media_kit so short repeated waits
@@ -91,9 +159,11 @@ final class PlaybackHealth {
   void buffering(int now, bool value) {
     if (!_started || _paused || _seek != null || _recovery != null) return;
     if (value) {
-      _wait ??= now;
+      _wait ??= _mpvWait ?? now;
+      _mpvWait = null;
       _noVideo = null;
     } else if (_wait case final start?) {
+      _finish(PlaybackSymptom.rebuffer, now);
       final duration = now - start;
       _recentWait = math.max(_recentWait, duration);
       if (duration >= 300) _shortWaits.add(now);
@@ -103,15 +173,49 @@ final class PlaybackHealth {
     }
   }
 
-  void position(int now, int positionMs) {
-    if (!_started || _paused || _wait != null || _recovery != null) return;
+  void position(int now, int positionMs, {bool progressed = false}) {
+    if (_paused || _wait != null || _recovery != null) return;
+    if (!_started && progressed) {
+      _started = true;
+      _progressAt = now;
+    }
+    if (!_started && _seek == null) return;
+    // A queued position from before the seek followed by the jump itself
+    // is not proof of playback. Only consider progress after arrival.
+    if (_seekTarget case final target?) {
+      final from = _seekFrom;
+      if (from != null &&
+          (positionMs - target).abs() > 1000 &&
+          (positionMs - from).abs() < (target - from).abs() / 2) {
+        return;
+      }
+      _seekTarget = _seekFrom = null;
+    }
     final previous = _lastPosition;
     _lastPosition = positionMs;
-    if (previous == null || positionMs <= previous) return;
+    if (previous == null) {
+      _progressAt = now;
+      return;
+    }
+    if (positionMs <= previous) return;
+    if (_mpvWait != null) _finish(PlaybackSymptom.rebuffer, now);
+    _mpvWait = null;
+    if (_seek == null) {
+      // A delayed callback can span normally advancing playback. Only
+      // classify a completed gap if the clock also fell behind.
+      final gap = now - _progressAt;
+      if (gap >= 2500 &&
+          positionMs - previous < gap * (_motionRate ?? 1) * .5) {
+        _recentFreeze = math.max(_recentFreeze, gap);
+      }
+    }
     _progressAt = now;
     if (_seek case final start?) {
+      _finish(PlaybackSymptom.slowSeek, now);
       _lastSeekMs = now - start;
       _seek = null;
+    } else {
+      _finish(PlaybackSymptom.noProgress, now);
     }
   }
 
@@ -131,17 +235,16 @@ final class PlaybackHealth {
     int? bufferAheadMs,
     int? cacheKiBs,
     ({int input, int output})? traffic,
+    RelayMetrics? relay,
+    PlaybackPhase? phase,
   }) {
     final elapsed = now - _tick;
     final wasActive = _activeTick;
     final lateTick = _activeTick && elapsed >= 1600;
     _tick = now;
     final signals = <PlaybackSymptom>[];
+    recovery(now, recovering);
     if (recovering) {
-      if (_recovery == null) {
-        suspend(now);
-        _recovery = now;
-      }
       if (now - _recovery! < 3000) return null;
       signals.add(PlaybackSymptom.recovery);
     } else if (!loading && !playing) {
@@ -150,14 +253,15 @@ final class PlaybackHealth {
     } else if (_paused) {
       _start = _progressAt = now;
       _paused = false;
-      _recovery = null;
     }
 
-    if (!recovering && !_started && _seek == null) {
+    if (_lastRecoveryMs >= 3000) signals.add(PlaybackSymptom.recovery);
+    if (!recovering && !_checkedStart && _seek == null) {
       final progress = firstProgress;
       if (!loading && progress != null) {
+        _checkedStart = true;
+        if (!_started) _progressAt = now;
         _started = true;
-        _progressAt = now;
         if (progress - _start >= 3000) signals.add(PlaybackSymptom.slowStart);
       } else if (now - _start >= 5000) {
         signals.add(PlaybackSymptom.startupPending);
@@ -166,21 +270,45 @@ final class PlaybackHealth {
     if (!recovering && (_started || _seek != null)) {
       // User seeks are measured until the clock advances *after* the jump.
       if (!_started && _seek != null && firstProgress != null) _started = true;
-      buffering(now, bufferingNow || mpv?.waiting == true);
+      buffering(now, bufferingNow);
+      // The native property is sampled less often than media_kit's state.
+      // A skipped read is not a "no" edge. Require two positive readings
+      // without intervening motion before timing a native-only pause.
+      if (mpv == null &&
+          _mpvWait != null &&
+          now - (_sampleTime ?? now) > 3000) {
+        _mpvWait = null;
+      }
+      if (mpv != null) {
+        if (mpv.waiting && _wait == null && _seek == null && !mpv.seeking) {
+          _mpvWait ??= now;
+        } else {
+          if (_mpvWait != null) {
+            _finish(PlaybackSymptom.rebuffer, now);
+            _progressAt = now;
+            _motionStart = null;
+          }
+          _mpvWait = null;
+        }
+      }
       _shortWaits.removeWhere((at) => now - at > 30000);
       if (_seek != null || _lastSeekMs > 0) {
         if ((_seek != null && now - _seek! >= 2500) || _lastSeekMs >= 2500) {
           signals.add(PlaybackSymptom.slowSeek);
         }
-      } else if (_wait != null || _recentWait > 0) {
+      } else if (_wait != null || _recentWait > 0 || _mpvWait != null) {
         if ((_wait != null && now - _wait! >= 1250) ||
+            (mpv?.waiting == true &&
+                _mpvWait != null &&
+                now - _mpvWait! >= 1250) ||
             _recentWait >= 1250 ||
             _shortWaits.length >= 3) {
           signals.add(PlaybackSymptom.rebuffer);
         }
       } else if (playing && mpv?.seeking != true) {
-        if (now - _progressAt >= 2500) {
+        if (now - _progressAt >= 2500 || _recentFreeze >= 2500) {
           signals.add(PlaybackSymptom.noProgress);
+          _motionStart = null;
         } else if (_slowMotion(now, positionMs, rate)) {
           signals.add(PlaybackSymptom.slowProgress);
         }
@@ -191,6 +319,7 @@ final class PlaybackHealth {
           playing &&
           _seek == null &&
           _wait == null &&
+          _mpvWait == null &&
           mpv?.seeking != true) {
         _noVideo ??= now;
         if (now - _noVideo! >= 5000) {
@@ -205,8 +334,10 @@ final class PlaybackHealth {
     final frames = _frames.take();
     final sampleMs = now - (_sampleTime ?? _start);
     Map<String, int> delta = const {};
+    Map<String, String> clocks = const {};
     if (mpv != null && !recovering) {
       delta = mpv.deltas(_previous);
+      if (_seek == null) clocks = mpv.motionSince(_previous);
       // On a fresh load libmpv counters start at zero. Do not make that
       // assumption after a pause, background interval or user seek.
       if (_baselineFromOpen) {
@@ -237,6 +368,8 @@ final class PlaybackHealth {
             ? _driftSamples + 1
             : 0;
         if (_driftSamples >= 2) signals.add(PlaybackSymptom.avDrift);
+      } else {
+        _driftSamples = 0;
       }
     }
     _activeTick = _started && playing && _seek == null && !recovering;
@@ -249,6 +382,7 @@ final class PlaybackHealth {
     // short trend in memory without ever recording media times or offsets.
     if (!recovering) {
       final last = _lastTraffic;
+      traffic ??= relay?.bytes;
       _lastTraffic = traffic;
       _recent.removeWhere((point) => now - point.at > 6000);
       if (_recent.length >= 6) _recent.removeAt(0);
@@ -256,6 +390,9 @@ final class PlaybackHealth {
       _recent.add((
         at: now,
         fields: {
+          'poll_ms': elapsed,
+          'phase': ?phase?.name,
+          ...?relay?.activity(),
           if (frames.fields['flutter_slow']! > 0) ...frames.fields,
           if (bufferAheadMs != null)
             'ahead_ms': bufferAheadMs.clamp(0, 3600000) ~/ 250 * 250,
@@ -268,7 +405,12 @@ final class PlaybackHealth {
             'relay_in_kib_s': speed(traffic.input - last.input),
             'relay_out_kib_s': speed(traffic.output - last.output),
           },
-          'waiting': _wait != null,
+          'waiting': _wait != null || _mpvWait != null,
+          if (_mpvWait != null) 'mpv_wait': true,
+          ...clocks,
+          if (_seek != null) 'seeking': true,
+          if (_started && _seek == null && _wait == null)
+            'no_progress_ms': math.max(now - _progressAt, _recentFreeze),
           'demux_ms': ?mpv?.cacheMs,
           'video_mbps': ?mpv?.videoMbps,
           'av_sync_ms': ?mpv?.avSyncMs,
@@ -278,6 +420,12 @@ final class PlaybackHealth {
       ));
     }
 
+    final resolved = _resolved;
+    _resolved = null;
+    if (resolved != null) {
+      signals.remove(resolved.symptom);
+      signals.add(PlaybackSymptom.stallResolved);
+    }
     final symptom = signals.where((signal) {
       final last = _lastReport[signal];
       return last == null ||
@@ -285,11 +433,20 @@ final class PlaybackHealth {
     }).firstOrNull;
     if (symptom != null) {
       for (final signal in signals) {
+        if (_lastReport[signal] == null ||
+            now - _lastReport[signal]! >= 60000) {
+          _remember(signal, now);
+        }
         _lastReport[signal] = now;
       }
       _window = {
         'signals': signals.map((s) => s.name).join(','),
         'poll_ms': elapsed,
+        if (resolved != null) ...{
+          'resolved_symptom': resolved.symptom.name,
+          'initial_ms': resolved.initialMs,
+          'resolved_ms': resolved.durationMs,
+        },
         if (_recent.isNotEmpty)
           'recent': [
             for (final point in _recent)
@@ -299,18 +456,24 @@ final class PlaybackHealth {
           'decoder_drops_10s': _decoderDrops,
           'output_drops_10s': _outputDrops,
         },
-        'no_progress_ms': now - _progressAt,
-        'rebuffer_ms': _wait != null ? now - _wait! : _recentWait,
+        'no_progress_ms': math.max(now - _progressAt, _recentFreeze),
+        if (_recentFreeze >= 2500) 'progress_resumed': true,
+        'motion_window_ms': ?_motionMs,
+        'expected_speed_pct': ?_motionPercent,
+        'rebuffer_ms': math.max(now - (_wait ?? _mpvWait ?? now), _recentWait),
         'waits_30s': _shortWaits.length,
         'seek_ms': _seek != null ? now - _seek! : _lastSeekMs,
-        if (_recovery != null) 'recovery_ms': now - _recovery!,
+        if (_recovery != null || _lastRecoveryMs > 0)
+          'recovery_ms': _recovery == null ? _lastRecoveryMs : now - _recovery!,
         if (_noVideo != null) 'video_pending_ms': now - _noVideo!,
         if (mpv != null) 'counter_window_ms': sampleMs,
+        ...clocks,
         for (final entry in delta.entries) '${entry.key}_delta': entry.value,
         ...frames.fields,
       };
     }
-    _recentWait = _lastSeekMs = 0;
+    _recentWait = _lastSeekMs = _recentFreeze = _lastRecoveryMs = 0;
+    _motionMs = _motionPercent = null;
     return symptom;
   }
 
@@ -329,7 +492,10 @@ final class PlaybackHealth {
     final advanced = position - _motionPosition!;
     _motionStart = now;
     _motionPosition = position;
-    return advanced > 0 && advanced < elapsed * rate * .5;
+    if (!rate.isFinite || rate <= 0 || advanced <= 0) return false;
+    _motionMs = elapsed;
+    _motionPercent = (advanced * 100 / (elapsed * rate)).clamp(0, 1000).round();
+    return advanced < elapsed * rate * .5;
   }
 }
 

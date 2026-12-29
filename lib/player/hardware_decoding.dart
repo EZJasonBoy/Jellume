@@ -84,5 +84,21 @@ bool isVideoOutputFailure(PlayerLog log) =>
     (log.text.startsWith('Error opening/initializing the selected video_out') ||
         log.text.startsWith('Error opening/initializing the VO window'));
 
+bool isAudioOutputFailure(PlayerLog log) =>
+    (log.level == 'error' || log.level == 'fatal') &&
+    (log.prefix == 'cplayer' || log.prefix == 'ao') &&
+    (log.text.startsWith('Failed to initialize audio driver') ||
+        log.text.startsWith('Could not open/initialize audio device') ||
+        log.text.startsWith(
+          'Error opening/initializing the selected audio_out',
+        ));
+
+bool isUnplayableMedia(PlayerLog log) =>
+    (log.level == 'fatal' || log.level == 'error') &&
+    log.prefix == 'cplayer' &&
+    (log.text.startsWith('Failed to recognize file format') ||
+        log.text.startsWith('No video or audio streams selected') ||
+        log.text.startsWith('No video or audio streams found'));
+
 /// The bundled Android and iOS mpv builds use the older option name.
 const mobileSoftwareFallbackOption = 'vd-lavc-software-fallback';

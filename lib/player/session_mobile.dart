@@ -226,20 +226,16 @@ extension _MobilePlayback on PlaybackSession {
   ) async {
     final candidates = objects(result['MediaSources']);
     final selected = _findPlaybackSource(candidates, selectedId);
-    _diagnostic.versions = candidates.length;
-    _diagnostic.selectedSourceFound = selected != null;
-    _diagnostic.transcodeOffered =
-        selected?['SupportsTranscoding'] == true &&
-        string(selected?['TranscodingUrl']).isNotEmpty;
+    if (app.reports != null) {
+      _diagnostic.negotiationResponse(result, selectedId);
+    }
     final sessionId = string(result['PlaySessionId']);
-    _diagnostic.sessionReturned = sessionId.trim().isNotEmpty;
     final encoded = maxBitrate != null;
     if (selected == null ||
         (encoded &&
             (selected['SupportsTranscoding'] != true ||
                 sessionId.trim().isEmpty ||
                 string(selected['TranscodingUrl']).isEmpty))) {
-      if (app.reports != null) _diagnostic.requestedSource(selected);
       await _discardPlaybackInfo(api, sessionId, encoded);
       if (selected == null) throw const FormatException('服务器没有返回可用的媒体版本');
       throw const FormatException('服务器无法提供所选码率，请检查转码权限');
@@ -384,9 +380,15 @@ extension _MobilePlayback on PlaybackSession {
       final allowed = await api
           .allowsVideoTranscoding(scope)
           .timeout(const Duration(seconds: 4));
+      if (current() && app.reports != null) {
+        _diagnostic.bitratePreset(preset, allowed: allowed);
+      }
       return allowed ? preset : null;
-    } catch (_) {
+    } catch (error) {
       scope.check();
+      if (current() && app.reports != null) {
+        _diagnostic.bitratePreset(preset, error: error);
+      }
       return null;
     }
   }
@@ -400,6 +402,12 @@ extension _MobilePlayback on PlaybackSession {
     _decoderLogs = player.stream.log.listen((event) {
       if (!_isCurrentOpen(generation)) return;
       if (app.reports != null) _diagnostic.observeLog(event);
+      // media_kit forwards cplayer errors, but omits the fatal level from
+      // its error stream. Apply the same grace period to terminal formats.
+      if (event.level == 'fatal' && isUnplayableMedia(event)) {
+        _onDecoderError('mpv: no playable stream');
+        return;
+      }
       final outputFailure =
           (app.reports != null || _tvSurface?.active == true) &&
           isVideoOutputFailure(event);
@@ -419,12 +427,15 @@ extension _MobilePlayback on PlaybackSession {
       }
       // A corrupt individual packet or a transient audio-device error does
       // not establish that the selected audio decoder failed to initialize.
-      if ((event.level != 'error' && event.level != 'fatal') ||
-          event.prefix != 'ad' ||
-          !event.text.contains('Failed to initialize a decoder for codec')) {
-        return;
-      }
-      final trueHd = _usesSourceTracks && event.text.contains("codec 'truehd'");
+      final decoderFailed =
+          (event.level == 'error' || event.level == 'fatal') &&
+          event.prefix == 'ad' &&
+          event.text.contains('Failed to initialize a decoder for codec');
+      if (!decoderFailed && !isAudioOutputFailure(event)) return;
+      final trueHd =
+          decoderFailed &&
+          _usesSourceTracks &&
+          event.text.contains("codec 'truehd'");
       if (trueHd || app.reports != null) {
         _probe?.playerError();
         unawaited(_checkAudioFailure(generation, _audioChoiceRevision, trueHd));
@@ -514,8 +525,8 @@ extension _MobilePlayback on PlaybackSession {
       bool subtitleCurrent() =>
           current() && subtitleRevision == _subtitleWriteRevision;
       final cached = _syncSources[state.track.subtitle.id];
-      _timing.enter(PlaybackPhase.recovery);
       _beginVideoRetry(retry);
+      _timing.enter(PlaybackPhase.recovery);
       if (captions == null) cancelSync();
       if (retry == VideoRetry.software) {
         _softwareRetry = true;
@@ -524,6 +535,8 @@ extension _MobilePlayback on PlaybackSession {
         if (!current()) return;
       }
       // mpv marks a rejected track as unusable until the file is reloaded.
+      _timing.retirePlayer();
+      _probe?.resetDecoder();
       await player.stop();
       if (!current()) return;
       // Only the active file survives a reload. All mpv track IDs are local
@@ -542,6 +555,7 @@ extension _MobilePlayback on PlaybackSession {
       if (!current()) return;
       // Reuse the existing relay or HLS session. The server must not see a
       // second negotiation, a bitrate change or duplicate start reports.
+      _timing.openingPlayer();
       await reopenVideo(
         player,
         _playbackMedia(url, checkpoint),
@@ -555,6 +569,7 @@ extension _MobilePlayback on PlaybackSession {
             : (track) => _reattachSubtitle(track, cached, subtitleCurrent),
       );
       if (!current()) return;
+      _timing.openedPlayer();
       await _restoreSubtitleDelay();
       if (!current()) return;
       await _subtitleVisibility.sync();
@@ -570,6 +585,7 @@ extension _MobilePlayback on PlaybackSession {
               _diagnostic.hasFallback ||
               error != null)) {
         _diagnostic.recovering = false;
+        _probe?.health?.recovery(_timing.now, false);
         _notifyPlaybackChanged();
       }
     }
@@ -593,7 +609,14 @@ extension _MobilePlayback on PlaybackSession {
 
   void _beginVideoRetry(VideoRetry retry) {
     _diagnostic.recovering = true;
-    if (retry == VideoRetry.texture) _diagnostic.textureRetries++;
+    if (_originalRelay case final relay? when app.reports != null) {
+      _diagnostic.observeRelay(relay);
+    }
+    _probe?.health?.recovery(_timing.now, true);
+    if (retry == VideoRetry.texture) {
+      _diagnostic.textureRetries++;
+      _diagnostic.recordFallback(PlaybackRecovery.texture);
+    }
     _diagnostic.outputFailure = false;
     _videoRecoveryTimer?.cancel();
     _errorTimer?.cancel();
@@ -641,6 +664,7 @@ extension _MobilePlayback on PlaybackSession {
       if (output.isNotEmpty || !current()) return;
       if (recovery == null) {
         _diagnostic.missingAudio = true;
+        _captureFailure();
         _notifyPlaybackChanged();
         return;
       }
@@ -649,7 +673,12 @@ extension _MobilePlayback on PlaybackSession {
       if (recovery.alternateTrack == null) {
         throw const FormatException('当前设备无法解码所选 TrueHD 音轨，请更换音轨或手动选择固定码率');
       }
-      _diagnostic.recordFallback(PlaybackRecovery.alternateAudio);
+      if (_originalRelay case final relay?) _diagnostic.observeRelay(relay);
+      _diagnostic.recordFallback(
+        PlaybackRecovery.alternateAudio,
+        source: source,
+        audioTrackId: choice,
+      );
       await _scheduleMobileOpen(
         null,
         string(source!['Id']),

@@ -91,12 +91,14 @@ void main() {
   });
   tearDown(() => cache.deleteSync(recursive: true));
 
-  DiagnosticReport stutter() =>
+  DiagnosticReport stutter([
+    PlaybackSymptom symptom = PlaybackSymptom.decoderDrops,
+  ]) =>
       (PlaybackDiagnostics()
             ..backend = PlaybackBackend.mpv
             ..observeDecoder('mediacodec-copy'))
           .stutter(
-            symptom: PlaybackSymptom.decoderDrops,
+            symptom: symptom,
             source: {
               'Path': _private,
               'Id': _private,
@@ -121,6 +123,238 @@ void main() {
               }).snapshot(),
             },
           );
+
+  test(
+    'a late Android probe cannot turn pending negotiation into active playback',
+    () {
+      final diagnostic = PlaybackDiagnostics()..beginNegotiation();
+      diagnostic.timing.enter(PlaybackPhase.negotiation);
+      final snapshot = diagnostic.captureStutter(
+        symptom: PlaybackSymptom.startupPending,
+        source: null,
+        audioTrackId: null,
+        transcode: false,
+        contexts: const {},
+      );
+      final beforeReply = DateTime.now().toUtc();
+      diagnostic
+        ..negotiationHeaders(200)
+        ..backend = PlaybackBackend.mpv
+        ..recordFallback(PlaybackRecovery.software)
+        ..timing.enter(PlaybackPhase.playback);
+      final environment = AndroidPlaybackEnvironment()
+        ..update({'link': 'wifi', 'name': _private}, 500);
+      final event = snapshot.report(environment: environment).toEvent();
+      expect(event.tags, containsPair('phase', 'negotiation'));
+      expect(event.tags, containsPair('backend', 'negotiation'));
+      expect(
+        event.contexts['playback_attempt'],
+        isNot(contains('negotiation_http')),
+      );
+      expect(event.contexts['playback_attempt'], isNot(contains('retries')));
+      expect(event.contexts['android_playback'], {'link': 'wifi'});
+      expect(event.timestamp!.isAfter(beforeReply), isFalse);
+    },
+  );
+
+  test('a pre-session lookup failure has no previous player or media data', () {
+    final preparation = PlaybackPreparation()..details.start();
+    final failure = preparation.failureReport(
+      'Android TV',
+      const ApiException(404),
+      _stack,
+    )!;
+    expect(failure.kind, ReportKind.playback);
+    expect(failure.toEvent().tags, containsPair('phase', 'episodeLookup'));
+    expect(failure.toEvent().tags, containsPair('backend', 'preparation'));
+    expect(failure.toEvent().tags, containsPair('http', '404'));
+    expect(failure.toEvent().contexts, isNot(contains('media_source')));
+    expect(failure.toEvent().contexts, isNot(contains('player_state')));
+    expect(preparation.phase, isNull);
+    preparation.resumeCheck.start();
+    expect(
+      preparation.failureReport('Android TV', const Cancelled(), _stack),
+      isNull,
+    );
+    expect(preparation.phase, isNull);
+  });
+
+  test('only continuously opted-in visible preparation can report', () async {
+    final reports = start()..setForeground(true);
+    final stopped = PlaybackPreparation()..details.start();
+    expect(stopped.watchStartup(reports, current: () => true), isNull);
+    reports.setStutterReports(true);
+    stopped.watchStartup(reports, current: () => true);
+    reports.setForeground(false);
+    reports.setForeground(true);
+    final hidden = PlaybackPreparation()..details.start();
+    final cancelHidden = hidden.watchStartup(reports, current: () => false);
+    final pre = PlaybackPreparation()..details.start();
+    final done = Completer<void>();
+    transport.onClose = done.complete;
+    final cancelActive = pre.watchStartup(reports, current: () => true);
+    try {
+      await done.future.timeout(const Duration(seconds: 8));
+      expect(stopped.pendingReportedAt, isNull);
+      expect(hidden.pendingReportedAt, isNull);
+      expect(pre.pendingReportedAt, isNotNull);
+      final event = transport.events.single;
+      expect(event['tags']['phase'], 'episodeLookup');
+      expect(event['tags']['symptom'], 'startupPending');
+      expect(files(), isEmpty);
+    } finally {
+      cancelHidden?.call();
+      cancelActive?.call();
+    }
+  });
+
+  test('a denied preset does not masquerade as a failed media negotiation', () {
+    final diagnostic = PlaybackDiagnostics()
+      ..bitratePreset(5000000, error: const ApiException(403))
+      ..beginNegotiation()
+      ..requestedTranscode = false
+      ..negotiationHeaders(200)
+      ..backend = PlaybackBackend.mpv;
+    final event = diagnostic
+        .take(
+          device: 'iOS',
+          error: const SocketException(_private),
+          source: null,
+          transcode: false,
+          stopped: true,
+        )!
+        .toEvent();
+    expect(event.tags, containsPair('failure', 'connection'));
+    expect(event.tags, containsPair('delivery', 'original'));
+    final attempt = event.contexts['playback_attempt'] as Map;
+    expect(attempt, containsPair('preset_mbps', 5));
+    expect(attempt, containsPair('preset_http', 403));
+    expect(attempt, containsPair('negotiation_http', 200));
+  });
+
+  test(
+    'an old HTTP observer cannot complete or label a replacement request',
+    () {
+      final diagnostic = PlaybackDiagnostics()..beginNegotiation();
+      final previous = diagnostic.negotiationObserver;
+      diagnostic.beginNegotiation();
+      diagnostic.negotiationObserver.headers(200, HttpContentKind.json);
+      previous.headers(403, HttpContentKind.html);
+      previous.firstByte();
+      previous.complete();
+      final snapshot =
+          diagnostic
+                  .take(
+                    device: 'tvOS',
+                    error: TimeoutException(_private),
+                    source: null,
+                    transcode: false,
+                    stopped: true,
+                  )!
+                  .toEvent()
+                  .contexts['playback_attempt']
+              as Map;
+      expect(snapshot['negotiations'], 2);
+      expect(snapshot['negotiation_http'], 200);
+      expect(snapshot['negotiation_type'], 'json');
+      expect(snapshot['negotiation_step'], 'firstByte');
+      expect(snapshot, isNot(contains('negotiation_body_ms')));
+    },
+  );
+
+  test(
+    'first decoder fault survives repeated and unrelated follow-up messages',
+    () async {
+      final diagnostic = PlaybackDiagnostics()..backend = PlaybackBackend.mpv;
+      diagnostic.timing.enter(PlaybackPhase.open);
+      for (var i = 0; i < 90; i++) {
+        diagnostic.observeLog(
+          const PlayerLog(
+            prefix: 'vd',
+            level: 'error',
+            text: "Failed to initialize a decoder for codec '$_private'",
+          ),
+        );
+      }
+      for (var i = 0; i < 20; i++) {
+        diagnostic.observeLog(
+          PlayerLog(
+            prefix: i.isEven ? 'demux/$_private' : 'cplayer',
+            level: 'error',
+            text: _private,
+          ),
+        );
+      }
+      diagnostic.observeLog(
+        const PlayerLog(
+          prefix: 'cplayer',
+          level: 'fatal',
+          text: 'Failed to recognize file format. $_private',
+        ),
+      );
+      diagnostic.capture(const {});
+      diagnostic.timing.enter(PlaybackPhase.retire);
+      diagnostic.observeLog(
+        const PlayerLog(prefix: 'ao/$_private', level: 'error', text: _private),
+      );
+      final report = diagnostic.take(
+        device: 'android',
+        error: const FormatException(_private),
+        source: null,
+        transcode: false,
+        stopped: true,
+      )!;
+      expect(report.encoded, isNot(contains('private')));
+      final event = report.toEvent();
+      expect(event.tags, containsPair('phase', 'open'));
+      expect(event.tags, containsPair('player_detail', 'noPlayableStream'));
+      expect(event.tags, containsPair('failure', 'format'));
+      final errors = event.contexts['playback_errors'] as Map;
+      expect(errors, isNot(contains('audio_output_errors')));
+      expect(errors['omitted_groups'], 16);
+      final history = errors['recent'] as List;
+      expect(history, hasLength(6));
+      expect(history.first, containsPair('detail', 'videoDecoderInit'));
+      expect(history.first, containsPair('count', 90));
+      expect(history.last, containsPair('detail', 'noPlayableStream'));
+      expect(await start().decide(report, send: true), Delivery.sent);
+      expect(
+        transport.events.single['contexts']['playback_errors']['recent'],
+        history,
+      );
+    },
+  );
+
+  test(
+    'source rejection describes negotiation without exposing server values',
+    () {
+      for (final (source, reason) in <(Map<String, Object>, String)>[
+        ({'Id': 'other'}, 'versionMismatch'),
+        ({'Id': _private}, 'transcodeDisabled'),
+        ({'Id': _private, 'SupportsTranscoding': true}, 'missingTranscodeUrl'),
+      ]) {
+        final diagnostic = PlaybackDiagnostics()
+          ..beginNegotiation()
+          ..requestedTranscode = true
+          ..negotiationResponse({
+            'PlaySessionId': _private,
+            'ErrorCode': _private,
+            'Message': _private,
+            'MediaSources': [source],
+          }, _private);
+        final report = diagnostic.take(
+          device: 'iOS',
+          error: const FormatException(_private),
+          source: null,
+          transcode: false,
+          stopped: false,
+        )!;
+        expect(report.encoded, isNot(contains('private')));
+        expect(report.toEvent().tags, containsPair('source_rejection', reason));
+        expect(report.toEvent().tags, containsPair('server_error', 'other'));
+      }
+    },
+  );
 
   test(
     'AVPlayer failure retains only known domains, error codes and aggregates',
@@ -272,6 +506,62 @@ void main() {
       await done.future.timeout(const Duration(seconds: 3));
       restarted.setForeground(false);
       expect(transport.events.single['event_id'], manual.id);
+      expect(files(), isEmpty);
+    },
+  );
+
+  test('an automatic resolution is informational, remains opt-in and never retries', () async {
+    final reports = start()..setForeground(true);
+    final report = PlaybackDiagnostics().stutter(
+      symptom: PlaybackSymptom.stallResolved,
+      source: null,
+      audioTrackId: null,
+      transcode: false,
+      contexts: const {
+        'stutter_window': {'resolved_symptom': 'slowSeek', 'resolved_ms': 4100},
+      },
+    );
+    await reports.sendStutter(report, current: () => true);
+    expect(transport.events, isEmpty);
+    reports.setStutterReports(true);
+    transport.status = 503;
+    await reports.sendStutter(report, current: () => true);
+    final event = transport.events.single;
+    expect(event['tags'], containsPair('resolved_symptom', 'slowSeek'));
+    expect(event['tags'], containsPair('symptom', 'stallResolved'));
+    expect(event['level'], 'info');
+    expect(files(), isEmpty);
+    expect(await reports.decide(report, send: true), isNull);
+  });
+
+  test(
+    'slow HTTP delivery preserves a new symptom and drops a stale owner',
+    () async {
+      final reports = start()
+        ..setForeground(true)
+        ..setStutterReports(true);
+      final held = transport.hold = Completer<void>();
+      final first = reports.sendStutter(
+        stutter(PlaybackSymptom.startupPending),
+        current: () => true,
+      );
+      while (transport.events.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      var old = true;
+      await reports.sendStutter(stutter(), current: () => old);
+      await reports.sendStutter(
+        stutter(PlaybackSymptom.slowStart),
+        current: () => true,
+      );
+      expect(transport.requests, hasLength(1));
+      old = false;
+      held.complete();
+      await first;
+      expect(transport.events.map((event) => event['tags']['symptom']), [
+        'startupPending',
+        'slowStart',
+      ]);
       expect(files(), isEmpty);
     },
   );
@@ -726,6 +1016,41 @@ void main() {
   );
 
   test(
+    'known network details do not forward the hostname or any exception text',
+    () {
+      for (final (error, detail) in [
+        (const SocketException("Failed host lookup: '$_private'"), 'dns'),
+        (
+          const SocketException(
+            _private,
+            osError: OSError('Connection refused', 61),
+          ),
+          'refused',
+        ),
+        (const SocketException('SOCKS5 handshake failed'), 'socksHandshake'),
+        (
+          const HandshakeException('CERTIFICATE_VERIFY_FAILED $_private'),
+          'certificate',
+        ),
+        (
+          http.ClientException(
+            'Connection closed before full header was received $_private',
+          ),
+          'shortHeaders',
+        ),
+      ]) {
+        final report = _playback(error);
+        expect(report.toEvent().tags, containsPair('network_detail', detail));
+        expect(report.encoded, isNot(contains('private')));
+      }
+      expect(
+        _playback(const SocketException(_private)).toEvent().tags,
+        isNot(contains('network_detail')),
+      );
+    },
+  );
+
+  test(
     'TLS, timeout and network messages are replaced by fixed categories',
     () {
       for (final (error, expected) in [
@@ -772,6 +1097,19 @@ void main() {
         expect(report.toEvent().tags, containsPair('failure', 'audio'));
         expect(report.encoded, isNot(contains(_private)));
         expect(attempt.available(null, stopped: true), isFalse);
+        final later = attempt.take(
+          device: 'test',
+          error: const ApiException(403),
+          source: null,
+          transcode: false,
+          stopped: true,
+        )!;
+        expect(later.toEvent().tags, containsPair('failure', 'http'));
+        expect(later.id, isNot(report.id));
+        expect(
+          attempt.available(const ApiException(403), stopped: true),
+          isFalse,
+        );
       }
     },
   );

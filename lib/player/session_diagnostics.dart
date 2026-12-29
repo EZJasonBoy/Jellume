@@ -37,7 +37,11 @@ final class _PlaybackProbe {
   }
 
   void _enable({required bool fresh}) {
-    health = PlaybackHealth(start: fresh ? 0 : timing.now, resumed: !fresh);
+    health = PlaybackHealth(
+      start: fresh ? 0 : timing.now,
+      resumed: !fresh,
+      pendingReportedAt: fresh ? timing.preparation?.pendingReportedAt : null,
+    );
     SchedulerBinding.instance.addTimingsCallback(_frames);
     _timer = Timer.periodic(
       const Duration(seconds: 1),
@@ -50,10 +54,14 @@ final class _PlaybackProbe {
     _timer!.cancel();
     _timer = null;
     health = null;
+    resetDecoder();
+    SchedulerBinding.instance.removeTimingsCallback(_frames);
+  }
+
+  void resetDecoder() {
     _mpv = null;
     _mpvAt = null;
     _missing.clear();
-    SchedulerBinding.instance.removeTimingsCallback(_frames);
   }
 
   void dispose() {
@@ -81,7 +89,9 @@ final class _PlaybackProbe {
       session.diagnosticView?.visible != false &&
       session._remotePaused == null &&
       session.error == null &&
-      !session.player.state.completed;
+      (session.loading ||
+          session.recoveringVideo ||
+          !session.player.state.completed);
 
   Future<void> _refreshEnvironment({bool periodic = false}) =>
       _environment.refresh(() => timing.now, periodic: periodic);
@@ -90,8 +100,11 @@ final class _PlaybackProbe {
     final native = session.player.platform;
     if (_reading || !timing.opened || native is! NativePlayer) return null;
     final revision = observer?.revision;
+    final open = timing.opens;
     bool current() =>
         _current &&
+        timing.opened &&
+        timing.opens == open &&
         identical(observer, health) &&
         observer?.revision == revision;
     _reading = true;
@@ -99,22 +112,26 @@ final class _PlaybackProbe {
     try {
       // _openMedia is reached only after the player/controller initialized.
       // Check the generation directly before each synchronous native read.
-      final metrics = await MpvMetrics.read((name) async {
-        // Some builds never provide e.g. disk-cache or display-sync data.
-        // Avoid repeated calls for missing properties during long playback.
-        if (observer != null && started < (_missing[name] ?? 0)) return '';
-        final value = await native.getProperty(
-          name,
-          waitForInitialization: false,
-        );
-        if (value.isEmpty &&
-            timing.hasVideo &&
-            !MpvMetrics.counters.containsKey(name) &&
-            current()) {
-          _missing[name] = started + 30000;
-        }
-        return value;
-      }, current: current);
+      final metrics = await MpvMetrics.read(
+        (name) async {
+          // Some builds never provide e.g. disk-cache or display-sync data.
+          // Avoid repeated calls for missing properties during long playback.
+          if (observer != null && started < (_missing[name] ?? 0)) return '';
+          final value = await native.getProperty(
+            name,
+            waitForInitialization: false,
+          );
+          if (value.isEmpty &&
+              timing.hasVideo &&
+              !MpvMetrics.counters.containsKey(name) &&
+              current()) {
+            _missing[name] = started + 30000;
+          }
+          return value;
+        },
+        current: current,
+        includeClocks: observer != null,
+      );
       if (!current()) return null;
       _mpv = metrics;
       _mpvAt = timing.now;
@@ -164,19 +181,22 @@ final class _PlaybackProbe {
       final surface = session.tvSurface;
       final streams = session.source?['MediaStreams'];
       final expectsVideo =
-          timing.hasVideo ||
-          session.item.data['MediaType'] == 'Video' ||
-          (streams is List &&
-              streams.whereType<Map>().any(
-                (stream) =>
-                    stream['Type'] == 'Video' && stream['IsExternal'] != true,
-              ));
+          session.item.data['MediaType'] != 'Audio' &&
+          (timing.hasVideo ||
+              session.item.data['MediaType'] == 'Video' ||
+              (streams is List &&
+                  streams.whereType<Map>().any(
+                    (stream) =>
+                        stream['Type'] == 'Video' &&
+                        stream['IsExternal'] != true &&
+                        stream['IsAttachedPic'] != true,
+                  )));
       final symptom = observer.sample(
-        now: now,
+        now: timing.now,
         loading: loading,
         playing: state.playing,
         bufferingNow: state.buffering,
-        firstProgress: timing.firstProgress,
+        firstProgress: timing.currentProgress,
         positionMs: state.position.inMilliseconds,
         rate: state.rate,
         recovering: recovering,
@@ -190,9 +210,10 @@ final class _PlaybackProbe {
             ? (state.buffer - state.position).inMilliseconds
             : null,
         cacheKiBs: timing.opened ? session.cacheSpeed.value ~/ 1024 : null,
-        traffic: session._diagnostic.backend == PlaybackBackend.negotiation
+        phase: timing.phase,
+        relay: session._diagnostic.backend == PlaybackBackend.negotiation
             ? null
-            : session._originalRelay?.metrics?.bytes,
+            : session._originalRelay?.metrics,
       );
       if (symptom == null) {
         if (Platform.isAndroid && state.playing && !state.completed) {
@@ -208,20 +229,22 @@ final class _PlaybackProbe {
               !timing.opened ||
               session.recoveringVideo ||
               session.player.state.playing);
-      if (Platform.isAndroid) await _refreshEnvironment();
       if (!eligible()) return;
       final diagnostic = session._diagnostic;
       if (diagnostic.backend != PlaybackBackend.negotiation &&
           session._originalRelay != null) {
         diagnostic.observeRelay(session._originalRelay!);
       }
-      final report = diagnostic.stutter(
+      final snapshot = diagnostic.captureStutter(
         symptom: symptom,
         source: session.source,
         audioTrackId: session._mobileAudioChoice ?? session.audioTrackId,
         transcode: session.transcode,
         contexts: {...contexts(), 'stutter_window': observer.window},
       );
+      if (Platform.isAndroid) await _refreshEnvironment();
+      if (!eligible()) return;
+      final report = snapshot.report(environment: _environment);
       unawaited(reports.sendStutter(report, current: eligible));
     } catch (_) {
       // Sampling, including malformed media metadata, must be best effort.
