@@ -29,7 +29,12 @@ class _SyncSource {
   final int? index;
   final (SubtitleTrack, File)? correction;
   bool get adjusted => correction != null;
+  File? get activeFile => correction?.$2 ?? file;
+  String get originalId => file?.uri.toString() ?? original.id;
   const _SyncSource(this.original, this.file, this.index, {this.correction});
+
+  _SyncSource corrected(SubtitleTrack track, File rewritten) =>
+      _SyncSource(original, file, index, correction: (track, rewritten));
 }
 
 typedef _SyncTarget = ({
@@ -52,8 +57,67 @@ Uint8List _rewrite((String, SyncResult) input) =>
     utf8.encode(rewriteSubtitle(input.$1, input.$2.mapMs));
 
 extension _SubtitleSync on PlaybackSession {
+  SubtitleTrack? _cachedServerSubtitle(int? index) {
+    if (index == null) return null;
+    // After a reload the correction can precede the original added by undo.
+    // Keep both IDs associated with the server, but prefer the original.
+    SubtitleTrack? correction;
+    for (final track in player.state.tracks.subtitle) {
+      if (serverSubtitleIndices[track.id] != index) continue;
+      if (_syncSources[track.id]?.adjusted != true) return track;
+      correction ??= track;
+    }
+    return correction;
+  }
+
   void _rememberSyncSource(SubtitleTrack track, File file, _SyncSource source) {
     _syncSources[track.id] = _syncSources[file.uri.toString()] = source;
+    if (source.index case final index?) serverSubtitleIndices[track.id] = index;
+  }
+
+  Future<bool> _reattachSubtitle(
+    SubtitleTrack track,
+    _SyncSource cached,
+    bool Function() current,
+  ) async {
+    final added = await _applySubtitleTrack(track, current: current);
+    if (added == null || !current()) return false;
+    final file = cached.activeFile!;
+    _rememberSyncSource(
+      added,
+      file,
+      cached.adjusted
+          ? cached.corrected(added, file)
+          : _SyncSource(added, file, cached.index),
+    );
+    selectedServerSubtitle = cached.index;
+    return true;
+  }
+
+  Future<void> _restoreOriginalSubtitle(
+    _SyncSource native,
+    bool Function() current,
+  ) async {
+    final original = native.original;
+    final loaded = native.file == null
+        ? original
+        : _syncSources[native.originalId]?.original;
+    if (loaded != null) {
+      await _applySubtitleTrack(loaded);
+      return;
+    }
+    // A video reload only reattached the correction. The original's old ID
+    // might now select the correction itself, so load the original by URI.
+    final restored = await _reattachSubtitle(
+      SubtitleTrack.uri(
+        native.originalId,
+        title: original.title,
+        language: original.language,
+      ),
+      _SyncSource(original, native.file, native.index),
+      current,
+    );
+    if (!restored && current()) throw const FormatException('字幕加载失败，请重试');
   }
 
   RequestScope _beginSync() {
@@ -93,6 +157,7 @@ extension _SubtitleSync on PlaybackSession {
       }
       return result;
     }
+    if (_diagnostic.recovering) return [];
     final current = player.state.track.subtitle;
     if (current.id == 'no' ||
         current.id == 'auto' ||
@@ -263,14 +328,14 @@ extension _SubtitleSync on PlaybackSession {
     try {
       final original = native.original;
       if (bytes == null) {
-        await _applySubtitleTrack(original);
+        await _restoreOriginalSubtitle(native, current);
         if (!current()) throw const Cancelled();
         if (appleTvPlayer != null) _tvSubtitle = original;
       } else {
         // Identical retries and undo/reapply reuse the installed track.
         for (final candidate in _syncSources.values.toSet()) {
           final correction = candidate.correction;
-          if (candidate.original.id != original.id || correction == null) {
+          if (candidate.originalId != native.originalId || correction == null) {
             continue;
           }
           final (track, file) = correction;
@@ -297,19 +362,7 @@ extension _SubtitleSync on PlaybackSession {
           current,
         );
         if (!current()) throw const Cancelled();
-        _rememberSyncSource(
-          added,
-          file,
-          _SyncSource(
-            original,
-            native.file,
-            native.index,
-            correction: (added, file),
-          ),
-        );
-        if (native.index != null) {
-          serverSubtitleIndices[added.id] = native.index!;
-        }
+        _rememberSyncSource(added, file, native.corrected(added, file));
         if (appleTvPlayer != null) _tvSubtitle = added;
       }
       selectedServerSubtitle = native.index;

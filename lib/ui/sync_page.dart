@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/strings.dart';
 import '../core/api.dart';
 import '../core/models.dart';
+import '../core/network_policy.dart';
 import '../core/state.dart';
 import '../sync/server_sync.dart';
 import '../sync/cloud_backup.dart';
@@ -15,6 +16,65 @@ import 'servers.dart';
 import 'settings_material.dart';
 import 'theme.dart';
 import 'tv_mode.dart';
+
+part 'sync_preview.dart';
+
+extension on BackupProvider {
+  String get label => switch (this) {
+    BackupProvider.iCloud => 'iCloud',
+    BackupProvider.googleDrive => 'Google Drive',
+    BackupProvider.webDav => 'WebDAV',
+  };
+}
+
+enum _SyncAction {
+  upload('预览并上传', CupertinoIcons.cloud_upload),
+  restore('预览并恢复', CupertinoIcons.cloud_download);
+
+  const _SyncAction(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+class _SyncOperation {
+  _SyncOperation(this.action, this.provider);
+  final _SyncAction action;
+  final BackupProvider provider;
+  final checks = RequestScope();
+  BackupStore? store;
+  bool saving = false;
+  bool get upload => action == _SyncAction.upload;
+
+  void close() {
+    checks.cancel();
+    store?.close();
+    store = null;
+  }
+}
+
+class _SyncFeedback {
+  _SyncFeedback(
+    this.kind,
+    String key, {
+    this.failures = const {},
+    this.pendingHttp = const [],
+  }) : message = AppMessage(key).resolve,
+       selectionFailed = false;
+  _SyncFeedback.error(Object error, {this.selectionFailed = false})
+    : kind = StatusKind.error,
+      message = error is PersistenceError
+          ? AppMessage(error.message).resolve
+          : ((strings) => readableError(error, strings)),
+      failures = const {},
+      pendingHttp = const [];
+
+  static final cancelled = _SyncFeedback(StatusKind.info, '已取消同步');
+  final StatusKind kind;
+  final bool selectionFailed;
+  final String Function(AppStrings) message;
+  final Map<Server, Object> failures;
+  final List<Server> pendingHttp;
+}
 
 class SyncPage extends StatefulWidget {
   const SyncPage({super.key});
@@ -28,47 +88,46 @@ class _SyncPageState extends State<SyncPage> {
       user = TextEditingController(),
       password = TextEditingController(),
       passphrase = TextEditingController();
-  final uploadFocus = FocusNode(), restoreFocus = FocusNode();
-  BackupStore? client;
-  late final List<BackupProvider> providers;
-  late BackupProvider provider;
-  bool? iosDriveAvailable;
-
-  String providerName(BackupProvider value) => switch (value) {
-    BackupProvider.iCloud => 'iCloud',
-    BackupProvider.googleDrive => 'Google Drive',
-    BackupProvider.webDav => 'WebDAV',
+  final actionFocus = {
+    for (final action in _SyncAction.values) action: FocusNode(),
   };
-
-  RequestScope? checks;
-  Map<Server, Object> failures = {};
-  bool saving = false;
-  bool uploading = false;
-  bool initialized = false, busy = false;
+  List<BackupProvider> providers = const [];
+  late BackupProvider provider;
+  int _providerRevision = 0;
+  bool? iosDriveAvailable;
   bool hidePassword = true, hidePassphrase = true;
-  (StatusKind, String)? status;
-  Object? error;
+  _SyncOperation? operation;
+  _SyncFeedback? status;
+  bool get busy => operation != null;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!initialized) {
-      initialized = true;
-      providers = backupProviders(
-        defaultTargetPlatform,
-        web: kIsWeb,
-        appleTv: TvMode.isAppleTv(context),
-      );
-      final prefs = AppScope.of(context).preferences;
-      final saved = prefs.getString('cloudBackup/provider');
-      provider =
-          providers.where((item) => item.name == saved).firstOrNull ??
-          providers.first;
-      directory.text = prefs.getString('webdav/directory') ?? '';
-      user.text = prefs.getString('webdav/user') ?? '';
-      if (providers.contains(BackupProvider.iCloud) &&
-          providers.contains(BackupProvider.googleDrive)) {
-        checkDriveConfiguration();
-      }
+    if (providers.isNotEmpty) return;
+    providers = backupProviders(
+      defaultTargetPlatform,
+      web: kIsWeb,
+      appleTv: TvMode.isAppleTv(context),
+    );
+    final saved = AppScope.read(context).preferences.backupLocation(providers);
+    provider = saved.provider;
+    directory.text = saved.directory;
+    user.text = saved.user;
+    // The TV keyboard writes to the controllers directly. Cursor movement
+    // also notifies listeners, so compare the text before clearing a password.
+    var location = (directory.text, user.text);
+    void locationChanged() {
+      final next = (directory.text, user.text);
+      if (next == location) return;
+      location = next;
+      password.clear();
+    }
+
+    directory.addListener(locationChanged);
+    user.addListener(locationChanged);
+    if (providers.contains(BackupProvider.iCloud) &&
+        providers.contains(BackupProvider.googleDrive)) {
+      checkDriveConfiguration();
     }
   }
 
@@ -88,18 +147,26 @@ class _SyncPageState extends State<SyncPage> {
     });
   }
 
-  Future<String?> chooseVersion(List<DriveVersion> versions) async {
-    if (!mounted ||
-        client?.closed != false ||
-        ModalRoute.of(context)?.isCurrent == false) {
-      return null;
-    }
+  bool isCurrent(_SyncOperation work) =>
+      mounted && operation == work && ModalRoute.isCurrentOf(context) != false;
+
+  Future<String?> chooseVersion(
+    _SyncOperation work,
+    List<DriveVersion> versions,
+  ) async {
+    if (!isCurrent(work)) return null;
     final material = MaterialLocalizations.of(context);
+    String label(DriveVersion version) {
+      final local = version.created.toLocal();
+      final time = material.formatTimeOfDay(TimeOfDay.fromDateTime(local));
+      return '${material.formatFullDate(local)} · $time';
+    }
+
     return showDialog<String>(
       context: context,
       animationStyle: TvMode.animationStyleOf(context),
       builder: (ctx) => SimpleDialog(
-        title: Text(context.tr('选择要恢复的备份')),
+        title: Text(ctx.tr('选择要恢复的备份')),
         children: [
           for (final version in versions)
             Padding(
@@ -107,10 +174,7 @@ class _SyncPageState extends State<SyncPage> {
               child: GlassActionButton(
                 autofocus: TvMode.of(ctx) && version == versions.first,
                 onPressed: () => Navigator.pop(ctx, version.id),
-                label: Text(
-                  '${material.formatFullDate(version.created.toLocal())} · ${material.formatTimeOfDay(TimeOfDay.fromDateTime(version.created.toLocal()))}',
-                  textAlign: TextAlign.center,
-                ),
+                label: Text(label(version), textAlign: TextAlign.center),
               ),
             ),
         ],
@@ -118,10 +182,12 @@ class _SyncPageState extends State<SyncPage> {
     );
   }
 
-  BackupStore openStore(bool upload) => switch (provider) {
+  BackupStore openStore(_SyncOperation work) => switch (work.provider) {
     BackupProvider.iCloud => ICloudBackup(),
     BackupProvider.googleDrive => GoogleDriveBackup(
-      chooseVersion: upload ? null : chooseVersion,
+      chooseVersion: work.upload
+          ? null
+          : (versions) => chooseVersion(work, versions),
     ),
     BackupProvider.webDav => WebDavBackup(
       syncAddress(directory.text),
@@ -130,227 +196,128 @@ class _SyncPageState extends State<SyncPage> {
     ),
   };
 
-  Future<void> sync(bool upload) async {
-    if (busy) return;
-    final app = AppScope.of(context);
-    BackupStore? operation;
-    final secret = passphrase.text;
-    setState(() {
-      busy = true;
-      uploading = upload;
-      status = null;
-      error = null;
-      failures = {};
-    });
-    try {
-      if (secret.length < 10) {
-        throw const FormatException('加密口令至少 10 个字符');
-      }
-      final work = openStore(upload);
-      operation = client = work;
-      final coordinator = BackupCoordinator(app, work);
-      if (work is WebDavBackup) {
-        if (work.address.scheme == 'http' &&
-            app.flag(networkSetting) &&
-            !await confirmHttp(
-              context,
-              work.address.origin,
-              warning: davHttpWarning,
-            )) {
-          throw const Cancelled();
-        }
-        work.check();
-        await app.preferences.setString(
-          'webdav/directory',
-          directory.text.trim(),
-        );
-        await app.preferences.setString('webdav/user', work.user);
-      }
-      if (!mounted || work.closed) return;
-      setState(() => status = (StatusKind.loading, '正在读取云端配置…'));
-      final preview = await coordinator.preview(upload, secret);
-      if (!mounted || work.closed) return;
-      setState(() => status = (StatusKind.info, '配置已读取，请确认预览'));
-      final confirm = await showDialog<bool>(
-        context: context,
-        animationStyle: TvMode.animationStyleOf(context),
-        barrierDismissible: false,
-        builder: (context) => GlassConfirmation(
-          title: Text(upload ? context.tr('确认上传？') : context.tr('确认恢复？')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text([providerName(provider), ?work.account].join(' · ')),
-              const SizedBox(height: 10),
-              Text(
-                preview is UploadPreview &&
-                        provider == BackupProvider.googleDrive
-                    ? context.tr('将新增一份备份，包含 {0} 个连接。', [
-                        preview.servers.length,
-                      ])
-                    : preview is UploadPreview
-                    ? context.tr('将使用本机 {0} 个连接覆盖云端 {1} 个连接。', [
-                        preview.servers.length,
-                        preview.remoteCount,
-                      ])
-                    : context.tr('新增 {0} 个，更新 {1} 个，保留本机 {2} 个连接。', [
-                        (preview as RestorePreview).plan.added,
-                        preview.plan.updated,
-                        preview.plan.retained,
-                      ]),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                preview is UploadPreview
-                    ? context.tr('同时备份全部 {0} 项应用设置。', [preview.settings.length])
-                    : !(preview as RestorePreview).settings.included
-                    ? context.tr('此备份不含应用设置，将保留本机设置。')
-                    : preview.settings.changed == 0
-                    ? context.tr('备份包含全部 {0} 项应用设置，与本机一致。', [
-                        preview.settings.total,
-                      ])
-                    : context.tr('将恢复全部 {0} 项应用设置（其中 {1} 项与本机不同）。', [
-                        preview.settings.total,
-                        preview.settings.changed,
-                      ]),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                preview is UploadPreview
-                    ? context.tr('将加密备份 {0} 个 AI 服务、密钥和目标语言。', [
-                        preview.ai.services.length,
-                      ])
-                    : preview.ai == null
-                    ? context.tr('此备份不含 AI 配置，将保留本机 AI 配置。')
-                    : context.tr('将用备份中的 {0} 个 AI 服务及其密钥替换本机列表，并恢复目标语言。', [
-                        preview.ai!.services.length,
-                      ]),
-              ),
-              if (app.supportsNetworkProxy) ...[
-                const SizedBox(height: 6),
-                Text(
-                  preview is UploadPreview
-                      ? context.tr('将加密备份代理类型、地址和开关状态。')
-                      : switch (preview.proxy) {
-                          null => context.tr('此备份不含代理设置，将保留本机配置。'),
-                          final proxy when proxy.enabled => context.tr(
-                            '将恢复代理设置并启用 {0}。',
-                            [proxy.url],
-                          ),
-                          _ => context.tr('将恢复代理设置并关闭代理。'),
-                        },
-                ),
-              ],
-              const SizedBox(height: 14),
-              if (preview.hasBlockedHttp)
-                Text(
-                  context.tr(
-                    'HTTP 授权仅保存在本机。恢复后，请在服务器列表中逐一确认使用域名或公网 IP 的 HTTP 连接。',
-                  ),
-                ),
-              ...(preview.servers.map(
-                (s) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    '${s.name} · ${s.label} · ${s.userName}\n${s.address}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              )),
-              const SizedBox(height: 10),
-              Text(
-                context.tr('配置包含登录令牌和应用设置，以加密形式保存。'),
-                style: TextStyle(fontSize: 12, color: secondaryText(context)),
-              ),
-            ],
-          ),
-          actions: [
-            GlassActionButton(
-              autofocus: TvMode.of(context),
-              onPressed: () => Navigator.pop(context, false),
-              label: Text(context.tr('取消')),
-            ),
-            GlassActionButton(
-              onPressed: () => Navigator.pop(context, true),
-              label: Text(context.tr('确认')),
-            ),
-          ],
-        ),
-      );
-      if (confirm != true || !mounted || work.closed) {
-        if (mounted && identical(client, work)) {
-          setState(() => status = (StatusKind.info, '已取消同步'));
-        }
-        return;
-      }
-      void beginSaving() => setState(() => saving = true);
-      if (preview is UploadPreview) {
-        setState(() => status = (StatusKind.loading, '正在加密并上传…'));
-        await coordinator.upload(preview, secret, beginSaving);
-      } else {
-        final restore = preview as RestorePreview;
-        final destinations = restore.httpDestinations;
-        if (destinations.isNotEmpty &&
-            app.flag(networkSetting) &&
-            !await confirmHttp(context, destinations)) {
-          throw const Cancelled();
-        }
-        if (!mounted || work.closed) return;
-        setState(() => status = (StatusKind.loading, '正在验证媒体库登录…'));
-        final scope = checks = RequestScope();
-        final results = await coordinator.restore(
-          restore,
-          scope,
-          beginSaving,
-        );
-        if (!mounted || work.closed) return;
-        failures = results;
-      }
-      if (mounted && !work.closed) {
-        setState(
-          () => status = (
-            failures.isEmpty ? StatusKind.success : StatusKind.info,
-            upload
-                ? '加密配置已上传'
-                : preview is RestorePreview &&
-                      (preview.settings.included ||
-                          preview.ai != null ||
-                          preview.proxy != null)
-                ? '服务器连接和设置已恢复'
-                : '服务器连接已恢复',
-          ),
-        );
-      }
-    } on Cancelled {
-      if (mounted && identical(client, operation)) {
-        setState(() => status = (StatusKind.info, '已取消同步'));
-      }
-    } catch (e) {
-      if (mounted && identical(client, operation)) {
-        setState(
-          () => error = e is PersistenceError ? FormatException(e.message) : e,
-        );
-      }
-    } finally {
-      operation?.close();
-      if (mounted && identical(client, operation)) {
-        client = null;
-        checks = null;
-        setState(() {
-          busy = false;
-          saving = false;
-        });
-        restoreActionFocus(upload);
-      }
+  Future<void> checkHttp(
+    AppState app,
+    String destinations, {
+    String warning = httpWarning,
+  }) async {
+    if (destinations.isNotEmpty &&
+        app.flag(networkSetting) &&
+        !await confirmHttp(context, destinations, warning: warning)) {
+      throw const Cancelled();
     }
   }
 
-  void restoreActionFocus(bool upload) {
+  Future<void> prepareLocation(
+    AppState app,
+    BackupProvider selected,
+    BackupStore store,
+  ) async {
+    final dav = store is WebDavBackup
+        ? (directory: directory.text.trim(), user: store.user)
+        : null;
+    if (store is WebDavBackup && store.address.scheme == 'http') {
+      await checkHttp(app, store.address.origin, warning: davHttpWarning);
+    }
+    await app.preferences.saveBackupLocation(
+      provider: selected,
+      webDav: dav,
+      check: store.check,
+    );
+  }
+
+  void showProgress(_SyncOperation work, String key) {
+    if (!isCurrent(work)) throw const Cancelled();
+    setState(() => status = _SyncFeedback(StatusKind.loading, key));
+  }
+
+  Future<void> sync(_SyncAction action) async {
+    if (busy) return;
+    _providerRevision++;
+    final work = _SyncOperation(action, provider);
+    setState(() {
+      operation = work;
+      status = null;
+    });
+    _SyncFeedback result;
+    try {
+      result = await previewAndApply(work);
+    } on Cancelled {
+      result = _SyncFeedback.cancelled;
+    } catch (error) {
+      result = _SyncFeedback.error(error);
+    }
+    finish(work, result);
+  }
+
+  Future<_SyncFeedback> previewAndApply(_SyncOperation work) async {
+    final secret = passphrase.text;
+    if (secret.length < 10) {
+      throw const FormatException('加密口令至少 10 个字符');
+    }
+    final app = AppScope.read(context);
+    final store = openStore(work);
+    work.store = store;
+    final coordinator = BackupCoordinator(app, store);
+    await prepareLocation(app, work.provider, store);
+    showProgress(work, '正在读取云端配置…');
+    final preview = await coordinator.preview(work.upload, secret);
+    if (!mounted || !isCurrent(work)) throw const Cancelled();
+    setState(() => status = _SyncFeedback(StatusKind.info, '配置已读取，请确认预览'));
+    final accepted = await _confirmPreview(
+      context,
+      preview,
+      provider: work.provider,
+      account: store.account,
+      supportsProxy: app.supportsNetworkProxy,
+    );
+    if (accepted != true || !isCurrent(work)) throw const Cancelled();
+
+    void beginSaving() {
+      if (!isCurrent(work)) throw const Cancelled();
+      setState(() => work.saving = true);
+    }
+
+    switch (preview) {
+      case UploadPreview():
+        showProgress(work, '正在加密并上传…');
+        await coordinator.upload(preview, secret, beginSaving);
+        return _SyncFeedback(StatusKind.success, '加密配置已上传');
+      case RestorePreview():
+        await checkHttp(app, preview.httpDestinations);
+        showProgress(work, '正在验证媒体库登录…');
+        final failures = await coordinator.restore(
+          preview,
+          work.checks,
+          beginSaving,
+        );
+        final includesSettings =
+            preview.settings.included ||
+            preview.ai != null ||
+            preview.proxy != null;
+        final pending = preview.pendingHttp.toList();
+        return _SyncFeedback(
+          failures.isEmpty && pending.isEmpty
+              ? StatusKind.success
+              : StatusKind.info,
+          includesSettings ? '服务器连接和设置已恢复' : '服务器连接已恢复',
+          failures: failures,
+          pendingHttp: pending,
+        );
+    }
+  }
+
+  void finish(_SyncOperation work, _SyncFeedback result) {
+    if (!mounted || operation != work) return;
+    work.close();
+    setState(() {
+      operation = null;
+      status = result;
+    });
     if (!TvMode.of(context)) return;
+    final node = actionFocus[work.action]!;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || busy || ModalRoute.of(context)?.isCurrent != true) return;
-      final node = upload ? uploadFocus : restoreFocus;
       if (node.context != null && node.canRequestFocus) {
         FocusTraversalPolicy.defaultTraversalRequestFocusCallback(node);
       }
@@ -360,10 +327,10 @@ class _SyncPageState extends State<SyncPage> {
   @override
   void dispose() {
     _titleScroll.dispose();
-    uploadFocus.dispose();
-    restoreFocus.dispose();
-    checks?.cancel();
-    client?.close();
+    for (final node in actionFocus.values) {
+      node.dispose();
+    }
+    operation?.close();
     directory.dispose();
     user.dispose();
     password.clear();
@@ -422,9 +389,9 @@ class _SyncPageState extends State<SyncPage> {
     );
     if (visibility == null) return target;
     return Row(
+      spacing: 8,
       children: [
         Expanded(child: target),
-        const SizedBox(width: 8),
         visibility,
       ],
     );
@@ -463,6 +430,36 @@ class _SyncPageState extends State<SyncPage> {
     );
   }
 
+  bool available(BackupProvider item) =>
+      item != BackupProvider.googleDrive ||
+      !providers.contains(BackupProvider.iCloud) ||
+      iosDriveAvailable == true;
+
+  Future<void> selectProvider(BackupProvider item) async {
+    if (busy || !available(item)) return;
+    final revision = ++_providerRevision;
+    final changed = provider != item;
+    if (changed || status?.selectionFailed == true) {
+      setState(() {
+        if (changed && provider == BackupProvider.webDav) password.clear();
+        provider = item;
+        status = null;
+      });
+    }
+    try {
+      // A previous page may still be saving a different provider. Only the
+      // write queue can tell whether a reselection is redundant.
+      await AppScope.read(context).preferences
+          .saveBackupLocation(provider: item);
+    } on PersistenceError catch (error) {
+      if (mounted && revision == _providerRevision && provider == item) {
+        setState(
+          () => status = _SyncFeedback.error(error, selectionFailed: true),
+        );
+      }
+    }
+  }
+
   List<Widget> locationControls() => [
     Text(
       context.tr('备份位置'),
@@ -478,30 +475,13 @@ class _SyncPageState extends State<SyncPage> {
             selected: provider == item,
             child: GlassActionButton(
               autofocus: TvMode.of(context) && provider == item,
-              label: Text(providerName(item)),
+              label: Text(item.label),
               icon: provider == item
                   ? const Icon(CupertinoIcons.checkmark, size: 17)
                   : null,
-              onPressed:
-                  busy ||
-                      (item == BackupProvider.googleDrive &&
-                          providers.contains(BackupProvider.iCloud) &&
-                          iosDriveAvailable != true)
+              onPressed: busy || !available(item)
                   ? null
-                  : () async {
-                      if (provider == item) return;
-                      setState(() {
-                        if (provider == BackupProvider.webDav) {
-                          password.clear();
-                        }
-                        provider = item;
-                        error = null;
-                        status = null;
-                        failures = {};
-                      });
-                      await AppScope.read(context).preferences
-                          .setString('cloudBackup/provider', item.name);
-                    },
+                  : () => selectProvider(item),
             ),
           ),
       ],
@@ -549,8 +529,24 @@ class _SyncPageState extends State<SyncPage> {
     ),
   ];
 
+  Iterable<Widget> connectionNotices(_SyncFeedback result) sync* {
+    if (result.failures.isEmpty && result.pendingHttp.isEmpty) return;
+    final servers = AppScope.of(context).servers.toSet();
+    for (final server in result.pendingHttp) {
+      if (!servers.contains(server)) continue;
+      yield ListTile(
+        title: Text('${server.name} · ${context.tr('HTTP 待确认')}'),
+        subtitle: Text(context.tr(mediaHttpConsentMessage)),
+      );
+    }
+    for (final entry in result.failures.entries) {
+      if (!servers.contains(entry.key)) continue;
+      yield failedCheck(entry.key, entry.value);
+    }
+  }
+
   List<Widget> get feedback => [
-    if (busy && !saving) ...[
+    if (operation case final work? when !work.saving) ...[
       const SizedBox(height: 16),
       Align(
         alignment: AlignmentDirectional.centerStart,
@@ -558,60 +554,53 @@ class _SyncPageState extends State<SyncPage> {
           autofocus:
               TvMode.of(context) && ModalRoute.isCurrentOf(context) == true,
           onPressed: () {
-            checks?.cancel();
-            checks = null;
-            client?.close();
-            client = null;
-            setState(() {
-              busy = false;
-              status = (StatusKind.info, '已取消同步');
-              error = null;
-            });
-            restoreActionFocus(uploading);
+            // Saving can start before the next frame removes this button.
+            if (!work.saving) finish(work, _SyncFeedback.cancelled);
           },
           label: Text(context.tr('取消')),
         ),
       ),
     ],
-    if (status != null || error != null)
+    if (status case final result?) ...[
       Padding(
         padding: const EdgeInsets.only(top: 18),
-        child: InlineStatus(
-          error != null ? StatusKind.error : status!.$1,
-          error != null
-              ? readableError(error!, context.strings)
-              : context.tr(status!.$2),
-        ),
+        child: InlineStatus(result.kind, result.message(context.strings)),
       ),
-    for (final entry in failures.entries)
-      if (AppScope.of(context).servers.contains(entry.key))
-        failedCheck(entry.key, entry.value),
+      ...connectionNotices(result),
+    ],
   ];
 
-  Widget previewAction(bool upload, {required bool wide}) {
-    final label = Text(context.tr(upload ? '预览并上传' : '预览并恢复'));
-    final child = wide
-        ? Row(
-            children: [
-              Expanded(child: label),
-              const SizedBox(width: 12),
-              Icon(
-                upload
-                    ? CupertinoIcons.cloud_upload
-                    : CupertinoIcons.cloud_download,
-              ),
-            ],
+  Widget previewActions({required bool wide}) {
+    Widget label(_SyncAction action) {
+      final text = Text(context.tr(action.label));
+      if (!wide) return text;
+      return Row(
+        spacing: 12,
+        children: [
+          Expanded(child: text),
+          Icon(action.icon),
+        ],
+      );
+    }
+
+    final buttons = [
+      for (final action in _SyncAction.values)
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: wide ? 56 : 0),
+          child: GlassActionButton(
+            focusNode: actionFocus[action],
+            onPressed: busy || !available(provider) ? null : () => sync(action),
+            label: label(action),
+          ),
+        ),
+    ];
+    return wide
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: buttons,
           )
-        : label;
-    final action = busy ? null : () => sync(upload);
-    return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: wide ? 56 : 0),
-      child: GlassActionButton(
-        focusNode: upload ? uploadFocus : restoreFocus,
-        onPressed: action,
-        label: child,
-      ),
-    );
+        : Wrap(spacing: 12, runSpacing: 10, children: buttons);
   }
 
   Widget compactPage() => SettingsRoutePage(
@@ -623,14 +612,7 @@ class _SyncPageState extends State<SyncPage> {
         const SizedBox(height: 20),
         SettingsGroup(padding: const EdgeInsets.all(16), children: fields),
         const SizedBox(height: 22),
-        Wrap(
-          spacing: 12,
-          runSpacing: 10,
-          children: [
-            previewAction(true, wide: false),
-            previewAction(false, wide: false),
-          ],
-        ),
+        previewActions(wide: false),
         ...feedback,
       ],
     ),
@@ -659,9 +641,7 @@ class _SyncPageState extends State<SyncPage> {
       children: [
         ...fields,
         const SizedBox(height: 16),
-        previewAction(true, wide: true),
-        const SizedBox(height: 12),
-        previewAction(false, wide: true),
+        previewActions(wide: true),
         ...feedback,
       ],
     );

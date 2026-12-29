@@ -20,10 +20,12 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   late final store = AiSettings(widget.app);
   List<AiService>? services;
   final addFocus = FocusNode();
+  final revokeFocus = FocusNode();
 
   @override
   void dispose() {
     addFocus.dispose();
+    revokeFocus.dispose();
     super.dispose();
   }
 
@@ -55,16 +57,23 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     }
   }
 
-  Future<void> save(List<AiService> next) async {
-    if (busy) return;
+  Future<bool> _trySave(Future<void> Function() write) async {
+    if (busy) return false;
     setState(() => busy = true);
     try {
-      await store.save(next);
-      if (mounted) setState(() => services = next);
+      await write();
+      return true;
     } catch (_) {
       if (mounted) toast(context, context.tr('保存失败'));
+      return false;
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> save(List<AiService> next) async {
+    if (await _trySave(() => store.save(next)) && mounted) {
+      setState(() => services = next);
     }
   }
 
@@ -82,21 +91,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   }
 
   Future<void> revoke() async {
-    setState(() => busy = true);
-    try {
-      await store.revoke();
-      if (mounted && TvMode.of(context)) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && ModalRoute.isCurrentOf(context) == true) {
-            addFocus.requestFocus();
-          }
-        });
+    final removed = await _trySave(store.revoke);
+    if (!mounted || !TvMode.of(context)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        tvRequestFocus(removed ? addFocus : revokeFocus);
       }
-    } catch (_) {
-      if (mounted) toast(context, context.tr('保存失败'));
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+    });
   }
 
   Future<void> clear() async {
@@ -154,15 +155,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                     value: items.first,
                     onChanged: (s) => save([s, ...items.where((v) => v != s)]),
                   ),
-                for (final s in items)
-                  if (store.authorized(s) != null)
-                    ListTile(
-                      title: Text(context.tr('撤销 AI 翻译授权')),
-                      subtitle: Text(
-                        '${s.name} · ${s.model}\n${s.baseAddress}',
-                      ),
-                      onTap: busy ? null : revoke,
-                    ),
+                if (store.revocableService(items) case final s?)
+                  ListTile(
+                    focusNode: revokeFocus,
+                    title: Text(context.tr('撤销 AI 翻译授权')),
+                    subtitle: Text('${s.name} · ${s.model}\n${s.baseAddress}'),
+                    onTap: busy ? null : revoke,
+                  ),
                 GlassPicker<String>(
                   title: context.tr('默认目标语言'),
                   options: {

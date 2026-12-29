@@ -5,26 +5,64 @@ import '../ui/duo_route_geometry.dart';
 import '../ui/playback_glass.dart';
 import '../ui/tv_mode.dart';
 
+/// Each player owns its menus and their subtitle dialogs, even when another
+/// route covers them. Record routes at push time, before their first build.
+class PlaybackMenuRoutes {
+  PlaybackMenuRoutes([Route<dynamic>? player]) {
+    // The host can remove the player directly, bypassing its exit action.
+    player?.popped.then((_) => close());
+  }
+
+  final _routes = <Route<dynamic>>[];
+  // The timing panel and both sync entry points inherit the same owner.
+  late final _settings = RouteSettings(arguments: this);
+  bool _closed = false;
+
+  bool get hasOpenRoutes => _routes.isNotEmpty;
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    for (final route in _routes.reversed) {
+      if (route.isActive) route.navigator!.removeRoute(route);
+    }
+  }
+
+  Future<T?> _push<T>(NavigatorState navigator, Route<T> route) async {
+    if (_closed) return null;
+    _routes.add(route);
+    try {
+      return await navigator.push(route);
+    } finally {
+      _routes.remove(route);
+    }
+  }
+}
+
 Future<void> showPlaybackMenuSheet(
   BuildContext context, {
   required String title,
   required Widget options,
   BuildContext? trigger,
   double bottomSpacing = 16,
-}) async {
+  PlaybackMenuRoutes? owner,
+}) {
+  final routes = owner ?? PlaybackMenuRoutes();
+  final navigator = Navigator.of(context);
+  final labels = MaterialLocalizations.of(context);
   final body = _PlaybackMenuSheetBody(
     title: title,
     options: options,
     bottomSpacing: bottomSpacing,
   );
   final anchor = DuoRouteGeometry.sheetAnchor(context, trigger ?? context);
+  final Route<void> route;
   if (MediaQuery.orientationOf(context) == Orientation.landscape) {
-    await showGeneralDialog<void>(
-      context: context,
-      useRootNavigator: false,
+    route = RawDialogRoute<void>(
+      settings: routes._settings,
       anchorPoint: anchor,
       barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierLabel: labels.modalBarrierDismissLabel,
       barrierColor: Colors.transparent,
       transitionDuration: TvMode.reduceMotionOf(context)
           ? Duration.zero
@@ -39,36 +77,55 @@ Future<void> showPlaybackMenuSheet(
       pageBuilder: (_, _, _) => body,
     );
   } else {
-    await showModalBottomSheet<void>(
-      context: context,
+    route = ModalBottomSheetRoute<void>(
+      settings: routes._settings,
+      capturedThemes: InheritedTheme.capture(
+        from: context,
+        to: navigator.context,
+      ),
+      barrierLabel: labels.scrimLabel,
+      barrierOnTapHint: labels.scrimOnTapHint(labels.bottomSheetLabel),
       anchorPoint: anchor,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      barrierColor: Colors.transparent,
+      modalBarrierColor: Colors.transparent,
       builder: (_) => body,
     );
   }
+  return routes._push(navigator, route);
 }
 
-/// Hide only the current menu while the viewer checks the video underneath.
-Future<void> showPlaybackAdjustment(BuildContext context, Widget panel) async {
-  final sheet = context.findAncestorStateOfType<_PlaybackMenuSheetBodyState>();
-  sheet?.setAdjusting(true);
-  try {
-    await showDialog<void>(
+Future<T?> showPlaybackDialog<T>(
+  BuildContext context,
+  Widget dialog, {
+  Color? barrierColor,
+}) {
+  final owner = ModalRoute.settingsOf(context)?.arguments;
+  final routes = owner is PlaybackMenuRoutes ? owner : PlaybackMenuRoutes();
+  final navigator = Navigator.of(context);
+  return routes._push(
+    navigator,
+    DialogRoute<T>(
       context: context,
-      useRootNavigator: false,
-      barrierColor: Colors.transparent,
+      settings: routes._settings,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierColor:
+          barrierColor ??
+          DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ??
+          Colors.black54,
+      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
       animationStyle: TvMode.reduceMotionOf(context)
           ? AnimationStyle.noAnimation
           : null,
-      builder: (_) => panel,
-    );
-  } finally {
-    if (sheet != null && sheet.mounted) sheet.setAdjusting(false);
-  }
+      builder: (_) => dialog,
+    ),
+  );
 }
+
+Future<void> showPlaybackAdjustment(BuildContext context, Widget panel) =>
+    showPlaybackDialog<void>(context, panel, barrierColor: Colors.transparent);
 
 class _PlaybackMenuSheetBody extends StatefulWidget {
   const _PlaybackMenuSheetBody({
@@ -86,10 +143,6 @@ class _PlaybackMenuSheetBody extends StatefulWidget {
 }
 
 class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
-  bool _adjusting = false;
-
-  void setAdjusting(bool active) => setState(() => _adjusting = active);
-
   final _options = FocusNode(skipTraversal: true);
   final _header = FocusNode(skipTraversal: true);
 
@@ -133,7 +186,7 @@ class _PlaybackMenuSheetBodyState extends State<_PlaybackMenuSheetBody> {
     );
     final tv = TvMode.isTelevision(context);
     return Offstage(
-      offstage: _adjusting || ModalRoute.isCurrentOf(context) == false,
+      offstage: ModalRoute.isCurrentOf(context) == false,
       child: SafeArea(
         minimum: tv
             ? PlaybackBar.safeInsetsOf(context)

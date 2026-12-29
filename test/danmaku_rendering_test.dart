@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -13,45 +14,74 @@ void main() {
     tester,
   ) async {
     const comments = [DanmakuComment(0, 1, 0xffffff, 'test')];
-    Future<void> sample(double time, double rate) => tester.pumpWidget(
-      MediaQuery(
-        data: const MediaQueryData(),
-        child: DanmakuLayer(
-          comments: comments,
-          time: time,
-          interpolationRate: rate,
-          duration: 8,
-          fontSize: 20,
-          area: 1,
-          opacity: 1,
+    Future<Duration> sample(double time, double rate) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(),
+          child: DanmakuLayer(
+            comments: comments,
+            time: time,
+            interpolationRate: rate,
+            duration: 8,
+            fontSize: 20,
+            area: 1,
+            opacity: 1,
+          ),
         ),
-      ),
-    );
+      );
+      return tester.binding.currentSystemFrameTimeStamp;
+    }
+
+    // A live pump waits for vsync after its delay. With the fake clock the
+    // frame delta is exact. The layer extrapolates for at most 500 ms.
+    double elapsedSince(Duration frame) {
+      final elapsed = tester.binding.currentSystemFrameTimeStamp - frame;
+      expect(elapsed, greaterThan(Duration.zero));
+      return min(.5, elapsed.inMicroseconds / Duration.microsecondsPerSecond);
+    }
+
     double displayed() {
       final dynamic state = tester.state(find.byType(DanmakuLayer));
       return state.displayTime.value as double;
     }
 
-    await sample(1, 1);
+    final start = await sample(1, 1);
     await tester.pump(const Duration(milliseconds: 100));
-    expect(displayed(), closeTo(1.1, .001));
-    await sample(1, 2);
+    expect(displayed(), closeTo(1 + elapsedSince(start), .001));
+
+    // The old rate still drives the tick before each widget update.
+    final speedChange = await sample(1, 2);
+    final atSpeedChange = 1 + elapsedSince(start);
+    expect(displayed(), closeTo(atSpeedChange, .001));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(displayed(), closeTo(1.3, .001));
+    expect(
+      displayed(),
+      closeTo(atSpeedChange + 2 * elapsedSince(speedChange), .001),
+    );
 
     // Pause or buffering can arrive before the next position event.
     await sample(1, 0);
+    final paused = atSpeedChange + 2 * elapsedSince(speedChange);
+    expect(displayed(), closeTo(paused, .001));
     await tester.pump(const Duration(seconds: 1));
-    expect(displayed(), closeTo(1.3, .001));
+    expect(displayed(), closeTo(paused, .001));
     expect(tester.hasRunningAnimations, isFalse);
     await sample(7, 0);
     expect(displayed(), 7);
-    await sample(7, 1);
+    final resumed = await sample(7, 1);
     await tester.pump(const Duration(milliseconds: 250));
-    await sample(7.22, 1);
-    expect(displayed(), closeTo(7.25, .001));
+    expect(displayed(), closeTo(7 + elapsedSince(resumed), .001));
+    final poll = await sample(7.22, 1);
+    // Only drift below 100 ms is smoothed. A late frame can cross that boundary.
+    final predicted = 7 + elapsedSince(resumed);
+    final atPoll = (predicted - 7.22).abs() < .1 ? predicted : 7.22;
+    expect(displayed(), closeTo(atPoll, .001));
     await tester.pump(const Duration(milliseconds: 250));
-    expect(displayed(), closeTo(7.47, .001));
+    expect(displayed(), closeTo(7.22 + elapsedSince(poll), .001));
+
+    // Exercise a late sample even on the fake clock (150 ms behind).
+    await sample(7.32, 1);
+    expect(displayed(), 7.32);
 
     await sample(2, 1);
     expect(displayed(), 2);
@@ -66,9 +96,9 @@ void main() {
     await sample(12, 1);
     await tester.pump(const Duration(milliseconds: 50));
     expect(displayed(), 12);
-    await sample(12.1, 1);
+    final advanced = await sample(12.1, 1);
     await tester.pump(const Duration(milliseconds: 50));
-    expect(displayed(), closeTo(12.15, .001));
+    expect(displayed(), closeTo(12.1 + elapsedSince(advanced), .001));
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.hasRunningAnimations, isFalse);
   });

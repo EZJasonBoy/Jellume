@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
@@ -67,6 +68,7 @@ class AppleTvPlayer extends PlatformPlayer {
   Timer? _localTimer;
   final localAudioTracks = <int, AudioTrack>{};
   av.VideoPlayerController? _controller;
+  int _subtitleRevision = 0;
   static const _channel = MethodChannel('app.altriayu.jellume/tvos_playback');
   void Function(String)? onDiagnostic;
   void Function(String decoder, bool fallback)? onDecoder;
@@ -476,16 +478,16 @@ class AppleTvPlayer extends PlatformPlayer {
 
   @override
   Future<void> setAudioTrack(AudioTrack track) async {
-    if (_localId != null) {
+    final id = _localId;
+    if (id != null) {
       await _localControl('aid', track.id);
-      state = state.copyWith(track: state.track.copyWith(audio: track));
-      trackController.add(state.track);
-      return;
+      if (_localId != id) return;
+    } else {
+      final controller = _controller;
+      if (controller == null || !track.id.startsWith('av:')) return;
+      await controller.selectAudioTrack(track.id.substring(3));
+      if (_controller != controller) return;
     }
-    final controller = _controller;
-    if (controller == null || !track.id.startsWith('av:')) return;
-    await controller.selectAudioTrack(track.id.substring(3));
-    if (_controller != controller) return;
     state = state.copyWith(track: state.track.copyWith(audio: track));
     trackController.add(state.track);
   }
@@ -505,52 +507,52 @@ class AppleTvPlayer extends PlatformPlayer {
 
   @override
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
-    if (_localId != null) {
+    final revision = ++_subtitleRevision;
+    final id = _localId;
+    if (id != null) {
       if (track.uri) {
         await _localControl('subtitle', File.fromUri(Uri.parse(track.id)).path);
       } else {
         await _localControl('sid', track.id);
       }
-      state = state.copyWith(
-        track: state.track.copyWith(subtitle: track),
-        tracks: Tracks(
-          audio: state.tracks.audio,
-          subtitle: [
-            ...state.tracks.subtitle,
-            if (track.uri && !state.tracks.subtitle.contains(track)) track,
-          ],
-        ),
-      );
-      tracksController.add(state.tracks);
-      trackController.add(state.track);
+      if (_localId != id || revision != _subtitleRevision) return;
+      _publishSubtitle(track, [
+        ...state.tracks.subtitle,
+        if (track.uri && !state.tracks.subtitle.contains(track)) track,
+      ]);
       return;
     }
     final controller = _controller;
     if (controller == null) return;
+    bool current() =>
+        _controller == controller && revision == _subtitleRevision;
     av.ClosedCaptionFile? captions;
     if (track.uri) {
       final file = File.fromUri(Uri.parse(track.id));
       final content = (await file.readAsString()).trimLeft();
+      if (!current()) return;
       captions = content.startsWith('WEBVTT')
           ? av.WebVTTCaptionFile(content)
           : av.SubRipCaptionFile(content);
       if (captions.captions.isEmpty) throw const FormatException('字幕加载失败，请重试');
     }
-    if (_controller != controller) return;
+    // video_player awaits the file but clears captions synchronously. Hand it
+    // the parsed file immediately so a later clear cannot be undone.
     await controller.setClosedCaptionFile(
-      captions == null ? null : Future.value(captions),
+      captions == null ? null : SynchronousFuture(captions),
     );
-    if (_controller != controller) return;
+    if (!current()) return;
+    _publishSubtitle(track, [
+      SubtitleTrack.no(),
+      ...state.tracks.subtitle.where((item) => item.uri && item != track),
+      if (track.uri) track,
+    ]);
+  }
+
+  void _publishSubtitle(SubtitleTrack track, List<SubtitleTrack> subtitles) {
     state = state.copyWith(
       track: state.track.copyWith(subtitle: track),
-      tracks: Tracks(
-        audio: state.tracks.audio,
-        subtitle: [
-          SubtitleTrack.no(),
-          ...state.tracks.subtitle.where((item) => item.uri && item != track),
-          if (track.uri) track,
-        ],
-      ),
+      tracks: Tracks(audio: state.tracks.audio, subtitle: subtitles),
     );
     tracksController.add(state.tracks);
     trackController.add(state.track);
@@ -608,7 +610,7 @@ class AppleTvPlayer extends PlatformPlayer {
       _localTimer?.cancel();
       localAudioTracks.clear();
       state = PlayerState(rate: _rate, volume: _volume);
-      await _mpv.invokeMethod<void>('close', {'id': localId});
+      return _mpv.invokeMethod<void>('close', {'id': localId});
     }
     final controller = _controller;
     if (controller == null) return;

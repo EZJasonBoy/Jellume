@@ -9,10 +9,11 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
+import '../core/backup_preferences.dart';
 import '../core/network_proxy.dart';
 import 'server_sync.dart';
 
-enum BackupProvider { iCloud, googleDrive, webDav }
+export '../core/backup_preferences.dart';
 
 List<BackupProvider> backupProviders(
   TargetPlatform platform, {

@@ -11,6 +11,34 @@ const librarySorts = {
   'PlayCount': '播放次数',
   'Runtime': '时长',
 };
+
+const _categories = {'Genres': '类型与风格', 'Tags': '标签', 'Years': '年份'};
+
+String _separator(String key) => key == 'Years' ? ',' : '|';
+
+Iterable<String> _selectedValues(Json filters, String key) =>
+    string(filters[key]).split(_separator(key)).where((s) => s.isNotEmpty);
+
+typedef _FilterOptions = Map<String, List<String>>;
+
+Future<_FilterOptions> _fetchFilters(
+  BuildContext context,
+  Server server,
+  MediaItem container,
+  RequestScope scope,
+) async {
+  final json = await AppScope.read(context)
+      .api(server)
+      .filters(container.id, libraryTypes(container), scope);
+  scope.check();
+  // Normalize each response once. An absent key means the server supplied
+  // no choices, which the mobile sheet distinguishes from a search miss.
+  return {
+    for (final key in _categories.keys)
+      if (json[key] case List(isNotEmpty: true)) key: filterValues(json, key),
+  };
+}
+
 List<String> filterValues(Json json, String key) =>
     (json[key] is List ? json[key] as List : [])
         .map((value) => value is Map ? value['Name'] : value)
@@ -19,6 +47,13 @@ List<String> filterValues(Json json, String key) =>
         .where((s) => s.isNotEmpty)
         .toSet()
         .toList();
+
+List<String> _matchingValues(List<String>? options, String query) {
+  final values = options ?? const <String>[];
+  if (query.isEmpty) return values;
+  final search = query.toLowerCase();
+  return values.where((value) => value.toLowerCase().contains(search)).toList();
+}
 
 Widget _filterSearchField(
   BuildContext context, {
@@ -103,23 +138,15 @@ class _TvBrowsePanel extends StatelessWidget {
                 horizontal: bounds.maxWidth * .05,
                 vertical: bounds.maxHeight * .035,
               ),
-              child: wide
-                  ? Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(flex: 2, child: heading),
-                        const SizedBox(width: 24),
-                        Expanded(flex: 3, child: child),
-                      ],
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        heading,
-                        const SizedBox(height: 12),
-                        Expanded(child: child),
-                      ],
-                    ),
+              child: Flex(
+                direction: wide ? Axis.horizontal : Axis.vertical,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: wide ? 24 : 12,
+                children: [
+                  if (wide) Expanded(flex: 2, child: heading) else heading,
+                  Expanded(flex: wide ? 3 : 1, child: child),
+                ],
+              ),
             );
           },
         ),
@@ -128,20 +155,132 @@ class _TvBrowsePanel extends StatelessWidget {
   );
 }
 
-class _TvOptionSurface extends StatelessWidget {
-  const _TvOptionSurface({required this.child});
-  final Widget child;
+Widget _tvOption(Widget child) => Padding(
+  padding: const EdgeInsets.only(bottom: 6),
+  child: Glass(
+    effect: GlassEffect.surface,
+    radius: 12,
+    padding: EdgeInsets.zero,
+    child: child,
+  ),
+);
+
+Widget _cancelButton(BuildContext context) => TextButton(
+  onPressed: () => Navigator.pop(context),
+  child: Text(context.tr('取消')),
+);
+
+typedef _BrowseSort = ({String field, String order});
+
+Icon _sortIcon(String order) => Icon(
+  order == 'Ascending' ? CupertinoIcons.arrow_up : CupertinoIcons.arrow_down,
+);
+
+class _SortSheet extends StatefulWidget {
+  const _SortSheet({required this.title, required this.initial});
+  final String title;
+  final _BrowseSort initial;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 6),
-    child: Glass(
-      effect: GlassEffect.surface,
-      radius: 12,
-      padding: EdgeInsets.zero,
-      child: child,
+  State<_SortSheet> createState() => _SortSheetState();
+}
+
+class _SortSheetState extends State<_SortSheet> {
+  static const _orders = {'Ascending': '升序', 'Descending': '降序'};
+  late String field = widget.initial.field;
+  late String order = widget.initial.order;
+
+  void _chooseField(String value) => setState(() => field = value);
+  void _chooseOrder(String value) => setState(() => order = value);
+
+  Widget _options(
+    Map<String, String> labels,
+    String choice,
+    ValueChanged<String> select,
+  ) => RadioGroup<String>(
+    groupValue: choice,
+    onChanged: (value) => select(value!),
+    child: Column(
+      children: [
+        for (final entry in labels.entries)
+          RadioListTile<String>(
+            title: Text(context.tr(entry.value)),
+            value: entry.key,
+          ),
+      ],
     ),
   );
+
+  Widget _tvField(String key, String label) {
+    final initial = key == widget.initial.field;
+    return _tvOption(
+      Builder(
+        builder: (row) => ListTile(
+          autofocus: initial,
+          onFocusChange: (focused) {
+            if (focused && initial) {
+              Scrollable.ensureVisible(row, alignment: .5);
+            }
+          },
+          selected: key == field,
+          title: Text(context.tr(label)),
+          trailing: key == field ? _sortIcon(order) : null,
+          onTap: () => _chooseField(key),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = context.tr('排序方式');
+    final done = FilledButton(
+      onPressed: () => Navigator.pop(context, (field: field, order: order)),
+      child: Text(context.tr('完成')),
+    );
+    if (TvMode.of(context)) {
+      return _TvBrowsePanel(
+        title: title,
+        subtitle: widget.title,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final entry in librarySorts.entries)
+                _tvField(entry.key, entry.value),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final entry in _orders.entries)
+                    ChoiceChip(
+                      selected: entry.key == order,
+                      label: Text(context.tr(entry.value)),
+                      onSelected: (_) => _chooseOrder(entry.key),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              done,
+              const SizedBox(height: 8),
+              _cancelButton(context),
+            ],
+          ),
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SheetHeader(title),
+          _options(librarySorts, field, _chooseField),
+          const Divider(),
+          _options(_orders, order, _chooseOrder),
+          Padding(padding: const EdgeInsets.all(20), child: done),
+        ],
+      ),
+    );
+  }
 }
 
 class FilterSheet extends StatefulWidget {
@@ -160,10 +299,32 @@ class FilterSheet extends StatefulWidget {
 
 class _FilterSheetState extends State<FilterSheet> {
   final scope = RequestScope();
-  Future<Json>? future;
-  final Map<String, Set<String>> selected = {};
+  final _searchRegion = FocusNode(canRequestFocus: false);
   final search = TextEditingController();
+  String? expandedCategory;
+  late Future<_FilterOptions> future = _load();
+  late final selected = {
+    for (final key in _categories.keys)
+      key: _selectedValues(widget.initial, key).toSet(),
+  };
   late bool favoritesOnly = widget.initial['Filters'] == 'IsFavorite';
+
+  Future<_FilterOptions> _load() =>
+      _fetchFilters(context, widget.server, widget.container, scope);
+
+  void _focusFirstOption(FocusNode region) {
+    if (!region.hasPrimaryFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !region.hasPrimaryFocus ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      final first = region.traversalDescendants.firstOrNull;
+      if (first != null) tvRequestFocus(first);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -172,20 +333,6 @@ class _FilterSheetState extends State<FilterSheet> {
         _searchRegion.traversalDescendants.firstOrNull?.requestFocus();
       }
     });
-    for (final key in _categories.keys) {
-      selected[key] = string(widget.initial[key])
-          .split(key == 'Years' ? ',' : '|')
-          .where((s) => s.isNotEmpty)
-          .toSet();
-    }
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    future ??= AppScope.read(context)
-        .api(widget.server)
-        .filters(widget.container.id, libraryTypes(widget.container), scope);
   }
 
   @override
@@ -196,53 +343,98 @@ class _FilterSheetState extends State<FilterSheet> {
     super.dispose();
   }
 
-  static const _categories = {'Genres': '类型与风格', 'Tags': '标签', 'Years': '年份'};
-  final _searchRegion = FocusNode(canRequestFocus: false);
-  String? expandedCategory;
+  FilterChip _choice(String key, String value) {
+    final choices = selected[key]!;
+    return FilterChip(
+      key: ValueKey((key, value)),
+      label: Text(value),
+      selected: choices.contains(value),
+      onSelected: (on) =>
+          setState(() => on ? choices.add(value) : choices.remove(value)),
+    );
+  }
 
-  FilterChip _choice(String key, String value) => FilterChip(
-    key: ValueKey((key, value)),
-    label: Text(value),
-    selected: selected[key]!.contains(value),
-    onSelected: (on) => setState(() {
-      if (on) {
-        selected[key]!.add(value);
-      } else {
-        selected[key]!.remove(value);
-      }
-    }),
-  );
-
-  Widget _options(BuildContext context, AsyncSnapshot<Json> snapshot) {
-    if (snapshot.hasError) {
-      return FeedbackPane(
-        title: context.tr('筛选加载失败'),
-        message: readableError(snapshot.error!, context.strings),
-        retry: () => setState(
-          () => future = AppScope.read(context)
-              .api(widget.server)
-              .filters(
-                widget.container.id,
-                libraryTypes(widget.container),
-                scope,
+  List<Widget> _tvCategory(String key, List<String> values) {
+    final searching = search.text.isNotEmpty;
+    if (searching && values.isEmpty) return const [];
+    final expanded = expandedCategory == key;
+    final choices = selected[key]!;
+    final heading = ListTile(
+      title: Text(context.tr(_categories[key]!)),
+      subtitle: choices.isEmpty
+          ? null
+          : Text(
+              choices.join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+      trailing: searching
+          ? null
+          : Icon(
+              expanded
+                  ? CupertinoIcons.chevron_up
+                  : CupertinoIcons.chevron_down,
+            ),
+      onTap: searching
+          ? null
+          : () => setState(() => expandedCategory = expanded ? null : key),
+    );
+    return [
+      SliverToBoxAdapter(child: _tvOption(heading)),
+      if (searching || expanded)
+        if (values.isEmpty)
+          SliverToBoxAdapter(child: Text(context.tr('服务器未提供选项')))
+        else
+          SliverPadding(
+            padding: const EdgeInsetsDirectional.only(start: 16, bottom: 8),
+            sliver: SliverList.builder(
+              itemCount: values.length,
+              itemBuilder: (_, index) => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: _choice(key, values[index]),
               ),
-        ),
-      );
-    }
-    if (!snapshot.hasData) {
-      return const Padding(
+            ),
+          ),
+    ];
+  }
+
+  Widget _options(
+    BuildContext context,
+    AsyncSnapshot<_FilterOptions> snapshot,
+  ) {
+    final tv = TvMode.of(context);
+    // FutureBuilder retains the old error while a retry is in flight.
+    if (snapshot.connectionState != ConnectionState.done) {
+      const loading = Padding(
         padding: EdgeInsets.all(40),
         child: CircularProgressIndicator(),
       );
+      return tv ? const TvFocusHighlight(radius: 16, child: loading) : loading;
     }
-    final tv = TvMode.of(context);
-    final query = search.text.toLowerCase();
+    // Directional navigation can also return to the loading region after
+    // the request completes. Follow its focus as well as the snapshot.
+    final region = tv ? Focus.of(context) : null;
+    if (region != null) _focusFirstOption(region);
+    if (snapshot.hasError) {
+      final failed = future;
+      return FeedbackPane(
+        title: context.tr('筛选加载失败'),
+        message: readableError(snapshot.error!, context.strings),
+        retry: () {
+          if (!mounted || !identical(future, failed)) return;
+          // Keep focus on the region while the button is replaced.
+          if (region != null && region.hasFocus) region.requestFocus();
+          setState(() {
+            future = _load();
+          });
+        },
+      );
+    }
+    final query = search.text;
+    final options = snapshot.requireData;
     final values = {
       for (final key in _categories.keys)
-        key: filterValues(
-          snapshot.data!,
-          key,
-        ).where((value) => value.toLowerCase().contains(query)).toList(),
+        key: _matchingValues(options[key], query),
     };
     final favorite = CheckboxListTile(
       contentPadding: tv ? null : EdgeInsets.zero,
@@ -254,55 +446,9 @@ class _FilterSheetState extends State<FilterSheet> {
       return CustomScrollView(
         shrinkWrap: true,
         slivers: [
-          SliverToBoxAdapter(child: _TvOptionSurface(child: favorite)),
-          for (final entry in _categories.entries)
-            if (query.isEmpty || values[entry.key]!.isNotEmpty) ...[
-              SliverToBoxAdapter(
-                child: _TvOptionSurface(
-                  child: ListTile(
-                    title: Text(context.tr(entry.value)),
-                    subtitle: selected[entry.key]!.isEmpty
-                        ? null
-                        : Text(
-                            selected[entry.key]!.join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                    trailing: query.isEmpty
-                        ? Icon(
-                            expandedCategory == entry.key
-                                ? CupertinoIcons.chevron_up
-                                : CupertinoIcons.chevron_down,
-                          )
-                        : null,
-                    onTap: query.isNotEmpty
-                        ? null
-                        : () => setState(() {
-                            expandedCategory = expandedCategory == entry.key
-                                ? null
-                                : entry.key;
-                          }),
-                  ),
-                ),
-              ),
-              if (query.isNotEmpty || expandedCategory == entry.key)
-                if (values[entry.key]!.isEmpty)
-                  SliverToBoxAdapter(child: Text(context.tr('服务器未提供选项')))
-                else
-                  SliverPadding(
-                    padding: const EdgeInsetsDirectional.only(
-                      start: 16,
-                      bottom: 8,
-                    ),
-                    sliver: SliverList.builder(
-                      itemCount: values[entry.key]!.length,
-                      itemBuilder: (_, index) => Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: _choice(entry.key, values[entry.key]![index]),
-                      ),
-                    ),
-                  ),
-            ],
+          SliverToBoxAdapter(child: _tvOption(favorite)),
+          for (final entry in values.entries)
+            ..._tvCategory(entry.key, entry.value),
           if (query.isNotEmpty &&
               values.values.every((options) => options.isEmpty))
             SliverToBoxAdapter(child: Text(context.tr('没有匹配的分类'))),
@@ -331,7 +477,7 @@ class _FilterSheetState extends State<FilterSheet> {
                   _choice(entry.key, value),
               ],
             ),
-            if ((snapshot.data![entry.key] as List? ?? []).isEmpty)
+            if (!options.containsKey(entry.key))
               Text(
                 context.tr('服务器未提供选项'),
                 style: TextStyle(color: secondaryText(context)),
@@ -350,8 +496,9 @@ class _FilterSheetState extends State<FilterSheet> {
       label: context.tr('搜索选项'),
       onChanged: (_) => setState(() {}),
     );
-    final options = Flexible(
-      child: FutureBuilder<Json>(future: future, builder: _options),
+    final options = FutureBuilder<_FilterOptions>(
+      future: future,
+      builder: _options,
     );
     final clear = TextButton(
       onPressed: () => setState(() {
@@ -366,8 +513,7 @@ class _FilterSheetState extends State<FilterSheet> {
       onPressed: () => Navigator.pop(context, <String, dynamic>{
         if (favoritesOnly) 'Filters': 'IsFavorite',
         for (final e in selected.entries)
-          if (e.value.isNotEmpty)
-            e.key: e.value.join(e.key == 'Years' ? ',' : '|'),
+          if (e.value.isNotEmpty) e.key: e.value.join(_separator(e.key)),
       }),
       child: Text(context.tr('应用筛选')),
     );
@@ -377,22 +523,11 @@ class _FilterSheetState extends State<FilterSheet> {
         subtitle: widget.container.localizedName(context.strings),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 8,
           children: [
             Focus(focusNode: _searchRegion, child: searchField),
-            const SizedBox(height: 8),
-            options,
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 12,
-              children: [
-                apply,
-                clear,
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(context.tr('取消')),
-                ),
-              ],
-            ),
+            Flexible(child: Focus(skipTraversal: true, child: options)),
+            Wrap(spacing: 12, children: [apply, clear, _cancelButton(context)]),
           ],
         ),
       );
@@ -405,10 +540,16 @@ class _FilterSheetState extends State<FilterSheet> {
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: searchField,
         ),
-        options,
+        Flexible(child: options),
         Padding(
           padding: const EdgeInsets.all(20),
-          child: Row(children: [clear, const Spacer(), apply]),
+          child: OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.end,
+            spacing: 8,
+            overflowSpacing: 8,
+            children: [clear, apply],
+          ),
         ),
       ],
     );

@@ -40,12 +40,17 @@ class AiSettings {
 
   AiService? authorized(AiService service) {
     final id = app.aiConsent;
-    if (id == null ||
-        !id.startsWith('${service._fingerprint}.') ||
-        app.aiScope.cancelled) {
+    if (id == null || !service._matchesConsent(id) || app.aiScope.cancelled) {
       return null;
     }
     return AiService._approved(service, app.aiScope, id);
+  }
+
+  // A failed removal leaves a local record to clear, never a usable grant.
+  AiService? revocableService(Iterable<AiService> services) {
+    final id = app.revocableAiConsent;
+    if (id == null) return null;
+    return services.where((s) => s._matchesConsent(id)).firstOrNull;
   }
 
   Future<AiService?> authorize(
@@ -144,6 +149,8 @@ class AiService {
 
   String get _fingerprint =>
       sha256.convert(utf8.encode(jsonEncode(this))).toString();
+
+  bool _matchesConsent(String id) => id.startsWith('$_fingerprint.');
 
   Uri get baseAddress => normalizeAddress(aiAddress(url));
 

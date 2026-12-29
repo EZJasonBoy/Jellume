@@ -458,6 +458,22 @@ void main() {
       throwsA(isA<Cancelled>()),
     );
     expect(app.active?.address, other.address);
+    final previous = app.active!;
+    final grant = previous.httpApproval!;
+    await remote.handle('save', {
+      ...unchanged(saved),
+      'active': edited['ref'],
+      'servers': [
+        for (final item in objects(saved['servers']))
+          item['ref'] == saved['active'] ? edited['ref'] : item['ref'],
+      ],
+    });
+    expect(app.active?.name, 'Renamed');
+    expect(previous.sameLogin(app.active), isTrue);
+    expect(grant.allows(Uri.parse(other.address)), isTrue);
+    await app.saveServers([fixtureServer, app.active!.revokeHttp()]);
+    expect(grant.active, isFalse);
+    expect(previous.sameLogin(app.servers.last.approveHttp()), isFalse);
   });
 
   test('failed selection rolls back the local HTTP grant', () async {
@@ -565,7 +581,12 @@ void main() {
       throwsA(isA<Cancelled>()),
     );
     expect(prompts, [davHttpWarning]);
-    expect(app.preferences.get('webdav/directory'), isNull);
+    expect(
+      app.preferences.getKeys().where(
+        (key) => key.startsWith('webdav/') || key.startsWith('cloudBackup/'),
+      ),
+      isEmpty,
+    );
   });
 
   test('a changed endpoint or account cannot replay a TV login', () async {

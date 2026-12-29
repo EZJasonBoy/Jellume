@@ -1,5 +1,133 @@
 part of 'detail.dart';
 
+const _detailHorizontal = EdgeInsets.symmetric(horizontal: 20);
+const _detailInsets = EdgeInsets.fromLTRB(20, 8, 20, 24);
+
+bool _compactDetail(Size size) => size.width > size.height && size.height < 600;
+
+Widget _mobileDetailBody(
+  BuildContext context,
+  Widget content,
+  String? backdrop,
+  Widget more,
+) {
+  final padding = MediaQuery.paddingOf(context);
+  return _DetailBackdropScope(
+    image: backdrop,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        // Glass samples the composited page outside the collapsing sliver.
+        Positioned(
+          left: padding.left + 14,
+          right: padding.right + 14,
+          top: padding.top + 6,
+          child: liquid.GlassBackdropGroup(
+            enabled:
+                !TvMode.usesLightweightRendering(context) &&
+                Theme.of(context).platform == TargetPlatform.android,
+            child: Row(
+              children: [const GlassBackButton(), const Spacer(), more],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _mobileDetailBar(BuildContext context, String? backdrop, String? logo) {
+  final size = MediaQuery.sizeOf(context);
+  final padding = MediaQuery.paddingOf(context);
+  final compact = _compactDetail(size);
+  final height = switch ((backdrop, logo)) {
+    (null, null) => null,
+    _ when compact => ((size.height - padding.vertical) * .27).clamp(
+      60.0,
+      130.0,
+    ),
+    (null, _) => 178.0,
+    _ => (size.height * .8).clamp(60.0, size.width < 600 ? 340.0 : 440.0),
+  };
+  final overlay = isDark(context)
+      ? SystemUiOverlayStyle.light
+      : SystemUiOverlayStyle.dark;
+  final surface = CupertinoDynamicColor.resolve(
+    CupertinoColors.systemBackground,
+    context,
+  );
+  final shade = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [surface.withValues(alpha: .65), surface.withValues(alpha: 0)],
+  );
+  return SliverAppBar(
+    pinned: true,
+    forceMaterialTransparency: true,
+    backgroundColor: Colors.transparent,
+    systemOverlayStyle: overlay.copyWith(statusBarColor: Colors.transparent),
+    surfaceTintColor: Colors.transparent,
+    elevation: 0,
+    scrolledUnderElevation: 0,
+    toolbarHeight: 60,
+    automaticallyImplyLeading: false,
+    expandedHeight: height,
+    flexibleSpace: Stack(
+      fit: StackFit.expand,
+      children: [
+        if (height != null)
+          FlexibleSpaceBar(
+            // Keep the feathered bottom edge attached to the body.
+            collapseMode: CollapseMode.pin,
+            background: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (backdrop != null)
+                  ShaderMask(
+                    shaderCallback: _backdropFade.createShader,
+                    blendMode: BlendMode.dstIn,
+                    child: Artwork(url: backdrop),
+                  ),
+                if (logo != null)
+                  Positioned(
+                    left: padding.left + 24,
+                    right: padding.right + 24,
+                    bottom: 24,
+                    height: compact ? 40 : 90,
+                    child: _detailLogo(logo, Alignment.centerLeft),
+                  ),
+              ],
+            ),
+          ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: padding.top + 16,
+          child: IgnorePointer(
+            child: DecoratedBox(decoration: BoxDecoration(gradient: shade)),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+const _backdropFade = LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  stops: [.44, .76, 1],
+  colors: [Colors.white, Color(0x99ffffff), Colors.transparent],
+);
+
+Widget _detailLogo(String? url, Alignment alignment) => Artwork(
+  url: url,
+  fit: BoxFit.contain,
+  alignment: alignment,
+  fallback: const SizedBox.shrink(),
+);
+
 class _DetailHeaderLayout extends StatelessWidget {
   const _DetailHeaderLayout({
     required this.artwork,
@@ -12,12 +140,14 @@ class _DetailHeaderLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!TvMode.of(context) || (artwork == null && logo == null)) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-        child: child,
-      );
-    }
+    final hasVisual = TvMode.of(context) && (artwork != null || logo != null);
+    return Padding(
+      padding: _detailInsets,
+      child: hasVisual ? LayoutBuilder(builder: _withVisual) : child,
+    );
+  }
+
+  Widget _withVisual(BuildContext context, BoxConstraints constraints) {
     final visual = ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: AspectRatio(
@@ -36,11 +166,7 @@ class _DetailHeaderLayout extends StatelessWidget {
                   child: FractionallySizedBox(
                     widthFactor: artwork == null ? .78 : .54,
                     heightFactor: artwork == null ? .65 : .28,
-                    child: Artwork(
-                      url: logo,
-                      fit: BoxFit.contain,
-                      fallback: const SizedBox.shrink(),
-                    ),
+                    child: _detailLogo(logo, Alignment.center),
                   ),
                 ),
               ),
@@ -48,71 +174,66 @@ class _DetailHeaderLayout extends StatelessWidget {
         ),
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 560) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [child, const SizedBox(height: 16), visual],
-            );
-          }
-          final imageWidth = constraints.maxWidth * .41;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: imageWidth / 1.6),
-                  child: Align(alignment: Alignment.centerLeft, child: child),
-                ),
-              ),
-              const SizedBox(width: 32),
-              SizedBox(width: imageWidth, child: visual),
-            ],
-          );
-        },
-      ),
+    if (constraints.maxWidth < 560) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [child, const SizedBox(height: 16), visual],
+      );
+    }
+    final imageWidth = constraints.maxWidth * .41;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: imageWidth / 1.6),
+            child: Align(alignment: Alignment.centerLeft, child: child),
+          ),
+        ),
+        const SizedBox(width: 32),
+        SizedBox(width: imageWidth, child: visual),
+      ],
     );
   }
+}
+
+typedef _PlayLabel = ({String text, String semantics});
+const _actionIconSize = 17.0;
+const _tvActionSpacing = 12.0;
+
+Size _actionLabelSize(BuildContext context, String text) {
+  final theme = Theme.of(context);
+  final style =
+      theme.filledButtonTheme.style?.textStyle?.resolve({}) ??
+      theme.textTheme.labelLarge;
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.localeOf(context),
+    maxLines: 1,
+  )..layout();
+  final size = Size(painter.width.ceilToDouble(), painter.height);
+  painter.dispose();
+  return size;
 }
 
 Widget _mobileResumeActions(
   BuildContext context, {
   required double width,
-  required String label,
-  required String semantics,
+  required _PlayLabel label,
   required String restart,
   required VoidCallback? onResume,
   required VoidCallback? onRestart,
 }) {
-  final theme = Theme.of(context);
-  final scaler = MediaQuery.textScalerOf(context);
-  final style =
-      theme.filledButtonTheme.style?.textStyle?.resolve({}) ??
-      theme.textTheme.labelLarge;
-  double measure(String text) {
-    final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: Directionality.of(context),
-      textScaler: scaler,
-      locale: Localizations.localeOf(context),
-      maxLines: 1,
-    )..layout();
-    final result = painter.width.ceilToDouble();
-    painter.dispose();
-    return result;
-  }
-
-  final playWidth = measure(label);
-  final restartWidth = measure(restart);
-  final available = width - 10;
-  final spare = available - playWidth - restartWidth;
-  final iconSize = spare < 90 ? 14.0 : 17.0;
+  const spacing = 10.0;
+  final playWidth = _actionLabelSize(context, label.text).width;
+  final restartWidth = _actionLabelSize(context, restart).width;
+  final spare = width - spacing - playWidth - restartWidth;
+  final iconSize = spare < 90 ? 14.0 : _actionIconSize;
   final padding = ((spare - 2 * (iconSize + 8)) / 4).clamp(6.0, 24.0);
   final chrome = padding * 2 + iconSize + 8;
-  final largeText = scaler.scale(14) > 18;
+  final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
   Widget action(
     String text,
     String description,
@@ -139,9 +260,15 @@ Widget _mobileResumeActions(
   }
 
   final row = Row(
-    spacing: 10,
+    spacing: spacing,
     children: [
-      action(label, semantics, CupertinoIcons.play_fill, playWidth, onResume),
+      action(
+        label.text,
+        label.semantics,
+        CupertinoIcons.play_fill,
+        playWidth,
+        onResume,
+      ),
       action(restart, restart, CupertinoIcons.restart, restartWidth, onRestart),
     ],
   );
@@ -158,8 +285,6 @@ bool _canGroupDetailActions(BuildContext context) =>
     !MediaQuery.boldTextOf(context) &&
     MediaQuery.textScalerOf(context).scale(14) == 14;
 
-const _tvActionSpacing = 12.0;
-
 // Keep the original independent surfaces if the Wrap needs a second row,
 // accessibility changes the material, or the play label needs more height.
 bool _fitsGlassActionRow(
@@ -167,10 +292,8 @@ bool _fitsGlassActionRow(
   double width,
   List<String> labels,
 ) {
-  final theme = Theme.of(context);
-  final scaler = MediaQuery.textScalerOf(context);
   if (!_canGroupDetailActions(context)) return false;
-  final style = theme.filledButtonTheme.style;
+  final style = Theme.of(context).filledButtonTheme.style;
   final padding = style?.padding
       ?.resolve({})
       ?.resolve(Directionality.of(context));
@@ -179,20 +302,9 @@ bool _fitsGlassActionRow(
   // Only More is circular. Every labeled button has a gap to its right.
   var requiredWidth = diameter + labels.length * _tvActionSpacing;
   for (final label in labels) {
-    final text = TextPainter(
-      text: TextSpan(
-        text: label,
-        style: style?.textStyle?.resolve({}) ?? theme.textTheme.labelLarge,
-      ),
-      textDirection: Directionality.of(context),
-      textScaler: scaler,
-      locale: Localizations.localeOf(context),
-      maxLines: 1,
-    )..layout();
-    requiredWidth += text.width.ceilToDouble() + padding.horizontal + 17 + 8;
-    final tooTall = text.height + padding.vertical > diameter + 2;
-    text.dispose();
-    if (tooTall) return false;
+    final size = _actionLabelSize(context, label);
+    requiredWidth += size.width + padding.horizontal + _actionIconSize + 8;
+    if (size.height + padding.vertical > diameter + 2) return false;
   }
   return width >= requiredWidth;
 }
@@ -277,6 +389,22 @@ class _DetailAmbient extends StatelessWidget {
   Widget build(BuildContext context) =>
       Ambient.detail(image: _DetailBackdropScope.of(context), child: child);
 }
+
+Widget _detailShelf({
+  required double height,
+  required double gap,
+  required int count,
+  required IndexedWidgetBuilder itemBuilder,
+}) => SizedBox(
+  height: height,
+  child: ListView.separated(
+    padding: _detailHorizontal,
+    scrollDirection: Axis.horizontal,
+    itemCount: count,
+    separatorBuilder: (_, _) => SizedBox(width: gap),
+    itemBuilder: itemBuilder,
+  ),
+);
 
 class _DetailSection extends StatelessWidget {
   final String title;

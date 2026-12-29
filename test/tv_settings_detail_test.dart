@@ -191,6 +191,61 @@ void main() {
       },
     );
 
+    testWidgets('$platform confirms a reset before clearing a saved proxy', (
+      tester,
+    ) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final app = AppState(
+        await SharedPreferences.getInstance(),
+        supportsNetworkProxy: true,
+      );
+      addTearDown(app.dispose);
+      addTearDown(() => AppNetwork.configure(NetworkProxy.off));
+      await app.setSetting('themeMode', 'dark');
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: TvMode(
+            enabled: true,
+            appleTv: appleTv,
+            lightweightRendering: !appleTv,
+            child: const MaterialApp(
+              scrollBehavior: TvScrollBehavior(),
+              home: SettingsDetail(group: 'general'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      const address = 'https://proxy.invalid:8443';
+      await app.saveNetworkProxy(address);
+      final reset = find.widgetWithText(ListTile, '恢复默认设置');
+      const down = LogicalKeyboardKey.arrowDown;
+      const select = LogicalKeyboardKey.select;
+      for (var i = 0; i < 12 && !hasFocus(reset); i++) {
+        await press(tester, down);
+      }
+      expect(hasFocus(reset), isTrue);
+      await press(tester, select);
+      expect(find.text('恢复默认设置并清除代理？'), findsOneWidget);
+      await press(tester, down);
+      expect(hasFocus(find.widgetWithText(TextButton, '取消')), isTrue);
+      await press(tester, select);
+      expect(app.networkProxy.url, address);
+      expect(app.text('themeMode'), 'dark');
+      expect(hasFocus(reset), isTrue);
+
+      await press(tester, select);
+      await press(tester, down);
+      await press(tester, LogicalKeyboardKey.arrowRight);
+      expect(hasFocus(find.widgetWithText(FilledButton, '确认')), isTrue);
+      await press(tester, select);
+      expect(app.networkProxy.matches(NetworkProxy.off), isTrue);
+      expect(app.text('themeMode'), AppState.defaults['themeMode']);
+      expect(hasFocus(reset), isTrue);
+    });
+
     testWidgets('$platform exposes only usable playback controls', (
       tester,
     ) async {

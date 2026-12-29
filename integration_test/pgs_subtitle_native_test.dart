@@ -105,7 +105,9 @@ void main() {
       token: 'test',
       deviceId: 'test',
     );
-    final app = AppState(await SharedPreferences.getInstance());
+    final app = AppState(await SharedPreferences.getInstance())
+      ..servers = [server]
+      ..activeId = server.id;
     app.settings = {
       ...AppState.defaults,
       'rememberSubtitle': false,

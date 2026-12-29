@@ -7,6 +7,28 @@ typedef Json = Map<String, dynamic>;
 
 enum StrmPlaybackMode { auto, serverOnly, directOnly }
 
+const defaultModuleSetting = 'defaultModule';
+
+// IDs are stored in preferences and backups. Only the UI uses enum order.
+enum AppModule {
+  home(homeId, '首页'),
+  servers(1, '服务器'),
+  search(2, '搜索'),
+  history(3, '观看记录'),
+  settings(4, '设置');
+
+  const AppModule(this.id, this.title);
+  final int id;
+  final String title;
+
+  static const homeId = 0;
+
+  static AppModule fromSettings(Json settings) {
+    final id = settings[defaultModuleSetting];
+    return values.firstWhere((module) => module.id == id, orElse: () => home);
+  }
+}
+
 const defaultWifiBitrateSetting = 'defaultWifiBitrate';
 const defaultCellularBitrateSetting = 'defaultCellularBitrate';
 const networkSetting = 'network';
@@ -54,7 +76,7 @@ const defaultAppSettings = <String, dynamic>{
   'accentColor': 0xffffffff,
   'themeMode': 'system',
   'language': 'system',
-  'defaultModule': 0,
+  defaultModuleSetting: AppModule.homeId,
   customUserAgentSetting: '',
   customClientSetting: '',
   customDeviceSetting: '',
@@ -160,6 +182,15 @@ class Server {
   }) : _pendingHttp = needsHttpConsent,
        httpApproval = null;
 
+  // A display name change does not invalidate work for this login.
+  bool sameLogin(Server? other) =>
+      other != null &&
+      id == other.id &&
+      address == other.address &&
+      userId == other.userId &&
+      token == other.token &&
+      identical(httpApproval, other.httpApproval);
+
   bool get isHttp => Uri.tryParse(address.trim())?.scheme == 'http';
   // A previous release could write a bare httpApproved flag. That flag is
   // never sufficient to unlock a hostname or public IP, even after an edit.
@@ -186,6 +217,14 @@ class Server {
     }
     return server;
   }
+
+  // A label-only edit keeps the exact grant used by ongoing media requests.
+  // A new login or restore must go through its own consent flow.
+  Server renamed(String label) => Server._read(
+    {...toStorageJson(), 'name': label},
+    needsHttpConsent: _pendingHttp,
+    httpApproval: httpApproval,
+  );
 
   Server revokeHttp() =>
       Server.fromJson(toStorageJson(), needsHttpConsent: true);
@@ -262,6 +301,14 @@ class MediaItem {
   String get seriesId => string(data['SeriesId']);
   String get seriesName => string(data['SeriesName']);
   String get parentId => string(data['ParentId']);
+  String get seasonId {
+    final season = string(data['SeasonId']);
+    if (season.isNotEmpty) return season;
+    // An episode may sit directly under the series.
+    final parent = parentId;
+    return parent == seriesId ? '' : parent;
+  }
+
   int get year => number(data['ProductionYear']).toInt();
   double get rating => number(data['CommunityRating']);
   int get ticks {

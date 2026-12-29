@@ -10,8 +10,8 @@ import '../core/api.dart';
 import '../core/library_poster_export.dart';
 import '../core/models.dart';
 import '../core/poster_image_writer.dart';
-import 'poster_decoder.dart';
 import '../l10n/strings.dart';
+import 'poster_decoder.dart';
 
 /// A 3-column contact sheet at native export resolution, independent of screen
 /// size and UI image preferences. Only one row and three covers are live.
@@ -24,6 +24,7 @@ class PosterRenderer {
       ? 0
       : headerHeight + ((count + 2) ~/ 3) * rowHeight + footerHeight;
   static const background = Color(0xff111820);
+  static const _primary = Color(0xfff4f7fa);
   final AppStrings strings;
   const PosterRenderer(this.strings);
 
@@ -42,250 +43,273 @@ class PosterRenderer {
     }
     scope.check();
     final parent = temporaryDirectory ?? await getTemporaryDirectory();
-    // A grace period lets native share recipients finish copying. Only our
-    // uniquely named, expired export directories are eligible for cleanup.
+    final directory = await _createDirectory(parent, scope);
+    final rows = _PosterRows(api, items, scope, onProgress);
+    final files = <PosterExportFile>[];
+    try {
+      for (var start = 0; start < items.length; start += itemsPerFile) {
+        scope.check();
+        files.add(
+          await _writeFile(directory, rows, title, start, itemsPerFile, format),
+        );
+      }
+      scope.check();
+      return PosterExportResult(directory, files, items.length, rows.missing);
+    } catch (_) {
+      try {
+        await directory.delete(recursive: true);
+      } on FileSystemException {
+        // Preserve the original error if the cache was already evicted.
+      }
+      rethrow;
+    }
+  }
+
+  Future<Directory> _createDirectory(
+    Directory parent,
+    RequestScope scope,
+  ) async {
+    const prefix = 'library-poster-';
+    // Allow a day from the latest share for recipients to finish copying.
     await for (final entry in parent.list(followLinks: false)) {
+      scope.check();
       if (entry is! Directory ||
           !entry.uri.pathSegments
               .where((part) => part.isNotEmpty)
               .last
-              .startsWith('library-poster-')) {
+              .startsWith(prefix)) {
         continue;
       }
       try {
-        final shared = File('${entry.path}/.shared');
-        final timestamp = await shared.exists()
-            ? await shared.stat()
+        final marker = File('${entry.path}/.shared');
+        final timestamp = await marker.exists()
+            ? await marker.stat()
             : await entry.stat();
         if (DateTime.now().difference(timestamp.modified) >
             const Duration(days: 1)) {
           await entry.delete(recursive: true);
         }
       } on FileSystemException {
-        /* OS cache eviction may race cleanup. */
+        // The OS can evict temporary files during cleanup.
       }
-      scope.check();
     }
-    final directory = await parent.createTemp('library-poster-');
-    final files = <PosterExportFile>[];
-    var missing = 0, completed = 0;
-    PosterImageWriter? writer;
-    try {
-      for (var start = 0; start < items.length; start += itemsPerFile) {
-        scope.check();
-        final end = math.min(start + itemsPerFile, items.length);
-        final height = heightForItems(end - start);
-        final index = files.length + 1;
-        final actualFormat = format.forHeight(height);
-        final file = File(
-          '${directory.path}/posters-${index.toString().padLeft(3, '0')}.${actualFormat.extension}',
-        );
-        final partial = '${file.path}.part';
-        final previews = <PosterExportPreview>[];
-        Future<Uint8List> strip(
-          int stripHeight,
-          void Function(Canvas) draw,
-        ) async {
-          final preview = File('${file.path}.preview-${previews.length}.png');
-          final bytes = await _strip(stripHeight, draw, preview);
-          previews.add(
-            PosterExportPreview(preview, 720, (stripHeight / 3).ceil()),
-          );
-          return bytes;
-        }
+    scope.check();
+    return parent.createTemp(prefix);
+  }
 
-        writer = await PosterImageWriter.open(
-          partial,
-          width,
-          height,
-          format: actualFormat,
-        );
-        await writer.add(
-          await strip(headerHeight, (canvas) {
-            _text(
-              canvas,
-              'JELLUME  /  ${strings.text('影视珍藏')}',
-              48,
-              35,
-              width: 2064,
-              size: 26,
-              color: const Color(0xffb1c8dc),
-            );
-            _text(canvas, title, 48, 80, width: 2064, size: 64, maxLines: 1);
-            _text(
-              canvas,
-              strings.text('共 {0} 部 · 第 {1}–{2} 部', [
-                items.length,
-                start + 1,
-                end,
-              ]),
-              48,
-              180,
-              width: 2064,
-              size: 30,
-              color: const Color(0xffb1c8dc),
-            );
-          }),
-        );
-        for (var row = start; row < end; row += 3) {
-          scope.check();
-          final rowItems = items.sublist(row, math.min(row + 3, end));
-          final covers = List<ui.Image?>.filled(rowItems.length, null);
-          try {
-            await Future.wait(
-              rowItems.asMap().entries.map((entry) async {
-                try {
-                  final bytes = await api.posterBytes(entry.value, scope);
-                  scope.check();
-                  if (bytes != null) {
-                    covers[entry.key] = await decodePoster(bytes, scope);
-                  }
-                } on ApiException catch (error) {
-                  if (error.status == 401 || error.status == 403) rethrow;
-                } catch (_) {
-                  scope.check();
-                }
-                scope.check();
-                if (covers[entry.key] == null) missing++;
-                onProgress(++completed, missing);
-              }),
-            );
-            final rgba = await strip(rowHeight, (canvas) {
-              for (var column = 0; column < rowItems.length; column++) {
-                final item = rowItems[column], cover = covers[column];
-                final x = (margin + column * (posterWidth + gap)).toDouble();
-                final rect = Rect.fromLTWH(
-                  x,
-                  0,
-                  posterWidth.toDouble(),
-                  posterHeight.toDouble(),
-                );
-                canvas.save();
-                canvas.clipRRect(
-                  RRect.fromRectAndRadius(rect, const Radius.circular(18)),
-                );
-                canvas.drawRect(rect, Paint()..color = const Color(0xff243342));
-                if (cover != null) {
-                  paintImage(
-                    canvas: canvas,
-                    rect: rect,
-                    image: cover,
-                    fit: BoxFit.cover,
-                    filterQuality: FilterQuality.high,
-                  );
-                } else {
-                  _text(
-                    canvas,
-                    strings.text('暂无海报'),
-                    x + 40,
-                    450,
-                    width: posterWidth - 80,
-                    size: 40,
-                    color: const Color(0xffb1c8dc),
-                  );
-                }
-                canvas.restore();
-                _text(
-                  canvas,
-                  item.localizedName(strings),
-                  x,
-                  posterHeight + 16,
-                  width: posterWidth.toDouble(),
-                  size: 34,
-                  maxLines: 2,
-                );
-                _text(
-                  canvas,
-                  '${row + column + 1}'.padLeft(3, '0') +
-                      (item.year > 0 ? '  /  ${item.year}' : ''),
-                  x,
-                  posterHeight + 103,
-                  width: posterWidth.toDouble(),
-                  size: 24,
-                  color: const Color(0xffb1c8dc),
-                );
-              }
-            });
-            scope.check();
-            await writer.add(rgba);
-          } finally {
-            for (final cover in covers) {
-              cover?.dispose();
-            }
-          }
-        }
-        await writer.add(
-          await strip(footerHeight, (canvas) {
-            _text(
-              canvas,
-              'JELLUME  ·  ${index.toString().padLeft(2, '0')} / ${(items.length / itemsPerFile).ceil().toString().padLeft(2, '0')}',
-              48,
-              30,
-              width: 2064,
-              size: 26,
-              color: const Color(0xffb1c8dc),
-            );
-          }),
-        );
-        scope.check();
-        await writer.finish();
-        writer = null;
-        await File(partial).rename(file.path);
-        files.add(
-          PosterExportFile(
-            file,
-            width,
-            height,
-            start + 1,
-            end,
-            previews: previews,
-            format: actualFormat,
-            bytes: await file.length(),
+  Future<PosterExportFile> _writeFile(
+    Directory directory,
+    _PosterRows rows,
+    String title,
+    int start,
+    int itemsPerFile,
+    PosterExportFormat format,
+  ) async {
+    final scope = rows.scope;
+    final total = rows.items.length;
+    final end = math.min(start + itemsPerFile, total);
+    final index = start ~/ itemsPerFile + 1;
+    final height = heightForItems(end - start);
+    final actualFormat = format.forHeight(height);
+    final file = File(
+      '${directory.path}/posters-${index.toString().padLeft(3, '0')}.${actualFormat.extension}',
+    );
+    final partial = File('${file.path}.part');
+    final previews = <PosterExportPreview>[];
+    final writer = await PosterImageWriter.open(
+      partial.path,
+      width,
+      height,
+      format: actualFormat,
+    );
+
+    Future<void> addStrip(int height, void Function(Canvas) draw) async {
+      scope.check();
+      final preview = PosterExportPreview(
+        File('${file.path}.preview-${previews.length}.png'),
+        width ~/ 3,
+        (height / 3).ceil(),
+      );
+      final rgba = await _strip(height, draw, preview);
+      scope.check();
+      await writer.add(rgba);
+      previews.add(preview);
+    }
+
+    try {
+      final range = strings.text('共 {0} 部 · 第 {1}–{2} 部', [
+        total,
+        start + 1,
+        end,
+      ]);
+      await addStrip(
+        headerHeight,
+        (canvas) => _drawHeader(canvas, title, range),
+      );
+      for (var row = start; row < end; row += 3) {
+        await rows.withCovers(
+          row,
+          end,
+          (covers) => addStrip(
+            rowHeight,
+            (canvas) => _drawRow(canvas, rows.items, row, covers),
           ),
         );
       }
+      await addStrip(
+        footerHeight,
+        (canvas) => _drawFooter(canvas, index, (total / itemsPerFile).ceil()),
+      );
       scope.check();
-      return PosterExportResult(directory, files, items.length, missing);
     } catch (_) {
-      await writer?.dispose();
-      await directory.delete(recursive: true);
+      await writer.dispose();
       rethrow;
     }
+    // finish() disposes the writer even if the encoder fails.
+    await writer.finish();
+    scope.check();
+    await partial.rename(file.path);
+    return PosterExportFile(
+      file,
+      width,
+      height,
+      start + 1,
+      end,
+      previews: previews,
+      format: actualFormat,
+      bytes: await file.length(),
+    );
+  }
+
+  void _drawHeader(Canvas canvas, String title, String range) {
+    final label = strings.text('影视珍藏');
+    _text(canvas, 'JELLUME  /  $label', 48, 35, size: 26);
+    _text(canvas, title, 48, 80, size: 64, color: _primary);
+    _text(canvas, range, 48, 180, size: 30);
+  }
+
+  void _drawFooter(Canvas canvas, int index, int count) {
+    final page = index.toString().padLeft(2, '0');
+    final total = count.toString().padLeft(2, '0');
+    _text(canvas, 'JELLUME  ·  $page / $total', 48, 30, size: 26);
+  }
+
+  void _drawRow(
+    Canvas canvas,
+    List<MediaItem> items,
+    int start,
+    List<ui.Image?> covers,
+  ) {
+    for (var column = 0; column < covers.length; column++) {
+      final item = items[start + column];
+      final x = (margin + column * (posterWidth + gap)).toDouble();
+      _drawCover(canvas, x, covers[column]);
+      _text(
+        canvas,
+        item.localizedName(strings),
+        x,
+        posterHeight + 16,
+        width: posterWidth.toDouble(),
+        size: 34,
+        maxLines: 2,
+        color: _primary,
+      );
+      final number = (start + column + 1).toString().padLeft(3, '0');
+      _text(
+        canvas,
+        item.year > 0 ? '$number  /  ${item.year}' : number,
+        x,
+        posterHeight + 103,
+        width: posterWidth.toDouble(),
+        size: 24,
+      );
+    }
+  }
+
+  void _drawCover(Canvas canvas, double x, ui.Image? cover) {
+    final rect = Rect.fromLTWH(
+      x,
+      0,
+      posterWidth.toDouble(),
+      posterHeight.toDouble(),
+    );
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(rect, const Radius.circular(18)));
+    canvas.drawRect(rect, Paint()..color = const Color(0xff243342));
+    if (cover != null) {
+      paintImage(
+        canvas: canvas,
+        rect: rect,
+        image: cover,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
+      );
+    } else {
+      _text(
+        canvas,
+        strings.text('暂无海报'),
+        x + 40,
+        450,
+        width: posterWidth - 80,
+        size: 40,
+      );
+    }
+    canvas.restore();
   }
 
   Future<Uint8List> _strip(
     int height,
     void Function(Canvas) draw,
-    File preview,
+    PosterExportPreview preview,
   ) async {
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.drawColor(background, BlendMode.src);
-    draw(canvas);
-    final picture = recorder.endRecording();
-    ui.Image? image;
-    ui.Image? thumbnail;
-    ui.Picture? thumbnailPicture;
+    final picture = _record((canvas) {
+      canvas.drawColor(background, BlendMode.src);
+      draw(canvas);
+    });
+    ui.Picture? thumbnail;
     try {
-      image = await picture.toImage(width, height);
-      final thumbnailRecorder = ui.PictureRecorder();
-      final thumbnailCanvas = Canvas(thumbnailRecorder)..scale(1 / 3);
-      thumbnailCanvas.drawPicture(picture);
-      thumbnailPicture = thumbnailRecorder.endRecording();
-      thumbnail = await thumbnailPicture.toImage(720, (height / 3).ceil());
-      final thumbnailBytes = await thumbnail.toByteData(
-        format: ui.ImageByteFormat.png,
+      thumbnail = _record((canvas) {
+        canvas.scale(1 / 3);
+        canvas.drawPicture(picture);
+      });
+      final png = await _pixels(
+        thumbnail,
+        preview.width,
+        preview.height,
+        ui.ImageByteFormat.png,
       );
-      if (thumbnailBytes == null) throw const FormatException('长图生成失败');
-      await preview.writeAsBytes(thumbnailBytes.buffer.asUint8List());
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (bytes == null) throw const FormatException('长图生成失败');
-      return bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+      await preview.file.writeAsBytes(png);
+      return await _pixels(picture, width, height, ui.ImageByteFormat.rawRgba);
     } finally {
-      image?.dispose();
       thumbnail?.dispose();
-      thumbnailPicture?.dispose();
       picture.dispose();
+    }
+  }
+
+  ui.Picture _record(void Function(Canvas) draw) {
+    final recorder = ui.PictureRecorder();
+    try {
+      draw(Canvas(recorder));
+    } catch (_) {
+      recorder.endRecording().dispose();
+      rethrow;
+    }
+    return recorder.endRecording();
+  }
+
+  Future<Uint8List> _pixels(
+    ui.Picture picture,
+    int width,
+    int height,
+    ui.ImageByteFormat format,
+  ) async {
+    final image = await picture.toImage(width, height);
+    try {
+      final bytes = await image.toByteData(format: format);
+      if (bytes == null) throw const FormatException('长图生成失败');
+      return Uint8List.sublistView(bytes);
+    } finally {
+      image.dispose();
     }
   }
 
@@ -294,10 +318,10 @@ class PosterRenderer {
     String text,
     double x,
     double y, {
-    required double width,
+    double width = 2064,
     required double size,
     int maxLines = 1,
-    Color color = const Color(0xfff4f7fa),
+    Color color = const Color(0xffb1c8dc),
   }) {
     final painter = TextPainter(
       text: TextSpan(
@@ -308,8 +332,61 @@ class PosterRenderer {
       maxLines: maxLines,
       ellipsis: '…',
       locale: strings.locale,
-    )..layout(maxWidth: width);
-    painter.paint(canvas, Offset(x, y));
-    painter.dispose();
+    );
+    try {
+      painter.layout(maxWidth: width);
+      painter.paint(canvas, Offset(x, y));
+    } finally {
+      painter.dispose();
+    }
+  }
+}
+
+class _PosterRows {
+  _PosterRows(this.api, this.items, this.scope, this.onProgress);
+
+  final MediaApi api;
+  final List<MediaItem> items;
+  final RequestScope scope;
+  final void Function(int completed, int missing) onProgress;
+  int completed = 0, missing = 0;
+
+  Future<void> withCovers(
+    int start,
+    int end,
+    Future<void> Function(List<ui.Image?>) render,
+  ) async {
+    scope.check();
+    final covers = List<ui.Image?>.filled(math.min(3, end - start), null);
+    Future<void> load(int column) async {
+      covers[column] = await _loadCover(items[start + column]);
+      scope.check();
+      if (covers[column] == null) missing++;
+      onProgress(++completed, missing);
+    }
+
+    try {
+      // Wait for every decode before disposing, including after a sibling fails.
+      await Future.wait(List.generate(covers.length, load));
+      scope.check();
+      await render(covers);
+    } finally {
+      for (final cover in covers) {
+        cover?.dispose();
+      }
+    }
+  }
+
+  Future<ui.Image?> _loadCover(MediaItem item) async {
+    try {
+      final bytes = await api.posterBytes(item, scope);
+      scope.check();
+      if (bytes != null) return await decodePoster(bytes, scope);
+    } on ApiException catch (error) {
+      if (error.status == 401 || error.status == 403) rethrow;
+    } catch (_) {
+      scope.check();
+    }
+    return null;
   }
 }

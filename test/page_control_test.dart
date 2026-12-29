@@ -1,5 +1,6 @@
 import 'dart:ui' show PointerDeviceKind, SemanticsAction, SemanticsActionEvent;
 
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -148,16 +149,21 @@ void main() {
     },
   );
 
-  testWidgets('RTL reverses tap, scrub, and keyboard direction', (
+  testWidgets('RTL taps and keys step, passing edge keys to the parent', (
     tester,
   ) async {
     var page = 1;
+    final forwarded = <LogicalKeyboardKey>[];
     await tester.pumpWidget(
       MaterialApp(
         home: Directionality(
           textDirection: TextDirection.rtl,
-          child: Scaffold(
-            body: Center(
+          child: Focus(
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent) forwarded.add(event.logicalKey);
+              return KeyEventResult.handled;
+            },
+            child: Center(
               child: StatefulBuilder(
                 builder: (context, setState) => CarouselPageControl(
                   count: 4,
@@ -188,17 +194,178 @@ void main() {
         ),
       ),
     );
+    expect(find.byType(BackdropFilter), findsNothing);
     focusNode.requestFocus();
     await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
     expect(page, 3);
+    expect(forwarded, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(forwarded, [LogicalKeyboardKey.arrowLeft]);
 
     // Press Home -> returns to page 0.
     await tester.sendKeyEvent(LogicalKeyboardKey.home);
     await tester.pumpAndSettle();
     expect(page, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(forwarded, [
+      LogicalKeyboardKey.arrowLeft,
+      LogicalKeyboardKey.arrowRight,
+    ]);
   });
+
+  testWidgets(
+    'RTL overflow distinguishes visible dots, touch steps and full-range scrubs',
+    (tester) async {
+      final events = <(int, bool)>[];
+      final interacting = <bool>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Center(
+              child: SizedBox(
+                width: 104,
+                child: CarouselPageControl(
+                  count: 11,
+                  currentPage: 5,
+                  onInteractionChanged: interacting.add,
+                  onPageSelected: (next, {required animated}) =>
+                      events.add((next, animated)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Five visible dots, from page index 7 on the left to 3 on the right.
+      final rect = tester.getRect(find.byType(CarouselPageControl));
+      final leftDot = rect.centerLeft + const Offset(20, 0);
+      await tester.tapAt(leftDot, kind: PointerDeviceKind.stylus);
+      await tester.tapAt(leftDot);
+      expect(events, [(7, true), (6, true)]);
+
+      final drag = await tester.startGesture(rect.center);
+      await drag.moveTo(leftDot);
+      await tester.pump();
+      expect(interacting.last, isTrue);
+      await drag.moveTo(rect.centerRight - const Offset(20, 0));
+      await drag.cancel();
+      await tester.pumpAndSettle();
+      expect(interacting.last, isFalse);
+      expect(events, [(7, true), (6, true), (9, false), (1, false)]);
+    },
+  );
+
+  testWidgets('long press gives one haptic even when the page stays put', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var clicks = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate' &&
+          call.arguments == 'HapticFeedbackType.selectionClick') {
+        clicks++;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final events = <(int, bool)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: CarouselPageControl(
+            count: 5,
+            currentPage: 2,
+            onPageSelected: (next, {required animated}) =>
+                events.add((next, animated)),
+          ),
+        ),
+      ),
+    );
+
+    final rect = tester.getRect(find.byType(CarouselPageControl));
+    final press = await tester.startGesture(rect.center);
+    await tester.pump(kLongPressTimeout);
+    expect(clicks, 1);
+    expect(events, isEmpty);
+
+    // The parent has not yet acknowledged the new page.
+    await press.moveTo(rect.centerRight);
+    await press.moveBy(const Offset(5, 0));
+    await press.up();
+    await tester.pumpAndSettle();
+    expect(clicks, 2);
+    expect(events, [(4, false)]);
+
+    await tester.longPressAt(rect.centerRight - const Offset(8, 0));
+    await tester.pumpAndSettle();
+    expect(clicks, 3);
+    expect(events, [(4, false), (4, false)]);
+  });
+
+  testWidgets(
+    'overflow dots follow fractional pages unless motion is disabled',
+    (tester) async {
+      final controller = PageController(initialPage: 4);
+      addTearDown(controller.dispose);
+      Widget carousel({required bool disableAnimations}) => MaterialApp(
+        home: Column(
+          children: [
+            SizedBox(
+              height: 100,
+              child: PageView(
+                controller: controller,
+                pageSnapping: false,
+                children: List.filled(11, const SizedBox.shrink()),
+              ),
+            ),
+            MediaQuery(
+              data: MediaQueryData(disableAnimations: disableAnimations),
+              child: SizedBox(
+                width: 104,
+                child: CarouselPageControl(
+                  count: 11,
+                  currentPage: 4,
+                  controller: controller,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      final dots = find.descendant(
+        of: find.byType(CarouselPageControl),
+        matching: find.byType(CustomPaint),
+      );
+      await tester.pumpWidget(carousel(disableAnimations: false));
+      controller.jumpTo(4.75 * controller.position.viewportDimension);
+      await tester.pump();
+      // Page 5 is 75% active, interpolating its diameter from 6 to 7.5.
+      expect(
+        dots,
+        paints
+          ..circle(x: 12)
+          ..circle(x: 28)
+          ..circle(x: 44, radius: 3.5625),
+      );
+
+      await tester.pumpWidget(carousel(disableAnimations: true));
+      expect(
+        dots,
+        paints
+          ..circle(x: 8)
+          ..circle(x: 24)
+          ..circle(x: 40, radius: 3.75),
+      );
+    },
+  );
 
   testWidgets(
     'handles narrow overflow widths cleanly and supports VoiceOver actions',
@@ -280,10 +447,8 @@ void main() {
         MaterialApp(
           theme: createAppTheme(const Color(0xff0a84ff), Brightness.dark),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              highContrast: true,
-              disableAnimations: true,
-            ),
+            data: MediaQuery.of(context)
+                .copyWith(highContrast: true, disableAnimations: true),
             child: child!,
           ),
           home: Scaffold(
@@ -303,6 +468,34 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('minimal style keeps the 44pt tap target without scrubbing', (
+    tester,
+  ) async {
+    final events = <(int, bool)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: CarouselPageControl(
+            count: 2,
+            currentPage: 0,
+            backgroundStyle: PageControlBackgroundStyle.minimal,
+            onPageSelected: (next, {required animated}) =>
+                events.add((next, animated)),
+          ),
+        ),
+      ),
+    );
+    final control = find.byType(CarouselPageControl);
+    final rect = tester.getRect(control);
+    expect(rect.width, 44);
+    await tester.drag(control, const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(events, isEmpty);
+    await tester.tapAt(rect.centerRight - const Offset(1, 0));
+    await tester.pumpAndSettle();
+    expect(events, [(1, true)]);
+  });
 
   testWidgets('minimal TV mode stays non-focusable and non-interactive', (
     tester,
@@ -327,7 +520,17 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byType(CarouselPageControl));
+    final control = find.byType(CarouselPageControl);
+    expect(
+      find.descendant(of: control, matching: find.byType(Focus)),
+      findsNothing,
+    );
+    final data = tester
+        .getSemantics(find.bySemanticsLabel('Tab 1 of 4'))
+        .getSemanticsData();
+    expect(data.hasAction(SemanticsAction.increase), isFalse);
+    expect(data.hasAction(SemanticsAction.decrease), isFalse);
+    await tester.tap(control);
     await tester.pumpAndSettle();
     expect(tapped, isFalse);
     expect(find.byType(BackdropFilter), findsNothing);

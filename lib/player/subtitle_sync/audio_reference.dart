@@ -25,17 +25,13 @@ Future<List<(int, int)>> audioReference(
   final track = session.audioTrackId;
   final server = session.server;
   bool current() {
-    final active = session.app.active;
     return !session.closed &&
         session.ready &&
         !session.transcode &&
         session.mediaGeneration == generation &&
         identical(session.source, source) &&
         session.audioTrackId == track &&
-        active?.id == server.id &&
-        active?.address == server.address &&
-        active?.userId == server.userId &&
-        active?.token == server.token;
+        server.sameLogin(session.app.active);
   }
 
   if (!current()) return [];

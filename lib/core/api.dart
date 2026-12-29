@@ -10,6 +10,7 @@ import '../l10n/strings.dart';
 import 'models.dart';
 import 'network_policy.dart';
 import 'network_proxy.dart';
+import 'subtitle_discovery.dart';
 import 'subtitles.dart';
 
 import 'http_transport.dart';
@@ -70,6 +71,12 @@ Uri parseStoredAddress(String value) {
   return uri;
 }
 
+final _embyMount = RegExp(r'/(emby|mediabrowser)$', caseSensitive: false);
+final _embyRoutePrefix = RegExp(
+  r'^/(emby|mediabrowser)(?=/|$)',
+  caseSensitive: false,
+);
+
 Uri normalizeAddress(
   String value, {
   String? newProtocol,
@@ -105,8 +112,7 @@ Uri _normalizePath(Uri uri, String? newProtocol, bool stripWebPath) {
         )
       : uri.path;
   path = path.replaceAll(RegExp(r'/+$'), '');
-  if (newProtocol == 'emby' &&
-      !RegExp(r'/(emby|mediabrowser)$', caseSensitive: false).hasMatch(path)) {
+  if (newProtocol == 'emby' && !_embyMount.hasMatch(path)) {
     path += '/emby';
   }
   return uri.replace(path: path);
@@ -699,59 +705,19 @@ class MediaApi {
     );
   }
 
-  static final _remoteUrl = RegExp(r'^https?://', caseSensitive: false);
-
   bool isRemoteOrStrmJellyfinSource(Json source) =>
       server.protocol == 'jellyfin' &&
       (source['IsRemote'] == true ||
-          _remoteUrl.hasMatch(string(source['Path'])) ||
-          string(source['Path']).toLowerCase().endsWith('.strm'));
+          isRemoteOrStrmPath(string(source['Path'])));
 
-  // Jellyfin can replace a STRM path with its remote playback URL. A URL
-  // cannot identify the directory containing the original sidecar files.
+  // Jellyfin can replace a STRM path with its remote playback URL. Only the
+  // original version may use the item's directory to match sidecar files.
   String subtitleMatchingPath(String itemId, Json source, String itemPath) {
     final path = string(source['Path']);
-    if (!isRemoteOrStrmJellyfinSource(source)) return path;
-    if (!_remoteUrl.hasMatch(path) && path.toLowerCase().endsWith('.strm')) {
+    if (!isRemoteOrStrmJellyfinSource(source) || isLocalStrmPath(path)) {
       return path;
     }
-    // Alternate versions may have different filenames and directories.
-    if (source['Id'] == itemId &&
-        !_remoteUrl.hasMatch(itemPath) &&
-        itemPath.toLowerCase().endsWith('.strm')) {
-      return itemPath;
-    }
-    // Missing paths defer to the server's association, unless disabled.
-    return '';
-  }
-
-  // A sidecar's filesystem path is not a relative HTTP route. In particular,
-  // Uri.parse treats the host of a Windows UNC path as a URI authority.
-  String _subtitleDelivery(Json stream) {
-    final value = string(stream['DeliveryUrl']);
-    if (value.isEmpty ||
-        server.protocol != 'jellyfin' ||
-        stream['IsExternal'] != true ||
-        _remoteUrl.hasMatch(value)) {
-      return value;
-    }
-    if (value.startsWith('\\') ||
-        RegExp(r'^(?:[a-z]:[/\\]|(?:smb|file):)', caseSensitive: false)
-            .hasMatch(value)) {
-      return '';
-    }
-    final path = string(stream['Path']);
-    if (path.isEmpty || _remoteUrl.hasMatch(path)) return value;
-    final local = Uri.tryParse(path);
-    final delivery = Uri.tryParse(value);
-    if (local != null &&
-        delivery != null &&
-        !delivery.hasQuery &&
-        delivery.path == local.path &&
-        (!delivery.hasAuthority || delivery.authority == local.authority)) {
-      return '';
-    }
-    return value;
+    return source['Id'] == itemId && isLocalStrmPath(itemPath) ? itemPath : '';
   }
 
   List<ServerSubtitle> serverSubtitles(
@@ -763,66 +729,35 @@ class MediaApi {
     bool extractEmbedded = false,
     Set<String>? supportedFormats,
   }) {
-    const formats = {
-      'subrip': 'srt',
-      'srt': 'srt',
-      'webvtt': 'vtt',
-      'vtt': 'vtt',
-      'ass': 'ass',
-      'ssa': 'ssa',
-      'mov_text': 'srt',
-    };
     final videoPath = subtitleMatchingPath(itemId, source, itemPath);
+    final sourceId = string(source['Id']);
     final result = <ServerSubtitle>[];
     for (final stream in objects(source['MediaStreams'])) {
-      final delivery = _subtitleDelivery(stream);
-      final isExternal = stream['IsExternal'];
-      if (stream['Type'] != 'Subtitle' ||
-          (isExternal == false && !includeEmbedded) ||
-          (isExternal != true &&
-              delivery.isEmpty &&
-              !(extractEmbedded && isExternal == false)) ||
-          (isExternal == true &&
-              !matchesExternalSubtitleRule(
-                videoPath,
-                string(stream['Path']),
-                rule,
-              ))) {
+      if (stream['Type'] != 'Subtitle') continue;
+      final track = SubtitleStream(stream);
+      if (!track.matches(
+        videoPath,
+        rule,
+        includeEmbedded: includeEmbedded,
+        extractEmbedded: extractEmbedded,
+        supportedFormats: supportedFormats,
+      )) {
         continue;
       }
-      final rawIndex = stream['Index'];
-      final index = rawIndex is int && rawIndex >= 0 ? rawIndex : null;
-      final format = formats[string(stream['Codec']).toLowerCase()];
-      if (supportedFormats != null && !supportedFormats.contains(format)) {
-        continue;
-      }
-      final sourceId = string(source['Id']);
-      if (delivery.isEmpty &&
-          (index == null || format == null || sourceId.isEmpty)) {
-        continue;
-      }
-      final address = delivery.isNotEmpty
-          ? delivery
-          : '/Videos/${Uri.encodeComponent(itemId)}/${Uri.encodeComponent(sourceId)}/Subtitles/$index/0/Stream.$format';
-      final Uri subtitle;
+      final address = track.address(
+        itemId,
+        sourceId,
+        jellyfin: server.protocol == 'jellyfin',
+      );
+      if (address == null) continue;
+      final Uri uri;
       try {
-        subtitle = resolveMedia(address, authenticate: false);
+        uri = resolveMedia(address, authenticate: false);
       } on FormatException {
         // A rejected external track must not prevent video playback.
         continue;
       }
-      result.add(
-        ServerSubtitle(
-          index: index,
-          isExternal: isExternal is bool ? isExternal : null,
-          title: string(
-            stream['DisplayTitle'],
-            string(stream['Title'], string(stream['Language'])),
-          ),
-          language: string(stream['Language']),
-          uri: subtitle,
-        ),
-      );
+      result.add(track.toServerSubtitle(uri));
     }
     return result;
   }
@@ -843,31 +778,28 @@ class MediaApi {
     );
   }
 
+  // Keep the raw query when applying a proxy prefix. HLS and subtitle URLs
+  // can contain signed escapes and repeated parameters.
+  Uri _mediaLocation(String input) {
+    final parsed = Uri.parse(input);
+    final root = base;
+    if (parsed.hasScheme || input.startsWith('//')) {
+      return root.resolve(input);
+    }
+    if (root.path.isNotEmpty &&
+        (parsed.path == root.path || parsed.path.startsWith('${root.path}/'))) {
+      return root.replace(path: parsed.path, query: parsed.query);
+    }
+    final path = _embyMount.hasMatch(root.path)
+        ? parsed.path.replaceFirst(_embyRoutePrefix, '')
+        : parsed.path;
+    return url(path).replace(query: parsed.query);
+  }
+
   /// Only same-server URLs may receive this server's token. External URLs retain
   /// their own query and are never granted our account credentials.
   Uri resolveMedia(String input, {bool authenticate = true}) {
-    final parsed = Uri.parse(input);
-    Uri resolved;
-    if (parsed.hasScheme || input.startsWith('//')) {
-      resolved = base.resolve(input);
-    } else if (base.path.isNotEmpty &&
-        (parsed.path == base.path || parsed.path.startsWith('${base.path}/'))) {
-      resolved = base.replace(path: parsed.path, query: parsed.query);
-    } else {
-      var path = parsed.path;
-      if (RegExp(
-        r'/(emby|mediabrowser)$',
-        caseSensitive: false,
-      ).hasMatch(base.path)) {
-        path = path.replaceFirst(
-          RegExp(r'^/(emby|mediabrowser)(?=/|$)', caseSensitive: false),
-          '',
-        );
-      }
-      // HLS URLs can contain signed escapes or repeated codec options. Keep
-      // the server's original query when adding our reverse-proxy prefix.
-      resolved = url(path).replace(query: parsed.query);
-    }
+    final resolved = _mediaLocation(input);
     if (!['http', 'https'].contains(resolved.scheme) ||
         resolved.host.isEmpty ||
         resolved.userInfo.isNotEmpty) {
@@ -882,7 +814,7 @@ class MediaApi {
               ['api_key', 'apikey', 'x-emby-token'].contains(k.toLowerCase()),
         )) {
       final token = Uri.encodeQueryComponent(server.token);
-      resolved = resolved.replace(
+      return resolved.replace(
         query:
             '${resolved.query.isEmpty ? '' : '${resolved.query}&'}api_key=$token',
       );

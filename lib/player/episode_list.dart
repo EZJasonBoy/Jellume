@@ -87,7 +87,7 @@ class _PlaybackEpisodeListState extends State<PlaybackEpisodeList> {
       (s) => (s.active, s.cardSettingsRevision),
     )!;
     final queue = widget.queue;
-    if (app.active != queue.api.server) {
+    if (!queue.api.server.sameLogin(app.active)) {
       return ListTile(title: Text(context.tr('请先连接服务器')));
     }
     return ListenableBuilder(

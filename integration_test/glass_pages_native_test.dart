@@ -135,17 +135,49 @@ void main() {
     );
     await capture('home-resume');
     final tabBar = find.byType(liquid.GlassTabBar);
-    expect(tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex, 0);
+    final navigation = tester.widget<liquid.GlassTabBar>(tabBar);
+    expect(navigation.selectedIndex, 0);
     final bar = tester.getRect(tabBar);
-    expect(
-      tester.getBottomLeft(find.text('Continue fixture')).dy,
-      lessThan(bar.top),
-    );
-    final gesture = await tester.startGesture(
-      Offset(bar.left + bar.width * .1, bar.center.dy),
-    );
+    final vertical = navigation.followsVerticalBar &&
+        liquid.GlassVerticalBar.maybeOf(tester.element(tabBar)) != null;
+    // The vertical strip only paints icons. The bottom bar paints each
+    // label twice, once under the lens. Use the actual slot in either case.
+    Rect tabSlot(String label) {
+      final target = find.descendant(
+        of: tabBar,
+        matching: vertical ? find.bySemanticsLabel(label) : find.text(label),
+      );
+      return tester.getRect(target.last);
+    }
+
+    Future<void> selectTab(String label, AppModule module) async {
+      await tester.tapAt(tabSlot(label).center);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex,
+        module.index,
+      );
+    }
+
+    final title = tester.getRect(find.text('Continue fixture'));
+    final view = tester.view;
+    double safeBottom() =>
+        (view.physicalSize.height - view.viewPadding.bottom) /
+        view.devicePixelRatio;
+    if (vertical) {
+      final strip = tabSlot('首页').expandToInclude(tabSlot('设置'));
+      expect(
+        title.right < strip.left || title.left > strip.right,
+        isTrue,
+        reason: 'title $title, side controls $strip',
+      );
+      expect(title.bottom, lessThan(safeBottom()));
+    } else {
+      expect(title.bottom, lessThan(bar.top));
+    }
+    final gesture = await tester.startGesture(tabSlot('首页').center);
     await tester.pump(const Duration(milliseconds: 150));
-    await gesture.moveTo(Offset(bar.center.dx, bar.center.dy));
+    await gesture.moveTo(tabSlot('搜索').center);
     await capture('navigation-drag-dark');
     await gesture.up();
     await tester.pumpAndSettle();
@@ -181,7 +213,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(DetailPage), findsNothing);
     expect(tester.widget<liquid.GlassTabBar>(tabBar).selectedIndex, 2);
-    await tester.tap(find.text('记录').last);
+    await selectTab('记录', AppModule.history);
     await capture('history');
     final seriesHistory = find.widgetWithText(MediaCard, '合成剧集');
     final movieHistory = find.widgetWithText(MediaCard, '合成电影');
@@ -238,18 +270,13 @@ void main() {
     await tester.tap(historyBack);
     await tester.pumpAndSettle();
     expect(seriesHistory, findsOneWidget);
-    await tester.tap(find.text('服务器').last);
-    await tester.pumpAndSettle();
+    await selectTab('服务器', AppModule.servers);
     await tester.tap(find.byTooltip('添加服务器'));
     await capture('server-form');
     expect(find.byType(ServerForm), findsOneWidget);
-    final view = tester.view;
     expect(
       tester.getBottomLeft(find.text('连接服务器')).dy,
-      lessThan(
-        (view.physicalSize.height - view.viewPadding.bottom) /
-            view.devicePixelRatio,
-      ),
+      lessThan(safeBottom()),
     );
     await tester.tap(find.text('Emby'));
     await tester.pumpAndSettle();
@@ -263,7 +290,11 @@ void main() {
     );
     await tester.tap(find.text('连接服务器'));
     await tester.pumpAndSettle();
-    expect(find.text('请输入有效的服务器地址'), findsOneWidget);
+    expect(
+      find.text('请输入有效的 HTTP 或 HTTPS 服务器地址，不含账号、参数或片段'),
+      findsOneWidget,
+    );
+    expect(find.text('请输入用户名'), findsOneWidget);
     navigator.pop();
     await tester.pumpAndSettle();
     expect(find.byType(ServerForm), findsNothing);
@@ -275,7 +306,7 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(app.servers.single.id, fixtureServer.id);
-    await tester.tap(find.text('设置').last);
+    await selectTab('设置', AppModule.settings);
     await capture('settings');
     await tester.tap(find.text('字幕').first);
     await tester.pumpAndSettle();

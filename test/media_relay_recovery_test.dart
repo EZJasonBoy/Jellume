@@ -13,9 +13,11 @@ void main() {
   late MediaRelay relay;
   late Uri url;
   final ranges = <String?>[];
+  final inspected = <int>[];
 
   setUp(() async {
     ranges.clear();
+    inspected.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final address = 'http://127.0.0.1:${server.port}';
     final api = MediaApi(
@@ -30,15 +32,210 @@ void main() {
         token: 'test-token',
       ),
     );
-    relay = MediaRelay.local(api, Uri.parse('$address/stream'), {
-      'Container': 'mkv',
-    }, rangeIdleTimeout: const Duration(milliseconds: 150));
+    relay = MediaRelay.local(
+      api,
+      Uri.parse('$address/stream'),
+      {'Container': 'mkv'},
+      rangeIdleTimeout: const Duration(milliseconds: 150),
+      inspectRange: (_) => inspected.addAll,
+    );
     url = await relay.open();
   });
   tearDown(() async {
     relay.close();
     await server.close(force: true);
   });
+
+  // Honor each requested range, then close the socket after one fragment.
+  void serveFragments(
+    List<String> fragments, {
+    Completer<void>? stallRetry,
+    bool redirect = false,
+    String? retryEncoding,
+  }) {
+    final size = fragments.join().length;
+    var start = 0;
+    server.listen((req) async {
+      if (redirect && req.uri.path == '/stream') {
+        await req.response.redirect(Uri.parse('/cdn/${ranges.length}'));
+        return;
+      }
+      final fragment = fragments[ranges.length];
+      final range = req.headers.value('range')!;
+      ranges.add(range);
+      expect(range, startsWith('bytes=$start-'));
+      final end = int.tryParse(range.split('-').last) ?? size - 1;
+      final out = req.response;
+      out.statusCode = 206;
+      out.headers.contentType = ContentType.binary;
+      out.headers.set('content-range', 'bytes $start-$end/$size');
+      if (ranges.length > 1 && retryEncoding != null) {
+        out.headers.set('content-encoding', retryEncoding);
+      }
+      out.contentLength = end - start + 1;
+      start += fragment.length;
+      if (start == end + 1) {
+        out.add(fragment.codeUnits);
+        await out.close();
+        return;
+      }
+      final socket = await out.detachSocket();
+      socket.add(fragment.codeUnits);
+      await socket.flush();
+      if (ranges.length == 2 && stallRetry != null) {
+        addTearDown(socket.destroy);
+        stallRetry.complete();
+        return;
+      }
+      socket.destroy();
+    });
+  }
+
+  Future<int> responseStatus() => http
+      .get(url, headers: {'range': 'bytes=0-'})
+      .then((r) => r.statusCode)
+      .onError<http.ClientException>((_, _) => -1);
+
+  const media = '0123456789abcdef';
+  const hls = '#EXTM3U\nfile.ts\n';
+  for (final (name, forwarded, blocked) in [
+    ('HLS', [media], [hls]),
+    ('short HLS', [media], ['#EXTM3U']),
+    ('HLS after a short first response', <String>[], ['abc', hls]),
+    (
+      'HLS split at the initial disconnect',
+      <String>[],
+      ['#EXT', 'M3U\nfile.ts\n'],
+    ),
+    ('HLS split across retries', [media], ['#EXT', 'M3U\nfile.ts\n']),
+    ('HLS replacing an unfinished XML prolog', <String>[], ['<!-- ', hls]),
+    (
+      'HLS containing a comment terminator',
+      <String>[],
+      ['<!-- ', '#EXTM3U\n# -->\nfile.ts'],
+    ),
+    ('HLS after the bounded retry', [media, 'x' * (512 * 1024)], [hls]),
+    ('DASH', [media], ['<MPD/>']),
+    ('DASH replacing an unfinished comment', <String>[], ['<!-- ', '<MPD/>']),
+    (
+      'DASH with its own comment',
+      <String>[],
+      ['<!-- ', '<MPD><!-- note --><Period/></MPD>'],
+    ),
+    (
+      'DASH prolog at the previous probe limit',
+      [' ' * 500],
+      ['<!--note--><MPD/>'],
+    ),
+    ('DASH root after a comment', <String>[], ['<!-- ', '<MPD/> --><MPD/>']),
+    (
+      'DASH split across retries',
+      [media],
+      ['<?xml version="1.0"?>\n<!-- comment', ' --><?p x?><MPD/>'],
+    ),
+  ]) {
+    test(
+      'a matching binary continuation rejects $name before forwarding',
+      () async {
+        serveFragments([...forwarded, ...blocked]);
+        final status = await responseStatus();
+        // A failed response may discard buffered output. Check the bytes
+        // delivered to the range observer before HTTP buffering as well.
+        expect(status, anyOf(502, -1));
+        expect(inspected, forwarded.join().codeUnits);
+        expect(relay.firstRead.isCompleted, forwarded.isNotEmpty);
+        expect(ranges, hasLength(forwarded.length + blocked.length));
+      },
+    );
+  }
+
+  test('a redirected retry still checks the new response for HLS', () async {
+    serveFragments(['#EXT', hls], redirect: true);
+    expect(await responseStatus(), anyOf(502, -1));
+    expect(inspected, isEmpty);
+    expect(ranges, ['bytes=0-', 'bytes=4-19']);
+  });
+
+  test('an encoded retry cannot be spliced into an identity range', () async {
+    serveFragments([media, 'abc'], retryEncoding: 'br');
+    expect(await responseStatus(), anyOf(502, -1));
+    expect(inspected, media.codeUnits);
+    expect(ranges, ['bytes=0-', 'bytes=16-18']);
+  });
+
+  test('a retry accepts a mixed-case identity coding', () async {
+    serveFragments([media, 'abc'], retryEncoding: 'Identity');
+    final result = await http.get(url, headers: {'range': 'bytes=0-'});
+    expect(result.statusCode, 206);
+    expect(result.bodyBytes, '${media}abc'.codeUnits);
+    expect(inspected, result.bodyBytes);
+    expect(ranges, ['bytes=0-', 'bytes=16-18']);
+  });
+
+  test('the final short chunk survives a missing HTTP terminator', () async {
+    server.listen((request) async {
+      ranges.add(request.headers.value('range'));
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      socket.write(
+        'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\n'
+        'Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n',
+      );
+      await socket.flush();
+      socket.destroy();
+    });
+    final result = await http.get(url, headers: {'range': 'bytes=0-'});
+    expect(result.bodyBytes, 'data'.codeUnits);
+    expect(inspected, result.bodyBytes);
+    expect(ranges, ['bytes=0-']);
+  });
+
+  for (final (name, fragments) in [
+    ('comment', ['<!-- ', '<MPD/> --><tt/>']),
+    ('split comment', ['<?xml version="1.0"?><!-- ', '<MP', 'D/> --><tt/>']),
+    ('processing instruction', ['<?viewer ', '<MPD/>?><tt/>']),
+  ]) {
+    test('a resumed TTML $name keeps its literal DASH example', () async {
+      serveFragments(fragments);
+      final result = await http.get(url, headers: {'range': 'bytes=0-'});
+      expect(result.statusCode, 206);
+      expect(result.bodyBytes, fragments.join().codeUnits);
+      expect(inspected, result.bodyBytes);
+      expect(ranges, hasLength(fragments.length));
+    });
+  }
+
+  for (final stall in [false, true]) {
+    test(
+      'a short retry keeps its bytes after a ${stall ? 'timeout' : 'disconnect'}',
+      () async {
+        serveFragments([
+          media,
+          'ab',
+          'cde',
+        ], stallRetry: stall ? Completer<void>() : null);
+        final result = await http.get(url, headers: {'range': 'bytes=0-'});
+        expect(result.statusCode, 206);
+        expect(result.bodyBytes, '${media}abcde'.codeUnits);
+        expect(ranges, ['bytes=0-', 'bytes=16-20', 'bytes=18-20']);
+      },
+    );
+  }
+
+  test(
+    'closing during a partial retry prefix prevents another request',
+    () async {
+      final stalled = Completer<void>();
+      serveFragments([media, '#EXT', 'M3U\nfile.ts\n'], stallRetry: stalled);
+      final status = responseStatus();
+      await stalled.future.timeout(const Duration(seconds: 2));
+      // Give the relay time to buffer the prefix before the idle timeout.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      relay.close();
+      expect(await status.timeout(const Duration(seconds: 2)), isNot(206));
+      expect(ranges, ['bytes=0-', 'bytes=16-31']);
+      expect(inspected, media.codeUnits);
+    },
+  );
 
   test(
     'refreshes the redirect and resumes exactly after delivered bytes',

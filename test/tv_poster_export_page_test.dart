@@ -86,6 +86,14 @@ void main() {
     final save = Completer<bool>();
     MethodCall? saveCall;
     final messenger = tester.binding.defaultBinaryMessenger;
+    const share = MethodChannel('dev.fluttercommunity.plus/share');
+    final shareResponse = Completer<String>();
+    MethodCall? shareCall;
+    messenger.setMockMethodCallHandler(share, (call) {
+      shareCall = call;
+      return shareResponse.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(share, null));
     messenger.setMockMethodCallHandler(channel, (call) async {
       saveCall = call;
       return save.future;
@@ -147,18 +155,38 @@ void main() {
     expect(find.text('PNG'), findsOneWidget);
     await press(down);
     expect(focused(row('拆分方式')), isTrue);
+    await press(select);
+    final keyboard = tester.widget<TvKeyboardTarget>(
+      find.byType(TvKeyboardTarget),
+    );
+    await press(select);
     await press(down);
     await press(down);
     expect(focused(find.widgetWithText(FilledButton, '开始导出')), isTrue);
     await press(select);
-    expect(focused(find.widgetWithText(OutlinedButton, '分享全部')), isTrue);
+    final shareAll = find.widgetWithText(OutlinedButton, '分享全部');
+    expect(focused(shareAll), isTrue);
     expect(find.byType(Image), findsOneWidget);
+    await press(select);
+    expect(shareCall?.method, 'share');
+    expect(shareCall?.arguments['paths'], [file.path]);
+    expect(tester.widget<TextButton>(row('保存图片')).onPressed, isNull);
+    shareResponse.completeError(PlatformException(code: 'share_failed'));
+    await tester.pumpAndSettle();
+    expect(focused(shareAll), isTrue);
+    expect(find.text('无法打开分享，请尝试保存图片'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     await press(down);
     if (focused(row('分享'))) await press(LogicalKeyboardKey.arrowRight);
     expect(focused(row('保存图片')), isTrue);
-    await press(select);
+    await tester.sendKeyEvent(select, platform: 'android');
+    keyboard.controller.text = '99';
+    keyboard.onSubmitted!('99');
+    await tester.pumpAndSettle();
     expect(saveCall?.method, 'save');
     expect(saveCall?.arguments['path'], file.path);
+    expect(keyboard.controller.text, '18');
     save.complete(true);
     await tester.pumpAndSettle();
     expect(focused(row('保存图片')), isTrue);

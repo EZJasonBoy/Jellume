@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,16 +29,16 @@ void main() {
       final app = AppState(prefs);
       await app.load();
       final originalServers = [...app.servers];
-      final originalSettings = {...app.settings};
-      final originalActive = app.activeId;
-      addTearDown(() async {
-        await app.saveServers(originalServers);
-        app.settings = originalSettings;
-        await prefs.setString('settings', jsonEncode(originalSettings));
-        if (originalActive != null) {
-          await prefs.setString('activeServer', originalActive);
-        }
-      });
+      addTearDown(app.dispose);
+      // Teardowns run in reverse order and still run if unmounting fails.
+      for (final key in ['settings', 'activeServer']) {
+        final saved = prefs.getString(key);
+        addTearDown(
+          () => saved == null ? prefs.remove(key) : prefs.setString(key, saved),
+        );
+      }
+      addTearDown(() => app.saveServers(originalServers));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       // Test-only in-memory starting view. Native login and token persistence still
       // use the production HTTP and Keychain implementations; original data is restored.
       app.servers = [];
@@ -45,6 +46,13 @@ void main() {
       app.settings = {...AppState.defaults, 'language': 'zh-Hans'};
       await http.get(Uri.parse('http://127.0.0.1:5277/fixture/reset'));
       await tester.pumpWidget(JellumeApp(app: app));
+      Future<List<Map<String, dynamic>>> events() async {
+        final response = await http.get(
+          Uri.parse('http://127.0.0.1:5277/fixture/events'),
+        );
+        return (jsonDecode(response.body) as List).cast<Map<String, dynamic>>();
+      }
+
       Future<void> frames([int count = 6]) async {
         for (var i = 0; i < count; i++) {
           await tester.pump(const Duration(milliseconds: 200));
@@ -146,13 +154,7 @@ void main() {
         await tester.drag(grid, const Offset(0, -650));
         await frames(3);
       }
-      final eventsBefore =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      final eventsBefore = await events();
       expect(
         eventsBefore.where((e) => e['params']?['StartIndex'] == '36'),
         isNotEmpty,
@@ -169,9 +171,16 @@ void main() {
       );
       await frames(10);
       await waitFor(find.byType(DetailPage));
+      final playedId = tester
+          .widget<DetailPage>(find.byType(DetailPage))
+          .initial
+          .id;
       await capture('05-detail-native');
       final heroImage = find
-          .descendant(of: find.byType(FlexibleSpaceBar), matching: find.byType(Artwork))
+          .descendant(
+            of: find.byType(FlexibleSpaceBar),
+            matching: find.byType(Artwork),
+          )
           .first;
       final heroBounds = tester.getRect(heroImage);
       final backBounds = tester.getRect(find.byType(GlassBackButton));
@@ -190,7 +199,10 @@ void main() {
       final detailScroll = Scrollable.of(tester.element(title)).position;
       detailScroll.jumpTo(heroBounds.height / 3);
       await capture('detail-hero-mid-scroll');
-      expect(tester.getRect(heroImage).bottom, closeTo(tester.getTopLeft(title).dy - 8, 1));
+      expect(
+        tester.getRect(heroImage).bottom,
+        closeTo(tester.getTopLeft(title).dy - 8, 1),
+      );
       detailScroll.jumpTo(heroBounds.height + 100);
       await capture('detail-floating-back');
       expect(tester.getRect(find.byType(GlassBackButton)), backBounds);
@@ -260,40 +272,25 @@ void main() {
         true,
       );
       await capture('08-resume-updated');
-      final events =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
-      expect(events.where((e) => e['kind'] == 'media'), isNotEmpty);
-      for (
-        var i = 0;
-        i < 30 && !events.any((e) => e['path'] == '/Sessions/Playing/Stopped');
-        i++
-      ) {
+      bool matchesPlayback(Map<String, dynamic> event, String path) =>
+          event['path'] == path &&
+          event['itemId'] == playedId &&
+          event['playSessionId'] == 'session-$playedId';
+      bool stopped(Map<String, dynamic> event) =>
+          matchesPlayback(event, '/Sessions/Playing/Stopped') &&
+          (event['position'] as num? ?? 0) > 0;
+
+      var finalEvents = await events();
+      for (var i = 0; i < 30 && !finalEvents.any(stopped); i++) {
         await frames(2);
+        finalEvents = await events();
       }
-      final finalEvents =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      expect(finalEvents.where((e) => e['kind'] == 'media'), isNotEmpty);
       expect(
-        finalEvents.where((e) => e['path'] == '/Sessions/Playing'),
+        finalEvents.where((e) => matchesPlayback(e, '/Sessions/Playing')),
         isNotEmpty,
       );
-      expect(
-        finalEvents.where(
-          (e) =>
-              e['path'] == '/Sessions/Playing/Stopped' &&
-              (e['position'] as num? ?? 0) > 0,
-        ),
-        isNotEmpty,
-      );
+      expect(finalEvents.where(stopped), isNotEmpty);
       // "View all" must request the complete collection rather than repackage
       // the twelve preview cards already loaded by the detail page.
       await tester.scrollUntilVisible(
@@ -340,13 +337,7 @@ void main() {
         await frames(2);
       }
       expect(find.text('远方的故事 74'), findsWidgets);
-      final collectionEvents =
-          jsonDecode(
-                (await http.get(
-                  Uri.parse('http://127.0.0.1:5277/fixture/events'),
-                )).body,
-              )
-              as List;
+      final collectionEvents = await events();
       expect(
         collectionEvents.where(
           (e) =>
