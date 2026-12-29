@@ -1,0 +1,74 @@
+name: Build external player APK
+
+on:
+  push:
+    branches: [feat/external-player-dv]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-external-player-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Analyze, test and build installable APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+        with:
+          android: 'true'
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test
+      # The release build type needs a signing config, and an unsigned APK
+      # cannot be installed. Generate a throwaway keystore on the runner so
+      # the release APK is installable. Its signature differs from the
+      # official build, so it cannot be installed over the official app;
+      # back up settings, uninstall the official app, then install this one.
+      # Each run uses a fresh key, so a later build also cannot be installed
+      # over an earlier build from this workflow.
+      - name: Generate a throwaway release signing key
+        run: |
+          password="$(openssl rand -hex 24)"
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/external-player.jks" \
+            -alias external-player \
+            -keyalg RSA -keysize 2048 -validity 3650 \
+            -storepass "$password" -keypass "$password" \
+            -dname "CN=Jellume external player, O=local, C=CN"
+          cat > android/key.properties <<PROPS
+          storeFile=$RUNNER_TEMP/external-player.jks
+          storePassword=$password
+          keyAlias=external-player
+          keyPassword=$password
+          PROPS
+      - name: Build arm64 and armv7 release APKs
+        run: |
+          flutter build apk --release --flavor direct \
+            --target-platform android-arm64,android-arm --split-per-abi
+          version="$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' pubspec.yaml)"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-direct-arm64-v8a-release.apk \
+            "dist/Jellume-${version}-direct-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-direct-armeabi-v7a-release.apk \
+            "dist/Jellume-${version}-direct-armv7.apk"
+          python3 tool/verify_android_release.py --flavor direct \
+            --abi arm64-v8a --apk "dist/Jellume-${version}-direct-arm64.apk"
+          python3 tool/verify_android_release.py --flavor direct \
+            --abi armeabi-v7a --apk "dist/Jellume-${version}-direct-armv7.apk"
+          ls -la dist
+          sha256sum dist/*.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: jellume-external-player-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
