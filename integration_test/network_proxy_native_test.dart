@@ -172,6 +172,9 @@ void main() {
         app: app,
         server: server,
         appleTv: isAppleTv,
+        androidTvDisplay: television && !isAppleTv
+            ? const Size(1920, 1080)
+            : null,
         videoConfiguration: const bool.fromEnvironment('HEADLESS_VIDEO_TEST')
             ? const VideoControllerConfiguration(vo: 'null')
             : null,

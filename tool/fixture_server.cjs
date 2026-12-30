@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '../.tmp/fixture');
 const events = [];
 const userData = new Map();
 let control = {delayViews:0,delayItems:0};
+let mediaOutage;
 const runtime = id => id === control.missingRuntimeFor ? undefined : 600000000;
 const source = id => ({Id:`source-${id}`,Name:'H.264 · 720P 测试版本',Container:'mp4',RunTimeTicks:runtime(id),SupportsDirectPlay:true,SupportsDirectStream:true,
   MediaStreams:[{Index:0,Type:'Video',Codec:'h264',Width:1280,Height:720,RealFrameRate:24},{Index:1,Type:'Audio',Codec:'aac',Language:'eng',DisplayTitle:'English · AAC'}]});
@@ -65,15 +66,23 @@ const server = http.createServer(async(req,res)=>{
     const embedded = route === '/Videos/subtitle-test/stream';
     const file=path.join(root,embedded ? 'embedded-subtitle.mkv' : route === '/Videos/sync-audio/stream' ? 'sync-audio.mp4' : 'sample.mp4');const size=fs.statSync(file).size;const match=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);const start=match?Number(match[1]):0,end=match&&match[2]?Math.min(Number(match[2]),size-1):size-1;
     events.push({kind:'media',range:!!match});res.writeHead(match?206:200,{'Content-Type':embedded ? 'video/x-matroska' : 'video/mp4','Accept-Ranges':'bytes','Content-Length':end-start+1,...(match?{'Content-Range':`bytes ${start}-${end}/${size}`}:{})});
-    // Hold one continuous GET after roughly three seconds of the 60s sample.
-    // Keep the original length and Range so the player must exhaust its cache.
-    const boundary = Math.floor(size / 20);
+    // Exhaust the initial buffer. All Range retries are subject to the same
+    // outage and resume at the same deadline as the original connection.
+    const boundary = Math.floor(size / 16);
     const stall = Math.min(10000, Math.max(0, Number(control.stallMediaMs)));
-    if (stall && req.method === 'GET' && start < boundary && end >= boundary) {
+    if (stall && req.method === 'GET' && end >= boundary) {
+      const state = control;
+      const resume = (from) => {
+        if (mediaOutage?.state !== state || mediaOutage.route !== route) {
+          mediaOutage = {state, route, until: Date.now() + stall};
+        }
+        setTimeout(() => {
+          if (!res.destroyed) fs.createReadStream(file, {start: from, end}).pipe(res);
+        }, Math.max(0, mediaOutage.until - Date.now()));
+      };
+      if (start >= boundary) return resume(start);
       const first = fs.createReadStream(file, {start, end: boundary - 1});
-      first.once('end', () => setTimeout(() => {
-        if (!res.destroyed) fs.createReadStream(file, {start: boundary, end}).pipe(res);
-      }, stall));
+      first.once('end', () => resume(boundary));
       return first.pipe(res, {end: false});
     }
     return fs.createReadStream(file,{start,end}).pipe(res);

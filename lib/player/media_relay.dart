@@ -1,18 +1,25 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
+import '../core/client_identity.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
+import '../core/network_proxy.dart';
 import '../core/strm_playback.dart';
 import 'hls_routes.dart';
 import 'matroska_dolby_vision.dart';
+import 'matroska_pgs.dart';
 import 'media_connection.dart';
 import 'relay_metrics.dart';
 import 'strm_relay.dart';
 import 'tv_disk_cache.dart';
+
+part 'android_tv_relay.dart';
 
 typedef MediaRangeObserver = void Function(List<int>)? Function(int offset);
 
@@ -23,7 +30,37 @@ class MediaRelay {
   MediaConnection? _cacheReader;
   final HlsRoutes? _hls;
   final _SamplingBudget? _sampling;
-  final RelayMetrics? metrics;
+  final RelayMetrics? _metrics;
+  RelayStats? get metrics => _worker?.sample ?? _metrics;
+
+  _TvRelayWorker? _worker;
+  void Function()? _publish;
+  bool get _inTvWorker => _publish != null;
+  TvRelayDemand _demand = TvRelayDemand.normal;
+
+  /// One dedicated worker owns the sockets and media bytes for a TV original.
+  /// The main isolate retains only the controller and presentation state.
+  Future<Uri> openForAndroidTv({MatroskaPgs? captions}) {
+    if (_server != null ||
+        _worker != null ||
+        _closed ||
+        _cache != null ||
+        _hls != null ||
+        _sampling != null ||
+        !_followRedirects ||
+        _inspectRange != null) {
+      throw StateError('Expected a new local original relay');
+    }
+    _validate();
+    final worker = _worker = _TvRelayWorker(this, captions);
+    return worker.open();
+  }
+
+  void setDemand(TvRelayDemand value) => _worker?.setDemand(value);
+
+  Future<void> syncDolbyVision() async {
+    await _worker?.syncDolbyVision();
+  }
 
   MediaRelay.sampling(
     MediaApi api,
@@ -153,7 +190,7 @@ class MediaRelay {
     this._rangeIdleTimeout,
     this._sampling, {
     bool hls = false,
-    this.metrics,
+    this._metrics,
     StrmPlayback? strm,
     this._inspectRange,
     MatroskaDolbyVision? dolbyVision,
@@ -180,7 +217,7 @@ class MediaRelay {
       ? '/$_path/master.m3u8'
       : '/$_path/video.${RegExp(r'^[a-z0-9]{1,5}$').hasMatch(extension) ? extension : 'bin'}';
 
-  Future<Uri> open() async {
+  void _validate() {
     _strm?.checkAvailable();
     if (!{'http', 'https'}.contains(source.scheme) ||
         source.host.isEmpty ||
@@ -191,6 +228,10 @@ class MediaRelay {
     if (!isAllowedHttpHost(_bindAddress.address) || !isAllowedHttpHost(_peer)) {
       throw const FormatException(httpPolicyMessage);
     }
+  }
+
+  Future<Uri> open() async {
+    _validate();
     final server = await HttpServer.bind(_bindAddress, 0);
     if (_closed) {
       await server.close(force: true);
@@ -226,7 +267,7 @@ class MediaRelay {
     }
     if (_traceRequests) onDiagnostic?.call('relay-request $diagnostic');
     if (_clients.length >= 8) {
-      metrics?.busy();
+      _metrics?.busy();
       incoming.response.statusCode = HttpStatus.serviceUnavailable;
       return null;
     }
@@ -236,7 +277,7 @@ class MediaRelay {
       incoming,
       child?.uri,
       playlist: playlist,
-      timing: metrics?.begin(
+      timing: _metrics?.begin(
         get: incoming.method == 'GET',
         playlist: playlist,
         hls: _hls != null,
@@ -307,6 +348,7 @@ class MediaRelay {
       request?.client.close();
       request?.timing?.finish();
       _clients.remove(request?.client);
+      _publish?.call();
     }
   }
 
@@ -535,6 +577,10 @@ class MediaRelay {
     bool disconnected() => _closed || request.out.connectionInfo == null;
     var retries = 0;
     var requestStop = stop;
+    final lastTakeover = Stopwatch();
+    // Reset only after a substantial uninterrupted read. A successful
+    // 512 KiB refresh by itself must not create an infinite retry loop.
+    const stableBytes = 4 * 1024 * 1024;
     while (true) {
       if (!matchesMediaRange(
         response,
@@ -545,6 +591,68 @@ class MediaRelay {
       )) {
         throw const FormatException('Invalid media continuation');
       }
+      // A fresh bounded Range can recover a stuck connection. Keep the
+      // original alive until the replacement has actually delivered data.
+      final read = request.timing;
+      Timer? watchdog;
+      MediaConnection? alternate;
+      MediaResponse? replacement;
+      if (_inTvWorker && read != null && requestStop == stop) {
+        bool waiting() {
+          // A recently successful alternate is evidence of per-connection
+          // stalls. Avoid draining two more seconds on each occurrence.
+          final repeated =
+              lastTakeover.isRunning &&
+              lastTakeover.elapsed < const Duration(seconds: 20);
+          final idle = repeated
+              ? const Duration(milliseconds: 750)
+              : _demand == TvRelayDemand.critical
+              ? const Duration(milliseconds: 1250)
+              : const Duration(seconds: 2);
+          return _demand != TvRelayDemand.normal &&
+              !disconnected() &&
+              read.idleAfterInput(idle);
+        }
+
+        watchdog = Timer.periodic(const Duration(milliseconds: 250), (
+          timer,
+        ) async {
+          if (!waiting() ||
+              _clients.length >= 8 ||
+              probe.pending != 0 ||
+              (retries != 0 && probe.received < stableBytes)) {
+            return;
+          }
+          final start = cursor + probe.received;
+          if (start >= stop) return;
+          timer.cancel();
+          final other = alternate = MediaConnection();
+          final elapsed = Stopwatch()..start();
+          final candidate = await _tryContinuation(
+            request,
+            other,
+            start,
+            _refreshEnd(start, stop),
+            total,
+            etag,
+          );
+          // Both connections may have waited for the same outage. Give a
+          // slow refresh one short grace period so a resumed continuous GET
+          // can keep its buffered bytes and avoid another round trip.
+          if (candidate != null &&
+              alternate != null &&
+              elapsed.elapsedMilliseconds >= 250) {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+          if (candidate != null &&
+              alternate != null &&
+              waiting() &&
+              start == cursor + probe.received) {
+            replacement = candidate;
+            request.client.reset();
+          }
+        });
+      }
       try {
         await for (final chunk in probe.check(
           response.timeout(_rangeIdleTimeout),
@@ -552,12 +660,24 @@ class MediaRelay {
           allowInterruptedEnd: () =>
               requestStop == stop && _current(request) && !disconnected(),
         )) {
+          if (alternate != null) {
+            alternate?.close();
+            alternate = null;
+            replacement = null;
+          }
           yield chunk;
         }
       } catch (error) {
         if (!isRangeInterruption(error)) rethrow;
-        if (_current(request) && !disconnected()) request.timing?.failed(error);
+        if (_current(request) && !disconnected() && replacement == null) {
+          read?.failed(error);
+        }
+      } finally {
+        watchdog?.cancel();
+        alternate?.close();
+        alternate = null;
       }
+      if (_inTvWorker && probe.received >= stableBytes) retries = 0;
       cursor += probe.received;
       if (cursor == stop && probe.pending == 0) return;
       if (disconnected()) return;
@@ -568,7 +688,15 @@ class MediaRelay {
         request.timing?.retry();
         // Refresh the signed URL with a small bounded read, then return to
         // continuous streaming so healthy playback needs no extra requests.
-        requestStop = cursor + (stop - cursor).clamp(0, 512 * 1024);
+        requestStop = _refreshEnd(cursor, stop);
+        if (replacement case final bytes?) {
+          lastTakeover
+            ..reset()
+            ..start();
+          read?.input(requestStop - cursor);
+          response = bytes;
+          continue;
+        }
       } else {
         requestStop = stop;
       }
@@ -591,12 +719,59 @@ class MediaRelay {
     }
   }
 
+  static int _refreshEnd(int cursor, int stop) =>
+      cursor + (stop - cursor).clamp(0, 512 * 1024);
+
+  Future<MediaResponse?> _tryContinuation(
+    _RelayRequest request,
+    MediaConnection connection,
+    int start,
+    int stop,
+    int total,
+    String? etag,
+  ) async {
+    _clients.add(connection);
+    try {
+      final candidate = await _openMedia(
+        request,
+        'bytes=$start-${stop - 1}',
+        cacheClient: connection,
+        speculative: true,
+      );
+      if (!matchesMediaRange(candidate, start, total, stop: stop, etag: etag)) {
+        return null;
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in rejectNestedPlaylist(
+        candidate.timeout(_rangeIdleTimeout),
+      )) {
+        if (bytes.length + chunk.length > stop - start) return null;
+        bytes.add(chunk);
+      }
+      if (bytes.length != stop - start) return null;
+      // The normal reader checks the prefix again together with any pending
+      // bytes, and applies subtitle and Dolby processing exactly once.
+      return MediaResponse(
+        candidate.raw,
+        candidate.uri,
+        Stream.value(bytes.takeBytes()),
+      );
+    } catch (_) {
+      // An unavailable alternate must never interrupt a working socket.
+      return null;
+    } finally {
+      connection.close();
+      _clients.remove(connection);
+    }
+  }
+
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _maxRedirects = 5;
   Future<MediaResponse> _openMedia(
     _RelayRequest request,
     String? requestedRange, {
     MediaConnection? cacheClient,
+    bool speculative = false,
   }) async {
     final connection = cacheClient ?? request.client;
     final method = request.incoming.method;
@@ -607,15 +782,17 @@ class MediaRelay {
       direct ?? request.child ?? api.mediaResourceTarget(source),
       range,
       direct: direct != null,
-      timing: request.timing,
+      timing: speculative ? null : request.timing,
     );
     final response =
         await (_strm?.open(connection, method, range, fetch) ?? fetch(null));
     if (!_current(request) || cacheClient?.closed == true) {
       throw const Cancelled();
     }
+    if (speculative) return response;
     _transportError = null;
     _httpStatus = response.statusCode;
+    _publish?.call();
     return response;
   }
 
@@ -645,7 +822,7 @@ class MediaRelay {
               target.origin == api.base.origin)) {
         checkHttpPolicy(target, approvedServer: api.approvedHttpServer);
       }
-      timing?.connecting(range != null);
+      timing?.connecting(range != null, requestedRange: range);
       final request = await client.openUrl(method, target);
       timing?.connected();
       request.followRedirects = false;
@@ -666,6 +843,11 @@ class MediaRelay {
       timing?.headers(
         response.statusCode,
         range: range != null,
+        tail:
+            response.statusCode == 206 &&
+            _smallTail(
+              response.headers[HttpHeaders.contentRangeHeader]?.firstOrNull,
+            ),
         contentType:
             response.headers[HttpHeaders.contentTypeHeader]?.firstOrNull,
       );
@@ -719,7 +901,8 @@ class MediaRelay {
 
   void close() {
     _closed = true;
-    metrics?.close();
+    _worker?.close();
+    _metrics?.close();
     _dolby?.onInvalid = null;
     unawaited(_cache?.close());
     for (final client in _clients) {
@@ -755,6 +938,24 @@ typedef _RequestedRange = ({String start, int? end});
 
 final _rangePattern = RegExp(r'^bytes=(\d+)-(\d*)$');
 final _contentRangePattern = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$');
+
+// A small response might be a server-imposed chunk size in the middle of
+// a file. Only mark it as a tail read if the declared range reaches EOF.
+bool _smallTail(String? header) {
+  if (header == null) return false;
+  final match = _contentRangePattern.firstMatch(header);
+  if (match == null) return false;
+  final start = int.tryParse(match[1]!);
+  final end = int.tryParse(match[2]!);
+  final size = int.tryParse(match[3]!);
+  return start != null &&
+      end != null &&
+      size != null &&
+      start > 0 &&
+      start <= end &&
+      end == size - 1 &&
+      size - start <= 1048576;
+}
 
 _RequestedRange? _parseRange(String? header) {
   if (header == null) return null;

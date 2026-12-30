@@ -829,6 +829,11 @@ const messageCatalog = <String, List<String>>{
     '原畫優先直連片源，啟播失敗時改由 Emby 轉送。直連時片源服務可見你的 IP 位址。',
     'オリジナル画質では配信元に直接接続し、再生を開始できない場合は Emby を経由します。直接接続すると配信元に IP アドレスが伝わります。',
   ],
+  'Emby 支持中转远程原片时优先通过服务器播放，否则尝试直链。直连时片源服务可见你的 IP 地址。': [
+    'Prefer Emby when the server can relay the remote original. Otherwise try the direct link. The source can see your IP address on a direct connection.',
+    'Emby 支援轉送遠端原片時優先透過伺服器播放，否則嘗試直連。直連時片源服務可見你的 IP 位址。',
+    'リモートのオリジナル動画を Emby が中継できる場合はサーバー経由で再生し、それ以外の場合は直接接続を試します。直接接続すると配信元に IP アドレスが伝わります。',
+  ],
   '始终通过 Emby 播放原画，适合仅服务器能访问的片源。': [
     'Always play original quality through Emby. Use this when only the server can reach the source.',
     '一律透過 Emby 播放原畫，適合僅伺服器能存取的片源。',

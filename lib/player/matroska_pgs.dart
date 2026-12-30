@@ -5,6 +5,62 @@ import 'dart:typed_data';
 import 'matroska_ebml.dart';
 import 'pgs_packets.dart';
 
+/// Only subtitle data and timestamps cross the TV worker boundary. Video
+/// blocks are skipped in the parser and never copied to the UI isolate.
+sealed class PgsUpdate {
+  int get bytes => 0;
+  void apply(MatroskaPgs target);
+}
+
+final class _TrackFound extends PgsUpdate {
+  _TrackFound(this.id, this.compressed);
+  final int id;
+  final bool compressed;
+  @override
+  void apply(MatroskaPgs target) {
+    if (target._failed) return;
+    if (compressed) target._compressed.add(id);
+    target._tracks.putIfAbsent(id, SplayTreeMap.new);
+  }
+}
+
+final class _Cue extends PgsUpdate {
+  _Cue(this.id, this.time, this.data);
+  final int id, time;
+  final Uint8List data;
+  @override
+  int get bytes => data.length;
+  @override
+  void apply(MatroskaPgs target) {
+    if (target.supports(id)) target._store(id, time, data);
+  }
+}
+
+final class _CueEnd extends PgsUpdate {
+  _CueEnd(this.id, this.start, this.end);
+  final int id, start, end;
+  @override
+  void apply(MatroskaPgs target) {
+    target._tracks[id]?[start]?.endMs = end;
+  }
+}
+
+final class _Seek extends PgsUpdate {
+  _Seek(this.time);
+  final int time;
+  @override
+  void apply(MatroskaPgs target) {
+    if (target._failed) return;
+    if (target._seeks.length >= 2048) target._seeks.clear();
+    target._seeks[time] = null;
+  }
+}
+
+final class _Failed extends PgsUpdate {
+  @override
+  void apply(MatroskaPgs target) => target.fail();
+}
+
 /// Retains compressed PGS display sets only. Each HTTP range has its own EBML
 /// cursor because mpv can fetch the index while the first GET is still open.
 class MatroskaPgs {
@@ -17,6 +73,17 @@ class MatroskaPgs {
   bool _failed = false;
   int? selected;
   void Function()? onChange;
+  void Function(PgsUpdate)? forward;
+
+  void _update(PgsUpdate update) {
+    update.apply(this);
+    forward?.call(update);
+  }
+
+  void _end(int id, PgsPacket packet, int end) {
+    packet.endMs = end;
+    forward?.call(_CueEnd(id, packet.startMs, end));
+  }
 
   bool supports(int id) => !_failed && _tracks.containsKey(id);
 
@@ -40,6 +107,7 @@ class MatroskaPgs {
   void dispose() {
     _failed = true;
     onChange = null;
+    forward = null;
     _tracks.clear();
     _compressed.clear();
     _history.clear();
@@ -47,9 +115,11 @@ class MatroskaPgs {
     _bytes = 0;
   }
 
-  void _fail() {
+  void fail() {
     final notify = onChange;
+    final send = forward;
     dispose();
+    send?.call(_Failed());
     notify?.call();
   }
 
@@ -62,6 +132,7 @@ class MatroskaPgs {
       data,
       compressed: _compressed.contains(id),
     );
+    forward?.call(_Cue(id, ms, data));
     _history.add((id, ms));
     _bytes += data.length;
     while (_bytes > 8 * 1024 * 1024 || _history.length > 2048) {
@@ -84,7 +155,7 @@ class _MkvRange {
   int _used = 0, _tag = 0, _remaining = 0;
   int? _clusterTime;
   Uint8List? _data;
-  PgsPacket? _group;
+  (int, PgsPacket)? _group;
   int? _duration;
   bool _done = false;
 
@@ -178,7 +249,7 @@ class _MkvRange {
           // not hide it. Never infer continuity across separate HTTP reads.
           final previous = _owner._tracks[id]![_lastCue[id]];
           if (previous != null && previous.startMs < time) {
-            previous.endMs ??= time;
+            if (previous.endMs == null) _owner._end(id, previous, time);
           }
           _lastCue[id] = time;
           final packet = _owner._store(
@@ -187,8 +258,10 @@ class _MkvRange {
             Uint8List.sublistView(data, n + 3),
           );
           if (_tag == 0xa1) {
-            _group = packet;
-            if (_duration != null) packet.endMs = packet.startMs + _duration!;
+            _group = (id, packet);
+            if (_duration != null) {
+              _owner._end(id, packet, packet.startMs + _duration!);
+            }
           }
         } else if (_tag == 0xae) {
           _track(data);
@@ -201,15 +274,15 @@ class _MkvRange {
           if (_tag == 0xe7) {
             _clusterTime = value;
             if (!_fromStart && _firstCluster) {
-              final seeks = _owner._seeks;
-              if (seeks.length >= 2048) seeks.clear();
-              seeks[_ms(value)] = null;
+              _owner._update(_Seek(_ms(value)));
             }
             _firstCluster = false;
           }
           if (_tag == 0x9b && value > 0) {
             _duration = _ms(value);
-            if (_group != null) _group!.endMs = _group!.startMs + _duration!;
+            if (_group case (final id, final packet)) {
+              _owner._end(id, packet, packet.startMs + _duration!);
+            }
           }
         }
       }
@@ -217,7 +290,7 @@ class _MkvRange {
       // An index probe may start midway through an element. Never let a
       // subtitle parsing error cancel the downstream video response.
       _done = true;
-      if (_fromStart || !_first) _owner._fail();
+      if (_fromStart || !_first) _owner.fail();
     }
   }
 
@@ -237,11 +310,8 @@ class _MkvRange {
       if (id == 0x23314f || id == 0x537f) return;
     }
     if (!pgs || number == null || _owner._tracks.length >= 64) return;
-    if (encodings != null) {
-      if (!_zlibFrames(encodings)) return;
-      _owner._compressed.add(number);
-    }
-    _owner._tracks.putIfAbsent(number, SplayTreeMap.new);
+    if (encodings != null && !_zlibFrames(encodings)) return;
+    _owner._update(_TrackFound(number, encodings != null));
   }
 }
 

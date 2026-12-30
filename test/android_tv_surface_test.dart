@@ -9,7 +9,7 @@ import 'package:jellume/player/android_tv_surface.dart';
 
 const _ui = Size(1920, 1080);
 const _uhd = Size(3840, 2160);
-const _plan = (size: _uhd, matroska: true, prebuffer: false);
+const _plan = (size: _uhd, matroska: true);
 
 Json _source([Json extra = const {}]) => {
   'Container': 'MKV,webm',
@@ -36,7 +36,6 @@ void main() {
       expect(tvSurfacePlan(_source({'Codec': codec}), _ui), (
         size: _uhd,
         matroska: true,
-        prebuffer: codec == 'av1' || codec == 'av01',
       ));
     }
     expect(
@@ -44,6 +43,12 @@ void main() {
       const Size(3840, 1600),
     );
     expect(tvSurfacePlan(_source(), _uhd), isNull);
+    expect(tvVideoSize(_source(), _uhd), _uhd);
+    expect(
+      tvVideoSize(_source({'Width': 1280, 'Height': 720}), _ui),
+      const Size(1280, 720),
+    );
+    expect(tvVideoSize(_source({'Rotation': 90}), _ui), isNull);
     expect(tvSurfacePlan(_source(), Size.infinite), isNull);
     expect(tvSurfacePlan(_source(), Size.zero), isNull);
     for (final source in [
@@ -172,17 +177,21 @@ void main() {
     expect(surface.active, isFalse);
   });
 
-  test('AV1 initial buffering is reset when changing to HEVC', () async {
-    final plan = tvSurfacePlan(_source({'Codec': 'av1'}), _ui);
-    final ready = surface.prepare(plan, scope);
-    final lease = surface.attach(21);
-    await ready;
-    expect(calls.last, 'cache-pause-initial=yes');
-    await surface.prepare(_plan, scope);
-    expect(calls.last, 'cache-pause-initial=no');
-    await surface.close();
-    await lease;
-  });
+  test(
+    'switching AV1 to HEVC leaves buffering to the playback session',
+    () async {
+      final ready = surface.prepare(
+        tvSurfacePlan(_source({'Codec': 'av1'}), _ui),
+        scope,
+      );
+      final lease = surface.attach(21);
+      await ready;
+      await surface.prepare(_plan, scope);
+      await surface.close();
+      await lease;
+      expect(calls.where((c) => c.startsWith('cache-')), isEmpty);
+    },
+  );
 
   test(
     'each JNI reference stays live until its own video is detached',
@@ -256,18 +265,13 @@ void main() {
       final lease = surface.attach(42);
       await ready;
       final first = surface.pgs!;
-      await surface.prepare((
-        size: _uhd,
-        matroska: false,
-        prebuffer: false,
-      ), scope);
+      await surface.prepare((size: _uhd, matroska: false), scope);
       expect(first.range(0), isNull);
       expect(surface.pgs, isNull);
       expect(surface.attached, isTrue);
       await surface.prepare((
         size: const Size(3840, 1600),
         matroska: true,
-        prebuffer: false,
       ), scope);
       await lease;
       expect(surface.active, isFalse);

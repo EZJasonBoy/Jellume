@@ -1,6 +1,14 @@
 part of 'session.dart';
 
 extension _MobilePlayback on PlaybackSession {
+  bool _tvOriginal(Json media) =>
+      _tvBuffer != null &&
+      AndroidTvBuffer.applies(
+        media,
+        transcode: transcode,
+        audio: item.data['MediaType'] == 'Audio',
+      );
+
   Future<void> _scheduleMobileOpen(
     int? maxBitrate,
     String? sourceId,
@@ -125,6 +133,7 @@ extension _MobilePlayback on PlaybackSession {
         _diagnostic.stack = stack;
         _cacheSpeedMonitor.reset();
         error = _originalRelay?.strmError ?? e;
+        _startLog?.dispose(failed: true);
         loading = false;
         _notifyPlaybackChanged();
       }
@@ -139,6 +148,7 @@ extension _MobilePlayback on PlaybackSession {
     _decoderLogs = null;
     _errorTimer?.cancel();
     _reporter?.pauseTimer();
+    await _tvBuffer?.retire();
     _cacheSpeedMonitor.reset();
     final previous = reportBody();
     final started = ready, encoded = transcode;
@@ -226,7 +236,7 @@ extension _MobilePlayback on PlaybackSession {
   ) async {
     final candidates = objects(result['MediaSources']);
     final selected = _findPlaybackSource(candidates, selectedId);
-    if (app.reports != null) {
+    if (app.reports != null || _startLog != null) {
       _diagnostic.negotiationResponse(result, selectedId);
     }
     final sessionId = string(result['PlaySessionId']);
@@ -264,25 +274,49 @@ extension _MobilePlayback on PlaybackSession {
     if (!current()) return null;
     timing.enter(PlaybackPhase.cache);
     if (!await _configureCache(generation)) return null;
+    if (_tvBuffer case final buffer?) {
+      final enabled = _tvOriginal(selected);
+      _diagnostic.initialPrebuffer = enabled;
+      int? seconds;
+      if (enabled) {
+        final fields = (_probe?._environment ?? _tvEnvironment)?.fields;
+        seconds = AndroidTvBuffer.aheadSeconds(
+          selected,
+          _cacheLease!.plan,
+          fields ?? const {},
+        );
+      }
+      await buffer.configure(seconds);
+      if (!current()) return null;
+    }
     timing.enter(PlaybackPhase.subtitles);
     await _subtitleVisibility.prepare();
     if (!current()) return null;
-    _cacheSpeedMonitor.start();
+    if (!_tvOriginal(selected)) _cacheSpeedMonitor.start();
     // Pin the track before loadfile. If mpv already ended the previous
     // item after the decoder failure, setting aid on that item is too late.
     if (audioChoice != null) {
       await player.setAudioTrack(AudioTrack(audioChoice, null, null));
       if (!current()) return null;
     }
-    if (_tvSurface case final surface?) {
+    if (_tvOriginal(selected) || _tvSurface != null) {
       timing.enter(PlaybackPhase.surface);
-      final plan = transcode
+      final plan = transcode || _tvSurface == null
           ? null
           : tvSurfacePlan(selected, androidTvDisplay!);
       _diagnostic.surfaceRequested = plan != null;
-      _diagnostic.initialPrebuffer = plan?.prebuffer;
-      await surface.prepare(plan, scope);
+      await _tvSurface?.prepare(plan, scope);
       if (!current()) return null;
+      final output = _video?.player;
+      if (_tvOriginal(selected) &&
+          _tvSurface?.active != true &&
+          output is AndroidTvVideoOutput) {
+        final size = plan?.size ?? tvVideoSize(selected, androidTvDisplay!);
+        if (size != null) {
+          await output.prepareTexture(size);
+          if (!current()) return null;
+        }
+      }
     }
     final dolby =
         androidTvDisplay != null &&
@@ -329,7 +363,9 @@ extension _MobilePlayback on PlaybackSession {
         _mobileHardwareEnabled && !(_softwareRetry && audioChoice != null)
         ? DecoderMode.hardwareRequested
         : DecoderMode.software;
-    if (app.reports != null && !_observingDecoder && _mobileHardwareEnabled) {
+    if ((app.reports != null || _startLog != null) &&
+        !_observingDecoder &&
+        _mobileHardwareEnabled) {
       try {
         await backend.observeProperty('hwdec-current', (mode) async {
           if (closed ||
@@ -546,6 +582,8 @@ extension _MobilePlayback on PlaybackSession {
       if (subtitleCurrent()) selectedServerSubtitle = null;
       if (retry.dolby case final change?) {
         dolby!.select(change);
+        await _originalRelay?.syncDolbyVision();
+        if (!current()) return;
         error = null;
       } else if (retry == VideoRetry.texture) {
         await surface!.useTexture(TextureReason.decoderRetry);
@@ -555,6 +593,8 @@ extension _MobilePlayback on PlaybackSession {
       if (!current()) return;
       // Reuse the existing relay or HLS session. The server must not see a
       // second negotiation, a bitrate change or duplicate start reports.
+      await _tvBuffer?.restart();
+      if (!current()) return;
       _timing.openingPlayer();
       await reopenVideo(
         player,

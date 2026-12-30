@@ -79,6 +79,7 @@ extension _PlaybackOpening on PlaybackSession {
         play: appleTvPlayer!.playbackRequested,
       );
     }
+    _startLog?.dispose();
     _probe?.dispose();
     _leavePlayback();
     _generation++;
@@ -93,6 +94,28 @@ extension _PlaybackOpening on PlaybackSession {
 
   Future<void> _queueOpen(int generation, Future<void> Function() start) {
     if (closed || generation != _generation) return Future.value();
+    _startLog?.dispose();
+    if (_tvBuffer != null && _sameAccount && player.platform is NativePlayer) {
+      final native = player.platform as NativePlayer;
+      // Query the device in parallel with PlaybackInfo. The optional report
+      // probe already makes this call when available.
+      if (app.reports == null) {
+        final timing = _timing;
+        final device = _tvEnvironment = AndroidPlaybackEnvironment();
+        unawaited(device.refresh(() => timing.now));
+      }
+      _startLog = AndroidTvStartLog(
+        _diagnostic,
+        state: () => (
+          playing: player.state.playing,
+          buffering: player.state.buffering,
+          surface: _tvSurface?.attached == true,
+          startupTargetMs: _tvBuffer!.startupTargetMs,
+          kibPerSecond: cacheSpeed.value ~/ 1024,
+        ),
+        read: (name) => native.getProperty(name, waitForInitialization: false),
+      )..start();
+    }
     _probe?.dispose();
     if (app.reports != null && _sameAccount) {
       _probe = _PlaybackProbe(this, generation)..start();
@@ -193,7 +216,10 @@ extension _PlaybackOpening on PlaybackSession {
   // The decoder receives only loopback URLs, including nested HLS playlists.
   Media _playbackMedia(Uri url, Duration start) => Media(
     url.toString(),
-    start: start,
+    // A zero start option forces a second seek after reading Matroska cues.
+    start: start == Duration.zero && _tvOriginal(source ?? const {})
+        ? null
+        : start,
     httpHeaders: transcode ? {'User-Agent': app.api(server).userAgent} : null,
   );
 
