@@ -13,12 +13,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/eater-altria/Jellume/releases/latest"><strong>Download Android APK</strong></a> ·
-  <a href="https://testflight.apple.com/join/mhN9Z3Xh">Join TestFlight</a>
+  <a href="https://apps.apple.com/app/id6826261856"><strong>App Store</strong></a> ·
+  <a href="https://play.google.com/store/apps/details?id=app.altriayu.jellume.play"><strong>Google Play</strong></a> ·
+  <a href="https://github.com/eater-altria/Jellume/releases/latest"><strong>Download Android APK</strong></a>
 </p>
 
 <p align="center">
-  For the Google Play beta, <a href="https://groups.google.com/g/jellume-test">join the testing group</a> first, then <a href="https://play.google.com/apps/testing/app.altriayu.jellume.play">get the beta on Google Play</a>.
+  <a href="https://testflight.apple.com/join/mhN9Z3Xh">Join TestFlight</a> ·
+  <a href="https://play.google.com/apps/testing/app.altriayu.jellume.play">Google Play beta</a> (<a href="https://groups.google.com/g/jellume-test">join the testing group first</a>)
 </p>
 
 <p align="center">
