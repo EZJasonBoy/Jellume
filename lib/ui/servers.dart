@@ -420,9 +420,10 @@ class _StrmPlaybackSetting extends StatelessWidget {
           StrmPlaybackMode.directOnly: context.tr('仅直链'),
         },
         descriptions: {
-          StrmPlaybackMode.auto: context.tr(
-            '原画优先直连片源，起播失败时改由 Emby 中转。直连时片源服务可见你的 IP 地址。',
-          ),
+          StrmPlaybackMode.auto:
+              TvMode.isTelevision(context) && !TvMode.isAppleTv(context)
+              ? context.tr('Emby 支持中转远程原片时优先通过服务器播放，否则尝试直链。直连时片源服务可见你的 IP 地址。')
+              : context.tr('原画优先直连片源，起播失败时改由 Emby 中转。直连时片源服务可见你的 IP 地址。'),
           StrmPlaybackMode.serverOnly: context.tr(
             '始终通过 Emby 播放原画，适合仅服务器能访问的片源。',
           ),

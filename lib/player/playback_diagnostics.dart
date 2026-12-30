@@ -206,6 +206,9 @@ final class PlaybackDiagnostics {
   }
 
   ResponseObserver get negotiationObserver => _negotiation.observer;
+  int? get sourceMbps => _requestedSource?['source_mbps'] as int?;
+  Map<String, Object> get negotiationFields =>
+      _negotiation.snapshot(started: _negotiations > 0);
   void negotiationHeaders(int status) => _negotiation.headers(status);
 
   void beginNegotiation() {
@@ -601,7 +604,7 @@ final class PlaybackDiagnostics {
         'requested_mbps': (rate / 1000000).round(),
       'resume': ?resumeRequested,
       'negotiations': _negotiations,
-      ..._negotiation.snapshot(started: _negotiations > 0),
+      ...negotiationFields,
       if (_retries.isNotEmpty) 'retries': _retries.toList(),
       'surface_requested': ?surfaceRequested,
       'initial_prebuffer': ?initialPrebuffer,

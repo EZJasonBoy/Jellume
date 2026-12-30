@@ -345,6 +345,42 @@ void main() {
     },
   );
 
+  test('TV worker discovers Profile 7, forwards PGS, and applies mode before reload', () async {
+    final data = [..._header(), ..._cluster(rpu: _mel), ..._index];
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    origin.listen((req) async {
+      req.response
+        ..contentLength = data.length
+        ..add(data);
+      await req.response.close();
+    });
+    final base = 'http://127.0.0.1:${origin.port}';
+    final api = MediaApi(Server.fromJson({'id': 'tv', 'address': base}));
+    addTearDown(api.close);
+    final dolby = MatroskaDolbyVision();
+    final pgs = MatroskaPgs()..selected = 3;
+    final relay = MediaRelay.local(api, Uri.parse('$base/media'), {
+      'Container': 'mkv',
+    }, dolbyVision: dolby);
+    addTearDown(relay.close);
+    final url = await relay.openForAndroidTv(captions: pgs);
+    expect((await http.get(url)).bodyBytes, data);
+    await relay.firstRead.future.timeout(const Duration(seconds: 3));
+    expect(dolby.supported, isTrue);
+    expect(pgs.supports(3), isTrue);
+    expect(pgs.at(51)?.data, _pgs);
+    for (final mode in [
+      DolbyVisionMode.profile81,
+      DolbyVisionMode.hdr10,
+      DolbyVisionMode.original,
+    ]) {
+      dolby.select(mode);
+      await relay.syncDolbyVision();
+      expect((await http.get(url)).bodyBytes, await _read(dolby, data));
+    }
+  });
+
   test(
     'one original URL serves all modes and keeps the same range boundaries',
     () async {

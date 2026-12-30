@@ -11,13 +11,13 @@ class DolbyVisionFormatException extends FormatException {
   const DolbyVisionFormatException() : super('Unsupported Dolby Vision stream');
 }
 
-typedef _Track = ({int id, int nalWidth});
+typedef DolbyVisionTrack = ({int id, int nalWidth});
 
 /// Session-local view of a single-track, dual-layer HEVC Matroska file.
 /// Probe only the original Tracks element. A new GET snapshots its own mode
 /// so an old index read cannot corrupt a later playback attempt.
 class MatroskaDolbyVision {
-  _Track? _track;
+  DolbyVisionTrack? _track;
   int _revision = 0;
   int get revision => _revision;
   bool _invalid = false;
@@ -33,6 +33,19 @@ class MatroskaDolbyVision {
           DolbyVisionMode.hdr10 => null,
         };
   void Function(DolbyVisionMode)? onInvalid;
+  void Function(DolbyVisionTrack)? onTrack;
+
+  void found(DolbyVisionTrack track) {
+    if (_track != null || _disabled) return;
+    _track = track;
+    onTrack?.call(track);
+  }
+
+  void invalid(int revision) {
+    if (_invalid || revision != _revision) return;
+    _invalid = true;
+    onInvalid?.call(_mode);
+  }
 
   void select(DolbyVisionMode mode) {
     if (mode != DolbyVisionMode.original && !supported) {
@@ -47,10 +60,7 @@ class MatroskaDolbyVision {
   }
 
   void _fail(EventSink<List<int>> sink) {
-    if (!_invalid) {
-      _invalid = true;
-      onInvalid?.call(_mode);
-    }
+    invalid(_revision);
     sink.addError(const DolbyVisionFormatException());
     sink.close();
   }
@@ -69,7 +79,7 @@ class MatroskaDolbyVision {
         if (!probe.done && revision == _revision) {
           try {
             probe.add(chunk, null);
-            _track ??= probe.track;
+            if (probe.track case final track?) found(track);
           } on FormatException {
             // Discovery must never change or interrupt the source stream.
             probe.done = true;
@@ -140,8 +150,8 @@ void _writeLength(
   if (size != 0) throw const FormatException();
 }
 
-_Track? _tracks(Uint8List bytes, DolbyVisionMode mode) {
-  _Track? track;
+DolbyVisionTrack? _tracks(Uint8List bytes, DolbyVisionMode mode) {
+  DolbyVisionTrack? track;
   var videos = 0;
   for (final entry in ebmlFields(bytes)) {
     if (entry.id == 0xbf && mode != DolbyVisionMode.original) {
@@ -233,7 +243,7 @@ class _Range {
   _Range(this.mode, this.offset, this.track);
   final DolbyVisionMode mode;
   final int offset;
-  _Track? track;
+  DolbyVisionTrack? track;
   bool done = false;
   bool _first = true;
   bool _cluster = false;
@@ -335,7 +345,7 @@ class _Range {
   }
 }
 
-int _block(Uint8List data, _Track track, DolbyVisionMode mode) {
+int _block(Uint8List data, DolbyVisionTrack track, DolbyVisionMode mode) {
   final n = vintWidth(data.first);
   if (data.length < n + 3) throw const FormatException();
   if (readUint(data, 0, n, vint: true) != track.id) return data.length;

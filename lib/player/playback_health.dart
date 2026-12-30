@@ -235,7 +235,7 @@ final class PlaybackHealth {
     int? bufferAheadMs,
     int? cacheKiBs,
     ({int input, int output})? traffic,
-    RelayMetrics? relay,
+    RelayStats? relay,
     PlaybackPhase? phase,
   }) {
     final elapsed = now - _tick;

@@ -24,19 +24,22 @@ class StrmPlayback {
   final Uri? direct;
   final String userAgent;
   final StrmFailure? unavailable;
+  final bool preferServer;
 
   const StrmPlayback._(
     this.mode,
     this.userAgent,
     this.direct,
-    this.unavailable,
-  );
+    this.unavailable, {
+    this.preferServer = false,
+  });
 
   static StrmPlayback? select(
     MediaApi api,
     Json source,
     StrmPlaybackMode mode, {
     bool knownStrm = false,
+    bool preferServerForRemote = false,
   }) {
     if (api.server.protocol != 'emby' ||
         source['IsInfiniteStream'] == true ||
@@ -88,7 +91,17 @@ class StrmPlayback {
     }
     try {
       final direct = target(api, path);
-      return StrmPlayback._(mode, agent, direct, null);
+      return StrmPlayback._(
+        mode,
+        agent,
+        direct,
+        null,
+        preferServer:
+            preferServerForRemote &&
+            mode == StrmPlaybackMode.auto &&
+            source['IsRemote'] == true &&
+            source['SupportsDirectStream'] == true,
+      );
     } on FormatException {
       return server(StrmFailure.policy);
     }

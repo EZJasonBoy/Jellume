@@ -53,6 +53,32 @@ void main() {
     });
   });
 
+  testWidgets('a retired relay cannot overwrite speed for another source', (
+    tester,
+  ) async {
+    var a = 0, b = 0;
+    final monitor = CacheSpeedMonitor(
+      readProperty: (_) async => throw StateError('unused'),
+    );
+    addTearDown(monitor.dispose);
+    monitor.startRelay(() => (bytes: a, atMs: a == 0 ? 0 : 250));
+    a = 4096;
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(monitor.bytesPerSecond.value, 16384);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(monitor.bytesPerSecond.value, 0);
+    monitor.reset();
+    monitor.startRelay(() => (bytes: b, atMs: b == 0 ? 1800 : 2800));
+    a += 4096;
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(monitor.bytesPerSecond.value, 0);
+    b = 4096;
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(monitor.bytesPerSecond.value, 4096);
+    await monitor.stop();
+    expect(monitor.bytesPerSecond.value, 0);
+  });
+
   group('CacheSpeedMonitor', () {
     test('polls periodically without overlapping slow reads and resets safely', () async {
       final firstRead = Completer<String>();

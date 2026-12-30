@@ -54,6 +54,26 @@ class CacheSpeedMonitor {
     );
   }
 
+  /// One counter per relay. A stalled origin must display zero even while
+  /// libmpv still reports the last completed read's speed.
+  void startRelay(
+    ({int bytes, int atMs}) Function() received, {
+    void Function(int bytesPerSecond)? onSample,
+  }) {
+    if (_closed || _disposed || _running) return;
+    _running = true;
+    final initial = received();
+    final sample = RelaySpeedSample(initial.bytes, initial.atMs);
+    _timer = Timer.periodic(interval, (_) {
+      // Measure at the socket worker. A late UI tick can receive several
+      // samples together and must not imply a burst of network traffic.
+      final current = received();
+      final speed = sample.update(current.bytes, current.atMs);
+      onSample?.call(speed);
+      if (bytesPerSecond.value != speed) bytesPerSecond.value = speed;
+    });
+  }
+
   void start() {
     if (_closed || _disposed || _running || readProperty == null) return;
     _running = true;
@@ -137,5 +157,20 @@ class CacheSpeedMonitor {
     _timer = null;
     _disposed = true;
     bytesPerSecond.dispose();
+  }
+}
+
+class RelaySpeedSample {
+  RelaySpeedSample(this._bytes, this._time);
+  int _bytes, _time;
+
+  int update(int bytes, int ms) {
+    final elapsed = ms - _time;
+    final delta = bytes - _bytes;
+    _time = ms;
+    _bytes = bytes;
+    return elapsed <= 0 || delta <= 0
+        ? 0
+        : delta * Duration.millisecondsPerSecond ~/ elapsed;
   }
 }

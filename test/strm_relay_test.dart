@@ -109,6 +109,107 @@ void main() {
     return relay;
   }
 
+  MediaRelay tvRelay(StrmPlaybackMode mode, {bool directStream = true}) {
+    final media = {..._source, 'SupportsDirectStream': directStream};
+    final relay = MediaRelay.local(
+      api,
+      originalPlaybackUri(api, 'film', media, 'play-session'),
+      media,
+      strm: StrmPlayback.select(api, media, mode, preferServerForRemote: true),
+    );
+    addTearDown(relay.close);
+    return relay;
+  }
+
+  for (final (mode, supported, path) in [
+    (_auto, true, _path),
+    (_auto, false, '/strm'),
+    (_server, true, _path),
+    (_direct, true, '/strm'),
+  ]) {
+    test(
+      'TV worker keeps $mode route on seek, direct stream $supported',
+      () async {
+        final relay = tvRelay(mode, directStream: supported);
+        final url = await relay.openForAndroidTv();
+        expect((await http.get(url)).bodyBytes, _file);
+        expect(
+          (await http.get(url, headers: {'Range': 'bytes=517-'})).bodyBytes,
+          _file.skip(517),
+        );
+        expect(calls.map((r) => r.uri.path), [path, path]);
+        for (final request in calls) {
+          expect(request.headers.value('user-agent'), 'Fixture/1');
+          if (path == '/strm') {
+            expect(request.uri.query, isNot(contains('login-token')));
+            expect(request.headers.value('x-emby-token'), isNull);
+          } else {
+            expect(request.uri.queryParameters['Static'], 'true');
+            expect(request.uri.queryParameters['MediaSourceId'], 'version-b');
+          }
+        }
+      },
+    );
+  }
+
+  test(
+    'TV auto only switches before media arrives and validates direct fallback',
+    () async {
+      handler = (req) {
+        if (req.uri.path == _path) {
+          req.response.statusCode = 503;
+        } else {
+          expect(req.headers.value('x-emby-token'), isNull);
+          expect(req.uri.query, isNot(contains('login-token')));
+          _send(req);
+        }
+      };
+      final relay = tvRelay(_auto);
+      final local = await relay.openForAndroidTv();
+      expect(
+        (await http.get(local, headers: {'Range': 'bytes=0-'})).bodyBytes,
+        _file,
+      );
+      expect(
+        (await http.get(local, headers: {'Range': 'bytes=100-'})).bodyBytes,
+        _file.skip(100),
+      );
+      expect(calls.map((r) => r.uri.path), [_path, '/strm', '/strm']);
+      expect(relay.strmRoute, StrmRoute.direct);
+    },
+  );
+
+  test('TV auto never treats an HTML login page as a network outage', () async {
+    handler = (req) {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<html>login</html>');
+    };
+    final relay = tvRelay(_auto);
+    final local = await relay.openForAndroidTv();
+    expect((await http.get(local)).statusCode, 502);
+    expect(calls.map((r) => r.uri.path), [_path]);
+  });
+
+  test('TV auto never switches after a server GET or on HTTP 403', () async {
+    handler = (req) {
+      req.response.statusCode = 403;
+    };
+    final relay = tvRelay(_auto);
+    final local = await relay.openForAndroidTv();
+    expect((await http.get(local)).statusCode, 403);
+    handler = _send;
+    expect((await http.get(local)).bodyBytes, _file);
+    handler = (req) {
+      req.response.statusCode = 503;
+    };
+    expect(
+      (await http.get(local, headers: {'Range': 'bytes=100-'})).statusCode,
+      502,
+    );
+    expect(relay.upstreamStatus, 'HTTP-503');
+    expect(calls.map((r) => r.uri.path), [_path, _path, _path]);
+  });
+
   test(
     'redirect, CDN and seeks share a pinned UA, never Emby credentials',
     () async {

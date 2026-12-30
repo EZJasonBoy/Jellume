@@ -10,6 +10,7 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/hardware_decoding.dart';
 import 'package:jellume/player/session.dart';
+import 'package:jellume/ui/tv_mode.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -93,8 +94,10 @@ void main() {
       ),
     )..servers = [server];
     app.settings = {...AppState.defaults, 'rememberAudioTrack': false};
+    final androidTv = await TvMode.detectAndroidTv();
     final session = PlaybackSession(
       app: app,
+      androidTvDisplay: androidTv ? const Size(1920, 1080) : null,
       // Android test images without a working EGL surface still run the
       // video decoder and PCM chain with mpv's null video output.
       videoConfiguration: const bool.fromEnvironment('HEADLESS_AUDIO_TEST')
@@ -256,6 +259,10 @@ void main() {
       reason: '$properties ${session.diagnostics}',
     );
     expect(properties['pause'], 'yes');
+    if (androidTv) {
+      expect(await mpv.getProperty('cache-pause-initial'), 'yes');
+      expect(double.parse(await mpv.getProperty('cache-pause-wait')), 2.5);
+    }
     expect(await mpv.getProperty('current-tracks/sub/title'), 'Recovery');
     expect(double.parse(properties['time-pos']!), closeTo(2, 0.5));
     expect(await mpv.getProperty('audio-codec-name'), 'truehd');

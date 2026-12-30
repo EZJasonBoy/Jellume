@@ -11,7 +11,9 @@ import 'media_connection.dart';
 /// all seeks, cache fills and interrupted reads must use the same route.
 class StrmRelay {
   StrmRelay(this.plan)
-    : route = plan.direct != null || plan.mode == StrmPlaybackMode.directOnly
+    : route =
+          !plan.preferServer &&
+              (plan.direct != null || plan.mode == StrmPlaybackMode.directOnly)
           ? StrmRoute.direct
           : StrmRoute.server,
       failure = plan.unavailable;
@@ -45,7 +47,8 @@ class StrmRelay {
       await _deciding!.future;
     }
     if (connection.closed) throw const Cancelled();
-    if (route == StrmRoute.server) return request(null);
+    final fromServer = route == StrmRoute.server;
+    if (fromServer && (!plan.preferServer || _started)) return request(null);
     if (_started) return _read(request, method, range, inspect: false);
 
     final deciding = _deciding = Completer<void>();
@@ -68,28 +71,54 @@ class StrmRelay {
           !range.startsWith('bytes=0-')) {
         return response;
       }
-      directStatus = response.statusCode;
-      failure = StrmFailure.http;
-      if (plan.mode == StrmPlaybackMode.directOnly) return response;
+      if (fromServer) {
+        // Never switch routes to work around a server authorization failure.
+        if (response.statusCode != 404 &&
+            (response.statusCode < 500 || response.statusCode > 599)) {
+          return response;
+        }
+      } else {
+        directStatus = response.statusCode;
+        failure = StrmFailure.http;
+        if (plan.mode == StrmPlaybackMode.directOnly || plan.preferServer) {
+          return response;
+        }
+      }
     } on Cancelled {
       rethrow;
     } catch (error) {
       if (connection.closed) throw const Cancelled();
-      failure = switch (error) {
-        TimeoutException() => StrmFailure.timeout,
-        FormatException() => StrmFailure.policy,
-        HttpException() => StrmFailure.invalidMedia,
-        _ => StrmFailure.connection,
-      };
-      if (plan.mode == StrmPlaybackMode.directOnly) rethrow;
+      if (fromServer) {
+        if (error is TlsException ||
+            error is HttpException && error.message == 'Invalid STRM media' ||
+            (error is! SocketException &&
+                error is! HttpException &&
+                error is! TimeoutException)) {
+          rethrow;
+        }
+      } else {
+        failure = switch (error) {
+          TimeoutException() => StrmFailure.timeout,
+          FormatException() => StrmFailure.policy,
+          HttpException() => StrmFailure.invalidMedia,
+          _ => StrmFailure.connection,
+        };
+        if (plan.mode == StrmPlaybackMode.directOnly || plan.preferServer) {
+          rethrow;
+        }
+      }
     } finally {
       _deciding = null;
       deciding.complete();
     }
     // The decoder still has no headers or bytes from this GET. Cancel the
     // old socket (also on timeout) and replay the original Range exactly.
-    route = StrmRoute.server;
     connection.reset();
+    if (fromServer) {
+      route = StrmRoute.direct;
+      return open(connection, method, range, request);
+    }
+    route = StrmRoute.server;
     return request(null);
   }
 
@@ -99,7 +128,9 @@ class StrmRelay {
     String? range, {
     required bool inspect,
   }) async {
-    final response = await request(plan.direct);
+    final response = await request(
+      route == StrmRoute.direct ? plan.direct : null,
+    );
     if (response.statusCode != 200 && response.statusCode != 206) {
       return response;
     }

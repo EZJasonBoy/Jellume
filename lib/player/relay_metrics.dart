@@ -6,11 +6,39 @@ import '../core/http_transport.dart';
 import '../core/network_diagnostics.dart';
 import '../core/network_policy.dart';
 
+/// The UI reads the same aggregate fields from local and worker relays.
+abstract interface class RelayStats {
+  ({int input, int output}) get bytes;
+  int get sampledAtMs;
+  Map<String, Object> activity();
+  Map<String, Object> snapshot();
+}
+
+enum RelayRange { full, start, offset, tail, bounded }
+
+// Only these fields cross the worker boundary for an opening HTTP exchange.
+// A range is classified in the worker. No offsets, sizes or headers leave it.
+typedef RelayOpening = ({
+  int number,
+  bool get,
+  RelayRange range,
+  int startMs,
+  int? connectMs,
+  int? headersMs,
+  int? bodyMs,
+  int? http,
+});
+
 /// One original stream or HLS route. Times share the playback attempt's
 /// monotonic clock. Keep only aggregates, never requests, addresses or bytes.
-final class RelayMetrics {
-  RelayMetrics(this.now);
+final class RelayMetrics implements RelayStats {
+  RelayMetrics(this.now, {this.onOpening});
   final int Function() now;
+  @override
+  int get sampledAtMs => now();
+  final void Function(RelayOpening)? onOpening;
+  void Function()? onOutputResumed;
+  int _openingCount = 0;
   final _active = <RelayRead>{};
   int _gets = 0, _heads = 0, _playlists = 0, _segments = 0, _busy = 0;
   int _peak = 0, _redirects = 0, _crossOrigin = 0, _ranges = 0, _ignored = 0;
@@ -22,6 +50,7 @@ final class RelayMetrics {
   int _cacheServed = 0, _cacheBypass = 0, _cacheContinuation = 0;
   final _issues = <Map<String, Object>>[];
   String? _lastType;
+  @override
   ({int input, int output}) get bytes =>
       (input: _upstreamBytes, output: _outputBytes);
   int? _request, _connected, _headers, _playlist, _input, _output, _lastInput;
@@ -86,6 +115,7 @@ final class RelayMetrics {
 
   // A transfer gap is most interesting while it is still in progress.
   // Compare each live request with itself, never with another HLS segment.
+  @override
   Map<String, Object> activity() {
     final at = now();
     final live = _active.where((read) => read._current());
@@ -108,6 +138,7 @@ final class RelayMetrics {
     };
   }
 
+  @override
   Map<String, Object> snapshot() {
     final at = now();
     final issue = _issues.lastOrNull;
@@ -202,6 +233,25 @@ final class RelayRead {
   int _pausedSinceChunk = 0;
   bool _range = false, _hasInput = false, _cached = false, _failed = false;
   String? _type;
+  int? _opening, _connectMs, _headersMs;
+  int _started = 0;
+  RelayRange _rangeKind = RelayRange.full;
+
+  void _emitOpening([int? bodyMs]) {
+    final number = _opening;
+    if (number == null || _metrics._closed) return;
+    _opening = null;
+    _metrics.onOpening!((
+      number: number,
+      get: _get,
+      range: _rangeKind,
+      startMs: _started,
+      connectMs: _connectMs,
+      headersMs: _headersMs,
+      bodyMs: bodyMs,
+      http: _status,
+    ));
+  }
 
   void _issue(String kind, {int? reply, String? network}) {
     if (_metrics._closed || !_current()) return;
@@ -241,8 +291,9 @@ final class RelayRead {
     _stepAt = at;
   }
 
-  void connecting(bool range) {
+  void connecting(bool range, {String? requestedRange}) {
     if (!_current()) return;
+    _emitOpening();
     if (range) _metrics._ranges++;
     _range = range;
     _type = null;
@@ -250,6 +301,18 @@ final class RelayRead {
     _lastChunk = null;
     _pausedSinceChunk = 0;
     _enter(RelayStep.connect, _metrics.now());
+    if (_metrics.onOpening != null && _metrics._openingCount < 8) {
+      _opening = ++_metrics._openingCount;
+      _started = _stepAt;
+      _connectMs = _headersMs = null;
+      _rangeKind = !range
+          ? RelayRange.full
+          : requestedRange == 'bytes=0-'
+          ? RelayRange.start
+          : requestedRange?.endsWith('-') == false
+          ? RelayRange.bounded
+          : RelayRange.offset;
+    }
   }
 
   void connected() {
@@ -258,10 +321,16 @@ final class RelayRead {
     final t = m.now();
     m._connected ??= t;
     m._maxConnect = math.max(m._maxConnect, t - _stepAt);
+    _connectMs = t - _stepAt;
     _enter(RelayStep.headers, t);
   }
 
-  void headers(int status, {required bool range, String? contentType}) {
+  void headers(
+    int status, {
+    required bool range,
+    String? contentType,
+    bool tail = false,
+  }) {
     final m = _metrics;
     if (m._closed || !_current()) return;
     final t = m.now();
@@ -281,6 +350,15 @@ final class RelayRead {
       }
     }
     if (range && status == 200) m._ignored++;
+    if (_opening != null) {
+      _headersMs = t - _stepAt;
+      if (_rangeKind == RelayRange.offset && tail) {
+        _rangeKind = RelayRange.tail;
+      }
+      if (!_get || _playlist || (status != 200 && status != 206)) {
+        _emitOpening();
+      }
+    }
     _enter(_playlist ? RelayStep.playlist : RelayStep.body, t);
   }
 
@@ -312,6 +390,7 @@ final class RelayRead {
       );
     } else {
       m._maxBodyWait = math.max(m._maxBodyWait, t - _stepAt);
+      _emitOpening(t - _stepAt);
     }
     _lastChunk = t;
     _pausedSinceChunk = 0;
@@ -325,6 +404,7 @@ final class RelayRead {
     final m = _metrics;
     if (m._closed || bytes == 0 || !_current()) return;
     final t = m.now();
+    final previous = m._lastOutput;
     m._output ??= t;
     m._lastOutput = t;
     m._outputBytes += bytes;
@@ -332,7 +412,20 @@ final class RelayRead {
       m._maxForward = math.max(m._maxForward, t - _stepAt);
     }
     _enter(RelayStep.body, t);
+    // Publish before mpv can report progress or end a wait. A periodic
+    // sample alone can still describe the gap before this exact chunk.
+    if (previous == null || t - previous >= 500) m.onOutputResumed?.call();
   }
+
+  // Don't count time when mpv applied backpressure, the origin is still
+  // opening, or a seek has already detached this request.
+  bool idleAfterInput(Duration duration) =>
+      step == RelayStep.body &&
+      _current() &&
+      _pausedAt == null &&
+      _lastChunk != null &&
+      _metrics.now() - _lastChunk! - _pausedSinceChunk >=
+          duration.inMilliseconds;
 
   // The server can return success for an invalid playlist or range.
   void reply(int status) {
@@ -407,6 +500,7 @@ final class RelayRead {
   }
 
   void finish() {
+    _emitOpening();
     _resume();
     _metrics._active.remove(this);
   }

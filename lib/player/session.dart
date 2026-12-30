@@ -25,6 +25,8 @@ import '../core/tvos_playback.dart';
 import '../core/truehd_audio.dart';
 import '../sync/trakt_coordinator.dart';
 import '../sync/trakt_progress.dart';
+import 'android_tv_buffer.dart';
+import 'android_tv_start_log.dart';
 import 'android_tv_surface.dart';
 import 'android_tv_video.dart';
 import 'apple_tv_player.dart';
@@ -159,6 +161,8 @@ class PlaybackSession extends ChangeNotifier {
   PlaybackDiagnostics _diagnostic = PlaybackDiagnostics();
   PlaybackTiming get _timing => _diagnostic.timing;
   _PlaybackProbe? _probe;
+  AndroidTvStartLog? _startLog;
+  AndroidPlaybackEnvironment? _tvEnvironment;
   ({
     bool visible,
     bool controls,
@@ -356,6 +360,7 @@ class PlaybackSession extends ChangeNotifier {
   late final int _forwardCacheMB;
   late final int _backCacheMB;
   PlayerCacheLease? _cacheLease;
+  AndroidTvBuffer? _tvBuffer;
   PlaybackSession({
     required this.app,
     required this.server,
@@ -392,6 +397,16 @@ class PlaybackSession extends ChangeNotifier {
         videoConfiguration ?? playbackVideoConfiguration(app),
       );
     }
+    if (androidTvDisplay != null &&
+        !appleTv &&
+        player.platform is NativePlayer) {
+      final native = player.platform as NativePlayer;
+      _tvBuffer = AndroidTvBuffer(
+        read: native.getProperty,
+        write: (key, value) =>
+            native.setProperty(key, value, waitForInitialization: false),
+      );
+    }
     _cacheSpeedMonitor = CacheSpeedMonitor.forPlayer(player);
     _subtitleVisibility = NativeSubtitleVisibility.forPlayer(
       player,
@@ -422,7 +437,18 @@ class PlaybackSession extends ChangeNotifier {
     return VideoController(
       display == null
           ? player
-          : AndroidTvVideoOutput(player, display, surface: _tvSurface),
+          : AndroidTvVideoOutput(
+              player,
+              display,
+              surface: _tvSurface,
+              openingOriginal: () =>
+                  !closed &&
+                  _diagnostic.initialPrebuffer == true &&
+                  !_diagnostic.recovering &&
+                  _timing.opened &&
+                  _timing.currentProgress == null &&
+                  player.state.playing,
+            ),
       configuration: config,
     );
   }
@@ -443,20 +469,29 @@ class PlaybackSession extends ChangeNotifier {
     listen(events.completed, _onCompleted);
     listen(events.error, _onDecoderError);
     listen(events.buffering, (active) {
+      _updateRelayDemand();
       _timing.buffering(active && player.state.playing);
+      _startLog?.buffering(active && player.state.playing);
+      if (!active) _tvBuffer?.endWait();
       _probe?.health?.buffering(_timing.now, active && player.state.playing);
       notifyListeners();
     });
-    if (app.reports != null) {
+    if (app.reports != null || _tvBuffer != null) {
       listen(events.videoParams, (params) {
-        if ((params.dw ?? 0) > 0) _timing.video();
+        if ((params.dw ?? 0) > 0 && !_timing.hasVideo) {
+          _timing.video();
+          if (_timing.hasVideo) _startLog?.videoReady();
+        }
       });
       listen(events.audioParams, (params) {
         if ((params.sampleRate ?? 0) > 0) _timing.audio();
       });
     }
     // Buffer progress and the Apple TV clock only affect the timeline.
-    listen(events.buffer, (_) => progress.value++);
+    listen(events.buffer, (_) {
+      _updateRelayDemand();
+      progress.value++;
+    });
     if (appleTvPlayer != null) listen(events.rate, (_) => progress.value++);
     listen(events.tracks, (_) {
       if (ready) {
@@ -467,9 +502,32 @@ class PlaybackSession extends ChangeNotifier {
     });
   }
 
+  void _updateRelayDemand() {
+    if (_tvBuffer == null) return;
+    final state = player.state;
+    final ahead = state.buffer - state.position;
+    var demand = TvRelayDemand.normal;
+    if (state.playing &&
+        !state.completed &&
+        (state.buffering || state.buffer > Duration.zero)) {
+      if (_timing.currentProgress != null &&
+          (state.buffering || ahead < const Duration(seconds: 1))) {
+        demand = TvRelayDemand.critical;
+      } else if (state.buffering || ahead < const Duration(seconds: 2)) {
+        demand = TvRelayDemand.lowBuffer;
+      }
+    }
+    _originalRelay?.setDemand(demand);
+  }
+
   void _onPosition(Duration position) {
+    _updateRelayDemand();
     if (player.state.playing && !player.state.buffering) {
       _timing.position(position.inMilliseconds);
+      if (_timing.currentProgress != null) {
+        _tvBuffer?.advanced();
+        _startLog?.advanced();
+      }
       _probe?.health?.position(
         _timing.now,
         position.inMilliseconds,
@@ -506,7 +564,12 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _onPlaying(bool playing) {
+    _updateRelayDemand();
     _timing.playing(playing);
+    if (!playing) {
+      _startLog?.buffering(false);
+      _tvBuffer?.endWait();
+    }
     if (!playing && ready && !recoveringVideo) {
       _probe?.health?.suspend(_timing.now);
     }
@@ -609,6 +672,7 @@ class PlaybackSession extends ChangeNotifier {
     final api = app.api(server);
     // Mobile, Android TV and both Apple TV decoders enter here after selecting
     // the exact version. The original server URL stays bound to that session.
+    final tvOriginal = _tvOriginal(media);
     final strm = transcode || server.protocol != 'emby'
         ? null
         : StrmPlayback.select(
@@ -620,18 +684,62 @@ class PlaybackSession extends ChangeNotifier {
               null => app.strmPlaybackMode(server),
             },
             knownStrm: _tvStrmRoute != null || _knownStrm(media),
+            preferServerForRemote: tvOriginal,
           );
     final relay = _originalRelay = MediaRelay.local(
       api,
       uri,
       media,
       strm: strm,
-      metrics: app.reports == null ? null : RelayMetrics(() => timing.now),
+      metrics: app.reports == null && _startLog == null && !tvOriginal
+          ? null
+          : RelayMetrics(() => timing.now, onOpening: _startLog?.opening),
       cache: cache,
       hls: transcode,
-      inspectRange: _tvSurface?.pgs?.range,
+      inspectRange: tvOriginal ? null : _tvSurface?.pgs?.range,
       dolbyVision: dolbyVision,
     );
+    _startLog?.relay = relay;
+    if (tvOriginal) {
+      final sourceBitrate = number(media['Bitrate']);
+      _cacheSpeedMonitor.startRelay(
+        () {
+          final stats = relay.metrics!;
+          return (bytes: stats.bytes.input, atMs: stats.sampledAtMs);
+        },
+        onSample: (speed) {
+          if (closed || !identical(timing, _timing) || !timing.opened) return;
+          final state = player.state;
+          if (timing.currentProgress != null) {
+            if (!state.buffering) {
+              _startLog?.sampleClock(
+                state.playing &&
+                        !state.completed &&
+                        !recoveringVideo &&
+                        _remotePaused == null
+                    ? state.position
+                    : null,
+              );
+            }
+            if (state.playing && state.buffering) {
+              _tvBuffer?.recoverySample(
+                remainingMs: (state.duration - state.position).inMilliseconds,
+                bitrate: sourceBitrate,
+                bytesPerSecond: speed,
+              );
+            }
+            return;
+          }
+          _tvBuffer?.sample(
+            elapsedMs: timing.now,
+            videoReady: timing.hasVideo && state.playing,
+            bitrate: sourceBitrate,
+            bytesPerSecond: speed,
+          );
+        },
+      );
+      return relay.openForAndroidTv(captions: _tvSurface?.pgs);
+    }
     return relay.open();
   }
 
@@ -1340,6 +1448,7 @@ class PlaybackSession extends ChangeNotifier {
     if (closed) return;
     final body = reportBody();
     closed = true;
+    _startLog?.dispose(failed: error != null);
     _probe?.dispose();
     app.removeListener(_checkPlayingAccount);
     resetCaptions();
@@ -1359,6 +1468,7 @@ class PlaybackSession extends ChangeNotifier {
         await subscription.cancel();
       }
       await _opening;
+      await _tvBuffer?.retire();
       await _cacheSpeedMonitor.stop();
       await _timingChanges;
       await _syncWrite;

@@ -106,7 +106,7 @@ Jellume 目前免费，提供 iOS 和 Android 客户端，用 Flutter 开发，�
 
 在 iOS 27.1 的 iPhone Duo 模拟器上，已经验证了合上、半折和完全展开三种状态。半折时，进度条和媒体库海报会避开折痕，播放设置和媒体库排序面板会在触发按钮所在的那一侧打开。开合后，搜索词、滚动位置和当前播放会话都会保留。Duo 真机还没有验收。
 
-播放远程 STRM 时，在「服务器」页打开对应 Emby 连接的「… → STRM 播放方式」。每个连接在本机独立保存设置，下次打开原画视频时生效。默认的「自动」优先使用 Emby 为所选版本返回的直链。没有可用直链，或收到有效媒体数据前直连失败时，播放器会切换一次，改由 Emby 中转原片。起播后拖动或重试都沿用已选路径，不会自动转码。「仅服务器中转」始终通过 Emby 播放。「仅直链」在直链不可用或连接失败时提示错误。
+播放远程 STRM 时，在「服务器」页打开对应 Emby 连接的「… → STRM 播放方式」。每个连接在本机独立保存设置，下次打开原画视频时生效。默认使用「自动」。在 Android TV 上，如果 Emby 将所选版本标记为远程片源，并支持直接传输原片，播放器会优先通过服务器播放。收到媒体数据前，如果连接失败、超时或服务器返回 HTTP 404、5xx，可以改用符合条件的直链。服务器鉴权或 TLS 校验失败时会停止尝试。其他情况下，「自动」优先使用直链，直链不可用或收到媒体数据前直连失败时改由 Emby 中转。起播后拖动或重试都沿用已选路径，不会自动转码。「仅服务器中转」始终通过 Emby 播放。「仅直链」在直链不可用或连接失败时提示错误。
 
 直连会让片源服务看到你的出口 IP 地址。客户端在跳转前后使用同一个 User-Agent，不发送 Emby 鉴权头。不含 Emby 凭据的 STRM 直链可使用 HTTP 或 HTTPS。无需单独授权 HTTP 的服务器仍支持原画 302 跳转到公网 HTTP 地址。已校验的域名兼容系统 TUN 代理的 Fake IP（`198.18.0.0/15`，如 Surge、Clash 等）。需要其他请求头，或指向回环地址、链路本地地址及其他内网 IP 的链接仍无法直连。如果只有服务器能访问片源，可以选择「仅服务器中转」。播放进度和字幕仍由 Emby 管理。该设置不影响普通本地文件、固定码率、Jellyfin 和 DLNA 投屏。
 
@@ -240,7 +240,7 @@ Jellume 连接 Jellyfin 和 Emby 时，默认使用 `Jellume/当前应用版本`
 
 选择「查看报告」可以检查本次内容。选择「不发送」、按返回键或关闭弹窗都会丢弃报告。「发送报告」只授权发送当前这一份。如果网络中断，应用会在前台重试，最长 24 小时。本地队列最多保存 5 份已同意发送的报告，系统可能提前清理缓存。
 
-**Android TV 播放诊断默认关闭。** 配置了有效 Sentry 项目的版本在「设置 → 播放 → 播放诊断」中提供「自动上报播放卡顿」。开启后，前台播放出现加载慢、缓冲、掉帧或其他卡顿迹象时，应用会静默发送报告。关闭后停止采样并取消待发送的请求。自动报告不写入磁盘，也不重试。开关只对这台电视生效，不随云端备份同步，配对手机也无法更改。恢复默认设置会关闭开关。播放失败和恢复后的错误报告仍按上面的流程逐次询问。
+**Android TV 自动上报播放卡顿默认关闭。** 配置了有效 Sentry 项目的版本在「设置 → 播放 → 播放诊断」中提供「自动上报播放卡顿」。开启后，前台播放出现加载慢、缓冲、掉帧或其他卡顿迹象时，应用会静默发送报告。关闭后停止采样并取消待发送的请求。自动报告不写入磁盘，也不重试。开关只对这台电视生效，不随云端备份同步，配对手机也无法更改。恢复默认设置会关闭开关。播放失败和恢复后的错误报告仍按上面的流程逐次询问。
 
 报告包含应用版本、设备平台和事件类别。错误报告可能包含调用堆栈。播放诊断还可能包含各阶段耗时、封装与编码格式、分辨率、码率、解码方式和回退过程、HTTP 状态码、中继与缓冲统计、帧计数，以及设备和网络的大致状态。应用不附带片名、媒体和账号标识、观看位置、地址、凭据、设备标识、原始异常消息或播放器日志。Sentry 接收网络请求时，可能根据 IP 地址推断大致地区。SDK 的自动日志、性能追踪和会话回放均已关闭。
 
@@ -318,6 +318,10 @@ Android TV 的「设置 → 视频 → Skia 兼容模式」默认关闭，由 Fl
 所有 Android TV 真机默认开启「优先使用 MediaCodec 直接解码」，以减少视频帧复制。之前手动关闭的设置会保留。若遇到花屏，可在「设置 → 视频」中关闭此选项，退出播放器后重新打开视频，改用自动硬解。关闭「优先硬件加速」时、使用模拟器或无法确认是真机时，不显示此选项。
 
 在这台电视上，用同一段 10 秒的本地合成样片（4K HEVC、30 fps）对比，播放器输出的掉帧计数从 4 降到了 0。另一段约 69 Mbps 的样片（4K HEVC Main 10、23.976 fps、TrueHD 5.1）在两种方式下的输出掉帧计数都是 0。样片没有覆盖 Dolby Vision Profile 7 和 Atmos。
+
+Android TV 点播原画视频时，本机中继在独立的 Dart isolate 中运行。速度显示按中继实际收到的媒体字节计算，mpv 缓存充足、暂停读取时可以显示为零。mpv 起播时目标为缓存 2.5 秒视频，缓存耗尽后目标为缓存 5 秒。临近片尾的最后 30 秒，如果根据两次有效采样估算出的剩余数据缺口加 1 秒余量小于常规目标，可以把恢复缓冲目标缩短至 2.5–4.5 秒。如果起播已等了 5 秒，播放器已取得视频参数，且连续两次半秒采样的接收速率都达到片源标注码率的 125%，起播目标可降至 1.5 秒。预读量根据标注码率和用户设置的字节上限计算，最多 60 秒，内存紧张或暂时查不到内存信息时最多 30 秒。慢速连接下，等待缓存可能延长起播时间。如果片源的持续下载速度低于播放所需码率，缓存仍会耗尽。
+
+剩余可播时长不足 2 秒且 HTTP 206 分段请求停止接收数据时，中继可以从下一个字节开始试读最多 512 KiB。通常会先等 2 秒。播放中如果缓存不足 1 秒，等待时间缩短至 1.25 秒。如果过去 20 秒内曾成功切换连接，可缩短至 0.75 秒。试读期间保留原连接，校验新数据的范围后才会切换。播放器主动暂停读取的时间不计入断流等待。服务器整体断流时仍可能卡顿。
 
 部分 4K 电视只给应用提供 1080p 的界面。开启「优先硬件加速」和「优先使用 MediaCodec 直接解码」后，Jellume 可以通过独立的 SurfaceView 按原始分辨率输出视频。适用范围为电视能硬解、分辨率已知且高于界面尺寸、无需旋转的 HEVC、H.264、VP9 和 AV1 原片，最高 4096×2160。控件和字幕仍按界面分辨率绘制。
 
@@ -485,11 +489,31 @@ Dart Sentry SDK 负责发送逐次确认的错误报告和电视上开启自动�
 | 读取媒体 | 查看 `relay_detail` 和 `media_relay.issues`，核对请求方法、资源类型、阶段、状态码和故障顺序。后续成功请求可能改变 `last_http`。只有播放时钟推进过、剩余时长至少 30 秒且至少占全片 10%、最近 10 秒内又发生过中继失败，才会标记 `interruptedEnd`。直播和单独的 HTTP 416 除外。 |
 | 解码或输出 | 将 `player_detail`、`playback_errors.recent` 和 `playback_attempt.retries` 与 `media_source`、`player_state`、`mpv`、`av_player`、`tv_capabilities` 对照。中继和播放器的错误记录各保留首条及最近最多 5 条。播放器错误只记录预设类别，连续重复的错误合并计数。无声故障上报后，后续中断仍可单独上报。 |
 
-已确认存在加载慢的问题。解码掉帧和中继开销是否导致卡顿仍需实测。本机中继继续负责重定向时的凭据隔离、网络策略和代理、HLS 改写、STRM 回退与断流续传，并为杜比视界和内嵌字幕处理提供数据。埋点保持原有播放路径。
+#### Android TV 起播与下载排查
+
+即使关闭自动上报，应用也会在 Android 的 logcat 中写入少量本机日志。按播放键前开始采集，起播或发生卡顿后停止。
+
+```sh
+adb -s ANDROID_DEVICE_ID logcat -v time -s flutter:I | grep JellumeStart
+```
+
+按 `attempt` 区分每次播放。较长的记录会分行，`event=detail` 和对应记录的 `elapsed_ms` 相同。`pending` 显示当前阶段和能读到的 mpv 状态，`negotiation_ms` 是 PlaybackInfo 协商耗时。每条 `request` 分别记录请求开始时间、建立连接、等待响应头和等待首批数据的耗时。`range` 区分文件开头、尾部小段、其他位置和指定范围。对比 `first_media_output_ms`、`first_video_params_ms`、`first_audio_params_ms` 和 `first_progress_ms`，可以看到中继首次输出数据、取得音视频参数和播放时钟开始前进的时间。时钟前进无法证明电视在何时显示了首帧。出现 `late_video_params` 表示播放时钟开始前进后，播放器才拿到视频尺寸。结合 `cache_pause`、`demux_cache_ms`、`source_mbps`、`speed_kib_s` 和 `unpaused_input_wait_ms`，可以区分等待缓存和数据到达中断。原画播放时，`waiting` 表示持续缓冲。如果播放器没有发出缓冲通知，但连续 5 个半秒采样间隔内播放时钟都没前进，`no_progress` 会记录同样的指标。`wait_end` 给出观测到的等待时长。每次播放最多记录 8 次起播请求、6 份起播等待状态和 4 次停顿。日志不含片名、播放位置、请求地址、请求头或凭据。应用不会上传这些日志。
+
+复测时请使用专用 Android TV 模拟器。先停止 Node 合成服务器，在装有 FFmpeg 和 libx265 的开发机上运行 `python3 tool/tv_buffer_fixture.py`。它会生成 24 秒、约 50 Mbps 的 4K HEVC 合成视频，只监听 `127.0.0.1:5277`。模拟器通过 `10.0.2.2` 访问。在另一个终端依次运行以下测试。
+
+```sh
+python3 tool/run_android_test.py ANDROID_DEVICE_ID --target integration_test/android_tv_throughput_native_test.dart --define=DOWNLOAD_ROUNDS=6 --output .tmp/tv_buffer/download.json
+python3 tool/run_android_test.py ANDROID_DEVICE_ID --target integration_test/android_tv_buffer_native_test.dart --output .tmp/tv_buffer/playback.json
+python3 tool/run_android_test.py ANDROID_DEVICE_ID --target integration_test/android_tv_buffer_native_test.dart --define=BUFFER_CASES=headers,resume,negotiation,body --output .tmp/tv_buffer/startup.json
+```
+
+给播放测试加上 `--define=BUFFER_CASES=repeat,slow --define=BUFFER_COMPLETE=true`，可以持续播放到第 23 秒，观察反复断流和带宽持续不足的影响。纯下载测试绕过 mpv，对比 HTTP 直连、界面 isolate 中继和独立 isolate 中继。界面阻塞可能让数据短暂中断，即使平均下载速度看起来正常。播放测试默认使用 mpv 软解，关闭画面和声音输出。可加上 `--define=BUFFER_CASES=steady --define=BUFFER_RENDER=true` 单独验证 GPU 输出。运行其他测试前，先停止 Python 服务，再启动 Node 合成服务器。播放测试测量的是播放进度和缓存暂停，无法据此判断真机硬解性能、实际首帧时间或某台电视卡顿的具体原因。
 
 运行 `flutter test test/playback_health_test.dart test/playback_diagnostic_settings_test.dart test/media_relay_serving_test.dart test/strm_relay_test.dart` 检查判定和中继。准备合成视频、启动测试服务并转发端口后，运行 `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/android_tv_diagnostics_native_test.dart`。测试会将播放协商延迟 6.5 秒，在传输途中暂停发送媒体数据 7.4 秒，并在内存中接收报告。测试还会检查暂停播放和重试期间关闭开关的行为。加上 `--define DIAGNOSTIC_REMOTE=true` 可验证系统遥控器。看到 `DIAGNOSTIC_REMOTE_READY` 后依次按确认、向下六次、确认、返回。
 
 测试解码时，运行 `bash tool/generate_truehd_fixture.sh` 并启动 `node tool/fixture_server.cjs`。在专用 Android 模拟器上用 `adb reverse` 转发 5277 端口后，运行 `python3 tool/run_android_test.py ANDROID_DEVICE_ID --mode debug --target integration_test/truehd_native_test.dart`。如果模拟器无法创建 EGL 表面，加上 `--define EXPECT_VIDEO_OUTPUT_FAILURE=true` 检查视频输出失败时的上报流程。再单独用 `--define HEADLESS_AUDIO_TEST=true` 关闭画面输出，检查视频解码重试和音轨解码失败。硬件解码和实际显示效果仍需真机验证。
+
+在 Android TV API 34 模拟器上纯下载 4K HEVC 合成片时，界面停顿 900 毫秒，原版中继最长断流的中位数为 913 毫秒，独立中继为 21 毫秒。两种方式在 6 轮限速测试中的传输速率中位数均约为 66 Mbps。另一次 GPU 输出测试让每个媒体请求延迟 2.5 秒。从头播放时，请求数从 4 次降至 1 次，屏幕采样观察到画面开始变化的时间从约 12.2–12.5 秒缩短至 4.9–5.2 秒。从第 8 秒续播时仍需 3 次请求，画面开始变化的时间从约 11.8–12.1 秒缩短至 9.2–9.6 秒。计时从 `PlaybackSession.open` 开始，测试覆盖纹理输出。真机的 MediaCodec 直出仍需单独验证。
 
 ### 网络和远程配置测试
 

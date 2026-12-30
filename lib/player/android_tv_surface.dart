@@ -10,11 +10,11 @@ import '../core/subtitles.dart';
 import 'matroska_pgs.dart';
 import 'pgs_packets.dart';
 
-typedef TvSurfacePlan = ({Size size, bool matroska, bool prebuffer});
+typedef TvSurfacePlan = ({Size size, bool matroska});
 
-/// Direct MediaCodec output is useful when the original picture is larger
-/// than the Flutter layer. Server HLS may have entirely different dimensions.
-TvSurfacePlan? tvSurfacePlan(Json source, Size display) {
+/// Only use known, unrotated original-video dimensions as a texture hint.
+/// Server HLS may have entirely different dimensions.
+Size? tvVideoSize(Json source, Size display) {
   if (source['IsInfiniteStream'] == true ||
       source['LiveStreamId'] != null ||
       !display.isFinite ||
@@ -47,18 +47,25 @@ TvSurfacePlan? tvSurfacePlan(Json source, Size display) {
       w > 4096 ||
       h > 2160 ||
       w != w.round() ||
-      h != h.round() ||
-      (w <= display.width && h <= display.height)) {
+      h != h.round()) {
+    return null;
+  }
+  return Size(w, h);
+}
+
+/// Direct MediaCodec output is useful when the original picture is larger
+/// than the Flutter layer. Other known sizes can use a prepared GPU texture.
+TvSurfacePlan? tvSurfacePlan(Json source, Size display) {
+  final size = tvVideoSize(source, display);
+  if (size == null ||
+      (size.width <= display.width && size.height <= display.height)) {
     return null;
   }
   return (
-    size: Size(w, h),
+    size: size,
     matroska: const {'mkv', 'matroska'}.contains(
       string(source['Container']).split(',').first.trim().toLowerCase(),
     ),
-    // On the test TV, AV1 drops several frames waiting for its second
-    // picture. HEVC, AVC and VP9 start faster without an initial cache pause.
-    prebuffer: codec == 'av1',
   );
 }
 
@@ -99,7 +106,6 @@ class AndroidTvSurface {
   Completer<void>? _lease;
   Future<void> _changes = Future.value();
   bool _texture = false;
-  bool _prebuffer = false;
   bool _closed = false;
 
   bool get active => view.value != null;
@@ -129,9 +135,6 @@ class AndroidTvSurface {
       scope.check();
       if (!_ready.isCompleted || !attached) {
         await useTexture(TextureReason.timeout);
-      } else if (_prebuffer != plan.prebuffer) {
-        await write('cache-pause-initial', plan.prebuffer ? 'yes' : 'no');
-        _prebuffer = plan.prebuffer;
       }
     } on Cancelled {
       await useTexture(TextureReason.cancelled);
@@ -302,7 +305,6 @@ class AndroidTvSurface {
     _clearCaption();
     view.value = null;
     if (!_ready.isCompleted) _ready.complete();
-    if (_prebuffer) await write('cache-pause-initial', 'no');
     if (wasActive) await write('vid', 'auto');
   });
 

@@ -170,13 +170,23 @@ class NetworkProxy {
   }
 }
 
-/// All outgoing app HTTP runs on the main isolate. A route change invalidates
-/// both active transfers and idle keep-alive sockets. Long-lived API clients
-/// transparently obtain a fresh pool on the next request.
+/// A route change invalidates active transfers and idle keep-alive sockets
+/// across isolates. API clients obtain a fresh pool on the next request.
 abstract final class AppNetwork {
   static NetworkProxy _proxy = NetworkProxy.off;
   static final _clients = <_AppClient>{};
   static final _streams = <HttpClient>{};
+  static final _workers = <void Function()>{};
+
+  /// Capture the effective route and register teardown before spawning. Never
+  /// allow an existing worker to keep a previous proxy or fall back to direct.
+  static NetworkProxy registerMediaWorker(void Function() stop) {
+    _workers.add(stop);
+    return _proxy;
+  }
+
+  static void unregisterMediaWorker(void Function() stop) =>
+      _workers.remove(stop);
 
   static void configure(NetworkProxy next) {
     final previous = _proxy;
@@ -185,6 +195,9 @@ abstract final class AppNetwork {
         previous.enabled == next.enabled &&
         (!next.enabled || previous.url == next.url)) {
       return;
+    }
+    for (final stop in _workers.toList()) {
+      stop();
     }
     for (final client in _clients) {
       client._reset();

@@ -8,6 +8,7 @@ import 'package:jellume/core/models.dart';
 import 'package:jellume/core/network_proxy.dart';
 import 'package:jellume/core/state.dart';
 import 'package:jellume/player/session.dart';
+import 'package:jellume/ui/tv_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -21,6 +22,7 @@ void main() {
     'Emby STRM plays, seeks and reports the selected version on both routes',
     (tester) async {
       if (!isAppleTv) MediaKit.ensureInitialized();
+      final androidTv = !isAppleTv && await TvMode.detectAndroidTv();
       const port = int.fromEnvironment(
         'JELLUME_FIXTURE_PORT',
         defaultValue: 5277,
@@ -78,6 +80,8 @@ void main() {
       final streams = <(Uri, int)>[];
       var leaked = false;
       var blocked = false;
+      var supportsStreaming = false;
+      var serverUnavailable = false;
       var negotiations = 0;
       proxy.listen((req) async {
         final uri = req.uri;
@@ -117,13 +121,20 @@ void main() {
                   'Id': 'other',
                   'Path': 'http://192.168.1.27:8080/wrong',
                 },
-                source,
+                {
+                  ...source,
+                  if (supportsStreaming) 'SupportsDirectStream': true,
+                },
               ],
             }),
           );
         } else if (path.endsWith('/stream')) {
           streams.add((uri, negotiations));
-          await serveStaticFixture(req, fixture);
+          if (serverUnavailable) {
+            req.response.statusCode = 503;
+          } else {
+            await serveStaticFixture(req, fixture);
+          }
         } else {
           if (path.endsWith('/Sessions/Playing/Progress')) {
             progress.add(object(jsonDecode(body)));
@@ -142,6 +153,7 @@ void main() {
         app: app,
         server: server,
         appleTv: isAppleTv,
+        androidTvDisplay: androidTv ? const Size(1920, 1080) : null,
         videoConfiguration: const bool.fromEnvironment('HEADLESS_VIDEO_TEST')
             ? const VideoControllerConfiguration(vo: 'null')
             : null,
@@ -179,13 +191,19 @@ void main() {
         );
       }
 
-      for (final (mode, deny, useServer) in [
-        (StrmPlaybackMode.auto, false, false),
-        (StrmPlaybackMode.auto, true, true),
-        (StrmPlaybackMode.serverOnly, false, true),
-        (StrmPlaybackMode.directOnly, false, false),
+      for (final (mode, deny, useServer, streaming, failServer) in [
+        (StrmPlaybackMode.auto, false, false, false, false),
+        (StrmPlaybackMode.auto, true, true, false, false),
+        (StrmPlaybackMode.serverOnly, false, true, true, false),
+        (StrmPlaybackMode.directOnly, false, false, true, false),
+        if (androidTv) ...[
+          (StrmPlaybackMode.auto, false, true, true, false),
+          (StrmPlaybackMode.auto, false, false, true, true),
+        ],
       ]) {
         blocked = deny;
+        supportsStreaming = streaming;
+        serverUnavailable = failServer;
         await app.setStrmPlaybackMode(server, mode);
         final start = requests.length;
         final previous = negotiations;
@@ -213,9 +231,13 @@ void main() {
         );
         final calls = requests.skip(start);
         expect(negotiations, previous + 1);
-        expect(calls.contains('/strm'), mode != StrmPlaybackMode.serverOnly);
+        expect(calls.contains('/strm'), !useServer || deny);
         expect(calls.contains('/cdn'), !useServer);
-        expect(calls.contains('/library/emby/Videos/demo/stream'), useServer);
+        const serverPath = '/library/emby/Videos/demo/stream';
+        expect(calls.contains(serverPath), useServer || failServer);
+        if (failServer) {
+          expect(calls.where((p) => p == serverPath), hasLength(1));
+        }
         if (deny) expect(calls.where((p) => p == '/strm'), hasLength(1));
       }
       // Detach the native video surface before the binding checks for leaks.
@@ -235,7 +257,7 @@ void main() {
       expect(agents, {app.api(server).userAgent});
       expect(
         requests.where((p) => p.endsWith('/Sessions/Playing/Stopped')),
-        hasLength(4),
+        hasLength(androidTv ? 6 : 4),
       );
     },
     semanticsEnabled: !isAppleTv,
