@@ -20,6 +20,7 @@ import 'link_qr.dart';
 import 'remote_configuration.dart';
 import '../core/playback_quality.dart';
 import '../core/state.dart';
+import '../player/external_player.dart';
 import '../player/playback_fullscreen.dart';
 import '../player/playback_window.dart';
 import 'components.dart';

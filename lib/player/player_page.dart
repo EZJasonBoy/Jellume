@@ -99,6 +99,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Timer? hide;
   final _segmentFocus = FocusNode(debugLabel: 'Skip segment');
   bool _stopAfterEpisode = false, _dismissedNext = false;
+  int _externalNoticeSeen = 0;
   bool _foreground = true;
   bool _reportScheduled = false;
 
@@ -301,6 +302,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   void update() {
+    final owner = session;
+    if (owner != null &&
+        owner.externalPlayerNoticeRevision != _externalNoticeSeen) {
+      _externalNoticeSeen = owner.externalPlayerNoticeRevision;
+      final notice = owner.externalPlayerNotice;
+      if (notice != null && mounted && !exiting) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !exiting) toast(context, context.tr(notice));
+        });
+      }
+    }
+    if (owner?.externalPlaybackFinished == true && !exiting) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !exiting) unawaited(exit());
+      });
+    }
     if (session?.player.state.completed == false) _dismissedNext = false;
     syncPlaybackWindow();
     if (mounted) setState(() {});

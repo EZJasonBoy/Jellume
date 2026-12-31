@@ -752,6 +752,17 @@ void main() {
       expect(app.value('rewindSeconds'), greaterThan(original));
       await _key(tester, LogicalKeyboardKey.arrowDown);
       expect(_hasFocus(sliders.at(1)), isTrue);
+      // The Android-only external player toggle sits between the sliders
+      // and the cache fields; the remote must land on it and operate it.
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      final externalToggle = find.widgetWithText(
+        SwitchListTile,
+        '使用外部播放器',
+      );
+      expect(_hasFocus(externalToggle), isTrue);
+      expect(app.flag('useExternalPlayer'), isFalse);
+      await _key(tester, LogicalKeyboardKey.select);
+      expect(app.flag('useExternalPlayer'), isTrue);
       await _key(tester, LogicalKeyboardKey.arrowDown);
       expect(_hasFocus(_tvField('预读缓存上限')), isTrue);
       await _editWithRemote(tester, '预读缓存上限', '9000');
@@ -776,6 +787,8 @@ void main() {
     );
     expect(app.value(tvForwardCacheSetting), 128);
     expect(app.value(tvBackCacheSetting), 32);
+    // The external player toggle is Android-only and must not appear here.
+    expect(find.text('使用外部播放器'), findsNothing);
     await _focusControl(tester, find.byType(Slider).last);
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(_hasFocus(_tvField('预读缓存上限')), isTrue);

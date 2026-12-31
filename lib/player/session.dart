@@ -31,6 +31,7 @@ import 'android_tv_surface.dart';
 import 'android_tv_video.dart';
 import 'apple_tv_player.dart';
 import 'cache_speed.dart';
+import 'external_player.dart';
 import 'hardware_decoding.dart';
 import 'matroska_dolby_vision.dart';
 import 'media_relay.dart';
@@ -221,6 +222,11 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   bool closed = false, ready = false, loading = true, transcode = false;
+  // Set when an external player handled this item and has closed again;
+  // the page then leaves playback so progress is shown on the detail page.
+  bool externalPlaybackFinished = false;
+  String? externalPlayerNotice;
+  int externalPlayerNoticeRevision = 0;
   Object? _error;
   Object? get error => _error;
   set error(Object? value) {

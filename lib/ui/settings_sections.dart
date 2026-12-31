@@ -163,6 +163,15 @@ extension _SettingsSections on _SettingsDetailState {
         _slider(app, 'rewindSeconds', '后退间隔', 5, 120, unit: ' 秒'),
         _slider(app, 'forwardSeconds', '前进间隔', 5, 120, unit: ' 秒'),
       ]),
+      if (externalPlayerSupported && !appleTv)
+        _SettingSection(context.tr('外部播放器'), [
+          _toggle(
+            app,
+            externalPlayerSetting,
+            '使用外部播放器',
+            '仅杜比视界片源使用外部播放器（如 DV Player），其他片子仍用内置播放器，保留字幕与弹幕。外部播放时没有弹幕。',
+          ),
+        ]),
       if (supportsDefaultPlaybackBitrate(
         television: TvMode.isTelevision(context),
       ))
