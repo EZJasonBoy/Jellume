@@ -54,8 +54,31 @@ target 'Runner' do
   end
 end
 
+# The pinned AVFoundation plugin configures a BT.709 BGRA output for Flutter
+# textures. A platform AVPlayerLayer must never attach that extra output.
+def jellume_platform_player(project, target)
+  file = target.source_build_phase.files.find { |f| File.basename(f.file_ref.path) == 'VideoPlayer.swift' }
+  raise 'Missing AVFoundation player source' unless file
+  source = File.read(file.file_ref.real_path)
+  attach = 'item.add(pixelBufferSource.videoOutput)'
+  raise 'Check video_player_avfoundation output handling' unless source.scan(attach).size == 1
+  source.sub!(attach, <<~SWIFT.strip)
+    if self is TextureBasedVideoPlayer {
+              #{attach}
+            } else {
+              item.appliesPerFrameHDRDisplayMetadata = true
+            }
+  SWIFT
+  copy = File.join(__dir__, 'Pods/JellumePlatformPlayer.swift')
+  File.write(copy, source) unless File.exist?(copy) && File.read(copy) == source
+  file.file_ref = project.main_group.new_file('JellumePlatformPlayer.swift')
+  lookup = project.main_group.new_file('../PlayerPlugin/JellumePlayerLookup.swift')
+  target.source_build_phase.add_file_reference(lookup, true)
+end
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
+    jellume_platform_player(installer.pods_project, target) if target.name == 'video_player_avfoundation'
     flutter_additional_ios_build_settings(target)
   end
 end

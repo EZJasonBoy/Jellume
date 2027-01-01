@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:jellume/core/api.dart';
@@ -144,11 +144,13 @@ class _Player extends AppleTvPlayer {
   final failures = <Object>[];
   Duration? pausedPosition;
   List<AudioTrack> nativeTracks = [];
+  bool dolbyHls = false;
   @override
   Future<Json?> capabilities() async => {
     'hevcHardware': true,
     'hdr10': true,
     'dolbyVision': true,
+    'dolbyHls': dolbyHls,
     'hlg': true,
   };
 
@@ -239,6 +241,270 @@ void main() {
     await session.stop();
     session.dispose();
     app.dispose();
+  });
+
+  group('Dolby Vision through local fMP4', () {
+    const channel = MethodChannel('app.altriayu.jellume/tvos_dolby');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<({bool aac, int audio})> routes;
+    late List<Uri> originals;
+    late List<String> closed;
+    late List<Json> captions;
+    setUp(() {
+      routes = [];
+      originals = [];
+      closed = [];
+      captions = [];
+      app.settings['preferHwDecode'] = true;
+      player.dolbyHls = true;
+      api.source['Container'] = 'mkv';
+      api.source['MediaStreams'] = [
+        {
+          'Index': 0,
+          'Type': 'Video',
+          'Codec': 'hevc',
+          'DvProfile': 7,
+          'DvBlSignalCompatibilityId': 6,
+        },
+        {'Index': 2, 'Type': 'Audio', 'Codec': 'truehd', 'Language': 'eng'},
+        {'Index': 7, 'Type': 'Audio', 'Codec': 'aac', 'Language': 'jpn'},
+      ];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        switch (call.method) {
+          case 'open':
+            final audio = args['audio'] as int;
+            final aac = args['aac'] as bool;
+            routes.add((aac: aac, audio: audio));
+            expect(args['url'], startsWith('http://127.0.0.1:'));
+            expect(args['url'], isNot(contains('synthetic')));
+            originals.add(Uri.parse(args['url'] as String));
+            return {
+              'profile': 7,
+              'subtitles': captions,
+              'level': 6,
+              'width': 3840,
+              'height': 2160,
+              'fps': 23.976,
+              'codec': 'hvc1.2.4.L153.90',
+              'audioChannels': audio == 7 ? 2 : 6,
+              'audioRate': 48000,
+              'sourceAudio': audio == 7 ? 'aac' : 'truehd',
+              'audioFrame': audio == 7 || aac ? 1024 : 4608,
+              'audioMode': audio == 7
+                  ? 0
+                  : aac
+                  ? 2
+                  : 1,
+              'times': [0, 2000000, 4000000, 6000000],
+              'folder': Directory.systemTemp.path,
+            };
+          case 'segment':
+            return {'video': 50, 'audio': 10, 'rpu': 48};
+          case 'prepareDisplay':
+            return null;
+          case 'close':
+            closed.add(args['id'] as String);
+            return null;
+        }
+        fail('unexpected operation');
+      });
+      addTearDown(() async {
+        await session.stop();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+    });
+    test('Dolby speed counts origin reads without reports and resets on audio change', () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      var reads = 0;
+      origin.listen((request) {
+        reads++;
+        request.response.add(Uint8List(65536));
+        request.response.close();
+      });
+      final server = api.connection = Server.fromJson({
+        ...fixtureServer.toJson(),
+        'address': 'http://127.0.0.1:${origin.port}',
+      });
+      final local = _App(app.preferences, api)
+        ..servers = [server]
+        ..settings['preferHwDecode'] = true;
+      addTearDown(local.dispose);
+      final playback = PlaybackSession(
+        app: local,
+        server: server,
+        item: MediaItem({
+          'Id': 'film',
+          'MediaSources': [api.source],
+        }),
+        appleTv: true,
+        appleTvPlayerFactory: (config) => _Player(config)
+          ..dolbyHls = true
+          ..readMedia = (uri) async {
+            expect((await http.get(uri)).body, contains('#EXTM3U'));
+          },
+      );
+      addTearDown(() async {
+        await playback.stop();
+        playback.dispose();
+      });
+      final speed = playback.cacheSpeed;
+      Future<void> readOriginal() async {
+        final measured = Completer<void>();
+        void observe() {
+          if (speed.value > 0 && !measured.isCompleted) measured.complete();
+        }
+
+        speed.addListener(observe);
+        try {
+          expect((await http.get(originals.last)).bodyBytes.length, 65536);
+          await measured.future.timeout(const Duration(seconds: 3));
+        } finally {
+          speed.removeListener(observe);
+        }
+      }
+
+      await playback.open();
+      expect(playback.error, isNull);
+      expect(playback.appleTvDolby?.audioPath, 'TrueHD → FLAC');
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+      expect(reads, 0);
+      expect(speed.value, 0);
+      await readOriginal();
+      await playback.selectAudio(
+        playback.audioTracks.singleWhere((t) => t.id == 'server:7'),
+      );
+      expect(playback.appleTvDolby?.audioPath, 'AAC');
+      expect(speed.value, 0);
+      expect(originals, hasLength(2));
+      await readOriginal();
+      expect(reads, 2);
+      await playback.stop();
+      expect(speed.value, 0);
+    });
+    test('MKV subtitle selection keeps its stream index across audio changes', () async {
+      captions.addAll([
+        {'index': 10, 'ordinal': 1, 'codec': 'pgs', 'title': 'PGS'},
+        {'index': 11, 'ordinal': 2, 'codec': 'ass', 'title': 'ASS'},
+      ]);
+      api.source['DefaultSubtitleStreamIndex'] = 10;
+      api.source['MediaStreams'] = [
+        ...objects(api.source['MediaStreams']),
+        for (final c in captions)
+          {
+            'Index': c['index'],
+            'Type': 'Subtitle',
+            'Codec': c['codec'],
+            'IsExternal': false,
+          },
+      ];
+      app.settings['preferredSubtitleLanguage'] = 'auto';
+      await session.open();
+      expect(session.ready, true);
+      expect(player.state.tracks.subtitle.map((t) => t.id), ['no', '1', '2']);
+      expect(session.reportBody()['SubtitleStreamIndex'], 10);
+      final ass = player.state.tracks.subtitle.last;
+      await session.selectSubtitle(ass);
+      expect(session.reportBody()['SubtitleStreamIndex'], 11);
+      await session.selectAudio(
+        session.audioTracks.singleWhere((t) => t.id == 'server:7'),
+      );
+      expect(session.reportBody()['SubtitleStreamIndex'], 11);
+      expect(session.serverSubtitleIndices, isNot(contains('2')));
+      expect(session.embeddedSubtitleStream(ass)?['Index'], 11);
+      expect(api.subtitleRequests, 0);
+    });
+    test('a FLAC rejection retries AAC once with the same track and server session', () async {
+      player.failures.add(const FormatException());
+      await session.open(position: const Duration(seconds: 2));
+      expect(session.ready, true);
+      expect(session.error, isNull);
+      expect(session.appleTvDolby?.audioPath, 'TrueHD → AAC');
+      expect(routes, [(aac: false, audio: 2), (aac: true, audio: 2)]);
+      expect(api.negotiations, 1);
+      expect(session.reportBody()['AudioStreamIndex'], 2);
+      expect(session.reportBody()['PlayMethod'], 'DirectPlay');
+      expect(
+        player.starts.map((e) => e.position),
+        everyElement(const Duration(seconds: 2)),
+      );
+      expect(closed, hasLength(1));
+      await session.stop();
+      expect(closed.toSet(), hasLength(2));
+    });
+    test(
+      'a track switch rebinds the new stream at the paused position',
+      () async {
+        await session.open();
+        expect(session.appleTvDolby?.audioPath, 'TrueHD → FLAC');
+        await player.pause();
+        session.lastPosition = const Duration(seconds: 3);
+        await session.selectAudio(
+          session.audioTracks.singleWhere((t) => t.id == 'server:7'),
+        );
+        expect(session.appleTvDolby?.audioPath, 'AAC');
+        expect(player.starts.last, (
+          position: const Duration(seconds: 3),
+          play: false,
+        ));
+        expect(routes, [(aac: false, audio: 2), (aac: false, audio: 7)]);
+        expect(session.reportBody()['AudioStreamIndex'], 7);
+        expect(closed, hasLength(1));
+      },
+    );
+    test('a rejected original is never retried as AAC or mpv', () async {
+      player.failures.add(ApiException(403));
+      await session.open();
+      expect(session.ready, isFalse);
+      expect(session.error, isA<ApiException>());
+      expect(routes, [(aac: false, audio: 2)]);
+      expect(api.negotiations, 1);
+      expect(closed, hasLength(1));
+    });
+    test('a late audio rejection preserves pause and cannot retry twice', () async {
+      await session.open();
+      await player.pause();
+      session.lastPosition = const Duration(seconds: 4);
+      final stale = player.onTerminalError!;
+      stale(null);
+      await drain();
+      expect(session.ready, isTrue);
+      expect(session.appleTvDolby?.audioPath, 'TrueHD → AAC');
+      expect(player.starts.last, (
+        position: const Duration(seconds: 4),
+        play: false,
+      ));
+      stale(null);
+      await drain();
+      expect(routes, [(aac: false, audio: 2), (aac: true, audio: 2)]);
+      player.onTerminalError!(null);
+      await drain();
+      expect(session.ready, isTrue);
+      expect(player.useLocalDecoder, isTrue);
+      expect(session.appleTvDolby, isNull);
+      expect(routes, hasLength(2));
+    });
+    test(
+      'two rejected renditions retire before the local decoder is used',
+      () async {
+        player.failures.addAll([
+          const FormatException(),
+          const FormatException(),
+        ]);
+        await session.open();
+        expect(session.ready, isTrue);
+        expect(session.appleTvDolby, isNull);
+        expect(player.useLocalDecoder, isTrue);
+        expect(routes, [(aac: false, audio: 2), (aac: true, audio: 2)]);
+        expect(api.negotiations, 2);
+        expect(closed.toSet(), hasLength(2));
+      },
+    );
   });
 
   test(

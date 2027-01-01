@@ -80,6 +80,22 @@ void main() {
   });
 
   group('CacheSpeedMonitor', () {
+    test('a three-second window smooths bursts and expires idle reads', () {
+      final sample = RelaySpeedSample(0, 0, window: const Duration(seconds: 3));
+      expect(sample.update(6000, 500), 12000);
+      expect(sample.update(6000, 1500), 4000);
+      expect(sample.update(6000, 2000), 3000);
+      expect(sample.update(12000, 2500), 4800);
+      expect(sample.update(12000, 3500), 2000);
+      expect(sample.update(12000, 5500), 0);
+      // A delayed tick uses the actual elapsed time, and a restarted
+      // counter must not include any bytes from the previous transfer.
+      expect(sample.update(24000, 9500), 3000);
+      expect(sample.update(0, 10000), 0);
+      expect(sample.update(1000, 10500), 2000);
+      expect(sample.update(1000, 16500), 0);
+    });
+
     test('polls periodically without overlapping slow reads and resets safely', () async {
       final firstRead = Completer<String>();
       var calls = 0;

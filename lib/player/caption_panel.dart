@@ -367,8 +367,9 @@ class CaptionOverlay extends StatelessWidget {
             child: ListenableBuilder(
               listenable: session.progress,
               builder: (context, _) {
-                final tracks = session.captions?.tracks;
-                if (tracks == null) return const SizedBox.shrink();
+                final tracks =
+                    session.captions?.tracks ??
+                    [session.androidDolby?.externalCaptions];
                 final time = session.captionTimeMs;
                 return Stack(
                   fit: StackFit.expand,

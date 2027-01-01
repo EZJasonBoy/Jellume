@@ -24,7 +24,7 @@ int parseCacheSpeed(String raw) {
   return parsed.round();
 }
 
-/// Polls libmpv's `cache-speed` property without overlapping reads or racing teardown.
+/// Samples relay traffic or polls libmpv without racing player teardown.
 class CacheSpeedMonitor {
   final Future<String> Function(String property)? readProperty;
   final Duration interval;
@@ -58,12 +58,17 @@ class CacheSpeedMonitor {
   /// libmpv still reports the last completed read's speed.
   void startRelay(
     ({int bytes, int atMs}) Function() received, {
+    Duration window = Duration.zero,
     void Function(int bytesPerSecond)? onSample,
   }) {
     if (_closed || _disposed || _running) return;
     _running = true;
     final initial = received();
-    final sample = RelaySpeedSample(initial.bytes, initial.atMs);
+    final sample = RelaySpeedSample(
+      initial.bytes,
+      initial.atMs,
+      window: window,
+    );
     _timer = Timer.periodic(interval, (_) {
       // Measure at the socket worker. A late UI tick can receive several
       // samples together and must not imply a burst of network traffic.
@@ -161,14 +166,25 @@ class CacheSpeedMonitor {
 }
 
 class RelaySpeedSample {
-  RelaySpeedSample(this._bytes, this._time);
-  int _bytes, _time;
+  RelaySpeedSample(int bytes, int ms, {Duration window = Duration.zero})
+    : _windowMs = window.inMilliseconds,
+      _history = [(bytes: bytes, atMs: ms)];
+  final int _windowMs;
+  final List<({int bytes, int atMs})> _history;
 
   int update(int bytes, int ms) {
-    final elapsed = ms - _time;
-    final delta = bytes - _bytes;
-    _time = ms;
-    _bytes = bytes;
+    final last = _history.last;
+    if (ms <= last.atMs || bytes < last.bytes) {
+      _history.clear();
+    }
+    // Keep at least the previous sample across a delayed timer tick. With
+    // no window, Android's buffering logic still sees each individual tick.
+    while (_history.length > 1 && _history.first.atMs < ms - _windowMs) {
+      _history.removeAt(0);
+    }
+    _history.add((bytes: bytes, atMs: ms));
+    final elapsed = ms - _history.first.atMs;
+    final delta = bytes - _history.first.bytes;
     return elapsed <= 0 || delta <= 0
         ? 0
         : delta * Duration.millisecondsPerSecond ~/ elapsed;

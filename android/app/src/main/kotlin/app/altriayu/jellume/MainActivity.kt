@@ -165,12 +165,18 @@ class MainActivity : FlutterActivity() {
                 TvVideoSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger),
             )
         }
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            DolbyVideoFactory.TYPE,
+            DolbyVideoFactory(flutterEngine.dartExecutor.binaryMessenger, isTelevision()),
+        )
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.altriayu.jellume/device")
             .setMethodCallHandler { call, result ->
                 if (call.method == "startCrashRecording") {
                     result.success(LocalCrashRecording.start(applicationContext))
                 } else if (call.method == "isTelevision") {
                     result.success(isTelevision())
+                } else if (call.method == "dolbyVisionDisplay") {
+                    result.success(supportsDolbyDisplay(window.decorView.display))
                 } else if (call.method == "playbackEnvironment") {
                     result.success(applicationContext.playbackEnvironment())
                 } else if (call.method == "appInfo") {

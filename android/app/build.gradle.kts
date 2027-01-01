@@ -152,6 +152,12 @@ flutter {
 }
 
 dependencies {
+    // The FFmpeg audio extension is built for this exact Media3 release.
+    // Only the Dolby Vision player registers it. Keep a single playback clock.
+    val media3 = "1.11.2"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("io.put:media3-ffmpeg-decoder:${media3}+1")
     // File-only NDK bridge. Do not include sentry-android's automatic uploader.
     implementation("io.sentry:sentry-native-ndk:0.17.8")
 }

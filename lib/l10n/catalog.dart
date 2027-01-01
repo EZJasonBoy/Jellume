@@ -1402,6 +1402,42 @@ const messageCatalog = <String, List<String>>{
   '章节': ['Chapters', '章節', 'チャプター'],
   '章节 {0}': ['Chapter {0}', '章節 {0}', 'チャプター {0}'],
   '媒体版本与码率': ['Media version and bitrate', '媒體版本與位元率', 'メディアバージョンとビットレート'],
+  '视频解码 · {0}': ['Video decoding · {0}', '影片解碼 · {0}', '映像デコード · {0}'],
+  '如需自动切换，请在 Apple TV 上开启「匹配动态范围」': [
+    'For automatic switching, enable Match Dynamic Range on Apple TV',
+    '如需自動切換，請在 Apple TV 上開啟「符合動態範圍」',
+    '自動で切り替えるには Apple TV の「ダイナミックレンジに合わせる」をオンにしてください',
+  ],
+  '未使用 Android 杜比视界专用解码器': [
+    'The Android Dolby Vision decoder is inactive',
+    '未使用 Android 杜比視界專用解碼器',
+    'Android の Dolby Vision 専用デコーダーは使用していません',
+  ],
+  '已通过 SurfaceView 显示首帧': [
+    'First frame rendered on SurfaceView',
+    '已透過 SurfaceView 顯示首幀',
+    'SurfaceView に最初のフレームを描画しました',
+  ],
+  '检测到动态元数据 RPU': [
+    'RPU dynamic metadata detected',
+    '偵測到 RPU 動態中繼資料',
+    'RPU 動的メタデータを検出しました',
+  ],
+  '尚未确认动态元数据 RPU': [
+    'RPU dynamic metadata unconfirmed',
+    '尚未確認 RPU 動態中繼資料',
+    'RPU 動的メタデータは未確認です',
+  ],
+  '解码输出为 BT.2020 PQ': [
+    'Decoder output in BT.2020 PQ',
+    '解碼輸出為 BT.2020 PQ',
+    'デコーダー出力は BT.2020 PQ です',
+  ],
+  '首选音轨不受支持，已保留当前音轨': [
+    'Preferred audio track unsupported. The current track is still playing.',
+    '不支援偏好的音軌，已保留目前的音軌',
+    '優先音声トラックが非対応のため、現在の音声を継続しています',
+  ],
   '尝试 Dolby Vision 8.1 兼容播放': [
     'Try Dolby Vision 8.1 compatibility mode',
     '嘗試 Dolby Vision 8.1 相容播放',

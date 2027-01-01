@@ -45,7 +45,9 @@ import video_player_tvos
     LocalPlayback().register(engineBridge.applicationRegistrar)
     let messenger = engineBridge.applicationRegistrar.messenger()
     let videoPlugin = engineBridge.pluginRegistry.valuePublished(byPlugin: "VideoPlayerPlugin") as? VideoPlayerPlugin
-    PlaybackDiagnostics(plugin: videoPlugin).register(with: messenger)
+    let diagnostics = PlaybackDiagnostics(plugin: videoPlugin)
+    diagnostics.register(with: messenger)
+    DolbyMuxPlugin().register(with: messenger, display: diagnostics)
     TopShelfBridge().register(with: messenger)
     let cloud = FlutterMethodChannel(name: "app.altriayu.jellume/cloud", binaryMessenger: messenger)
     cloud.setMethodCallHandler { call, result in

@@ -10,12 +10,9 @@ extension VideoPlayerPlugin {
   public func jellumeLayerItem(id: Int64) -> AVPlayerItem? {
     guard let owner = playersByIdentifier[id], !(owner is FVPTextureBasedVideoPlayer),
           let item = owner.player.currentItem else { return nil }
-    // 0.0.2 attaches its 8-bit BGRA texture output even for platform views.
-    // This item is presented by AVPlayerLayer and has no texture consumer.
-    let textureOutput = owner.pixelBufferSource.videoOutput
-    if item.outputs.contains(where: { $0 === textureOutput }) {
-      item.remove(textureOutput)
-    }
+    // Platform views never request a BGRA pixel buffer. The native layer
+    // handles per-frame display metadata as well as fit and cropping.
+    item.appliesPerFrameHDRDisplayMetadata = true
     return item
   }
 

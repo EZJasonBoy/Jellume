@@ -102,6 +102,7 @@ class _Fixture extends MediaApi {
 
   Future<TvPlaybackPlan> plan({
     Json? capabilities = _caps,
+    bool hardware = true,
     bool known = true,
     int? audio,
     String? language,
@@ -118,10 +119,114 @@ class _Fixture extends MediaApi {
     maxBitrate: maxBitrate,
     minimumStage: stage,
     capabilities: capabilities,
+    preferHardware: hardware,
   );
 }
 
 void main() {
+  const withDolbyHls = {..._caps, 'dolbyHls': true};
+  for (final protocol in ['emby', 'jellyfin']) {
+    for (final profile in [7, 8]) {
+      test(
+        '$protocol Profile $profile MKV keeps TrueHD and one static original',
+        () async {
+          final api = _Fixture(
+            _source(
+              'mkv',
+              {
+                ..._p7,
+                'DvProfile': profile,
+                'DvBlSignalCompatibilityId': profile == 7 ? 6 : 1,
+                'ElPresentFlag': profile == 7 ? 1 : 0,
+                'VideoRangeType': profile == 7 ? 'DOVIWithEL' : 'DOVIWithHDR10',
+              },
+              [_audio(1, 'truehd'), _audio(2, 'aac')],
+            ),
+            protocol: protocol,
+          );
+          final result = await api.plan(capabilities: withDolbyHls);
+          expect(result.dolbyHls, isTrue);
+          expect(result.stage, TvPlaybackStage.direct);
+          expect(result.nextStage, TvPlaybackStage.local);
+          expect(result.playMethod, 'DirectPlay');
+          expect(result.audioIndex, 1);
+          expect(result.requiresEncodingCleanup, isFalse);
+          expect(result.uri.queryParameters['Static'], 'true');
+          expect(api.requests.single['AudioStreamIndex'], 1);
+          expect(api.requests.single['EnableTranscoding'], false);
+          final changed = await api.plan(capabilities: withDolbyHls, audio: 2);
+          expect(changed.audioIndex, 2);
+          expect(changed.dolbyHls, isTrue);
+          final retry = await api.plan(
+            capabilities: withDolbyHls,
+            stage: TvPlaybackStage.local,
+            audio: 1,
+          );
+          expect(retry.dolbyHls, isFalse);
+          expect(retry.stage, TvPlaybackStage.local);
+          expect(retry.audioIndex, 1);
+        },
+      );
+    }
+  }
+  test('Dolby probing accepts alternate server tags and only maps the selected audio', () async {
+    for (final fields in [
+      {'Codec': 'dvhe'},
+      {'Codec': 'hevc', 'ExtendedVideoType': 'Dolby Vision'},
+      {'Codec': 'hevc', 'VideoRange': 'Dolby Vision with HDR10'},
+      {'Codec': 'hevc', 'DvProfile': '7.6'},
+    ]) {
+      final api = _Fixture(
+        _source('matroska,webm', fields, [
+          _audio(1, 'truehd'),
+          {..._audio(2, 'aac'), 'IsExternal': true},
+        ]),
+      );
+      final original = await api.plan(capabilities: withDolbyHls, audio: 1);
+      expect(original.dolbyHls, isTrue);
+      expect(original.audioIndex, 1);
+      final external = await api.plan(capabilities: withDolbyHls, audio: 2);
+      expect(external.dolbyHls, isFalse);
+    }
+  });
+  test('tvOS Dolby HLS requires the output, matching original and hardware preference', () async {
+    final api = _Fixture(_source('mkv', _p7));
+    for (final flag in ['dolbyVision', 'hevcHardware', 'dolbyHls']) {
+      final plan = await api.plan(capabilities: {...withDolbyHls, flag: false});
+      expect(plan.dolbyHls, isFalse);
+    }
+    expect(
+      (await api.plan(capabilities: withDolbyHls, hardware: false)).dolbyHls,
+      isFalse,
+    );
+    expect(
+      (await api.plan(
+        capabilities: withDolbyHls,
+        maxBitrate: 5000000,
+      )).dolbyHls,
+      isFalse,
+    );
+    for (final source in [
+      _source('mp4', _p7),
+      _source('mkv', {'Codec': 'hevc', 'VideoRangeType': 'HDR10'}),
+      _source('mkv', {..._p7, 'DvProfile': 8, 'DvBlSignalCompatibilityId': 4}),
+      _source('mkv', {..._p7, 'Rotation': 90}),
+      _source('mkv', {..._p7, 'Width': 7680}),
+      _source('mkv', _p7)..['LiveStreamId'] = 'live',
+      _source('mkv', _p7)..['IsInfiniteStream'] = true,
+      _source('mkv', _p7, [
+        {..._audio(1, 'aac'), 'IsExternal': true},
+      ]),
+      _source('mkv', _p7)
+        ..['MediaStreams'] = [
+          {'Type': 'Video', ..._p7},
+          {'Type': 'Video', ..._p7},
+        ],
+    ]) {
+      final plan = await _Fixture(source).plan(capabilities: withDolbyHls);
+      expect(plan.dolbyHls, isFalse);
+    }
+  });
   for (final (reason, path) in [
     (TvTranscodeRejection.playlist, 'stream.mp4'),
     (TvTranscodeRejection.audioSelection, 'a.m3u8?AudioStreamIndex=99'),

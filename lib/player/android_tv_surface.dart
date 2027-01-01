@@ -102,7 +102,8 @@ class AndroidTvSurface {
   SupPgs? _external;
   int _selection = 0;
   int _startMs = 0;
-  final _ready = Completer<void>();
+  var _ready = Completer<void>();
+  Size? _reserved;
   Completer<void>? _lease;
   Future<void> _changes = Future.value();
   bool _texture = false;
@@ -117,9 +118,18 @@ class AndroidTvSurface {
   Uint8List displaySet(PgsPacket packet) =>
       packet.displaySet(_external?.at ?? pgs?.at);
 
-  Future<void> prepare(TvSurfacePlan? plan, RequestScope scope) async {
+  Future<void> prepare(
+    TvSurfacePlan? plan,
+    RequestScope scope, {
+    bool deferOutput = false,
+  }) async {
     scope.check();
+    _reserved = null;
     if (_closed || _texture) return;
+    if (deferOutput && active) {
+      await reserveForDolby();
+      scope.check();
+    }
     if (plan == null || (active && plan.size != view.value)) {
       await useTexture(
         plan == null ? TextureReason.notEligible : TextureReason.sizeChanged,
@@ -128,7 +138,26 @@ class AndroidTvSurface {
     }
     _clearCaption();
     if (plan.matroska) pgs = MatroskaPgs()..onChange = updateCaption;
-    view.value = plan.size;
+    // The TV relay needs the PGS reader before the first GET. Attach the
+    // mpv surface only if the native Dolby player actually needs a fallback.
+    _reserved = plan.size;
+    if (!deferOutput) await activate(scope);
+  }
+
+  Future<void> reserveForDolby() => _serialize(() async {
+    if (_closed || _texture || !active) return;
+    _reserved = view.value;
+    await _detach();
+    view.value = null;
+    _ready = Completer<void>();
+  });
+
+  Future<void> activate(RequestScope scope) async {
+    scope.check();
+    final size = _reserved;
+    if (size == null || _closed || _texture) return;
+    _reserved = null;
+    view.value = size;
     final wait = RequestScope.linked([scope]);
     try {
       await Future.any([_ready.future, wait.delay(const Duration(seconds: 2))]);
@@ -302,6 +331,7 @@ class AndroidTvSurface {
     final wasActive = active;
     await _detach();
     _texture = true;
+    _reserved = null;
     _clearCaption();
     view.value = null;
     if (!_ready.isCompleted) _ready.complete();

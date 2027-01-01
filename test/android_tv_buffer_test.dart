@@ -232,6 +232,113 @@ void main() {
       AppNetwork.configure(NetworkProxy.off);
     });
 
+    test(
+      'abandoning the initial GET cannot tear down a pending Cues read',
+      () async {
+        final ranges = <String?>[];
+        final indexRequested = Completer<void>();
+        final discarded = Completer<void>();
+        const deadline = Duration(seconds: 3);
+        origin.listen((req) async {
+          final range = req.headers.value('range');
+          ranges.add(range);
+          final out = req.response;
+          if (range == null) {
+            out.contentLength = 1048576;
+            final socket = await out.detachSocket();
+            socket.done.ignore();
+            try {
+              final bytes = Uint8List(32768);
+              socket.add(bytes);
+              await socket.flush();
+              await indexRequested.future.timeout(deadline);
+              // Let the relay observe the abandoned socket while the next
+              // request is still waiting for headers.
+              for (var i = 0; i < 8; i++) {
+                socket.add(bytes);
+                try {
+                  await socket.flush().timeout(
+                    const Duration(milliseconds: 100),
+                  );
+                } on TimeoutException {
+                  // A pending flush may never complete after a peer reset.
+                  break;
+                }
+                await Future<void>.delayed(const Duration(milliseconds: 2));
+              }
+            } on SocketException {
+              // The obsolete upstream can also be reset by the relay.
+            } finally {
+              socket.destroy();
+              discarded.complete();
+            }
+            return;
+          }
+          indexRequested.complete();
+          await discarded.future.timeout(deadline);
+          out
+            ..statusCode = 206
+            ..headers.set('content-range', 'bytes 1048573-1048575/1048576')
+            ..contentLength = 3
+            ..add([1, 2, 3]);
+          await out.close();
+        });
+        final url = await relay.openForAndroidTv();
+        final player = await Socket.connect(url.host, url.port);
+        try {
+          player.write(
+            'GET ${url.path} HTTP/1.1\r\nHost: ${url.authority}\r\n\r\n',
+          );
+          await player.flush();
+          await player
+              .firstWhere((chunk) => chunk.length > 512)
+              .timeout(deadline);
+        } finally {
+          player.destroy();
+        }
+        final cues = await http
+            .get(url, headers: {'range': 'bytes=1048573-'})
+            .timeout(deadline);
+        expect(cues.statusCode, 206);
+        expect(cues.bodyBytes, [1, 2, 3]);
+        expect(ranges, [null, 'bytes=1048573-']);
+        expect(relay.upstreamFailure, isNull);
+        expect(relay.metrics!.snapshot()['range_retries'], 0);
+      },
+    );
+
+    test(
+      'a truncated active GET still fails and leaves the relay usable',
+      () async {
+        var gets = 0;
+        origin.listen((req) async {
+          final out = req.response;
+          if (++gets == 1) {
+            out.contentLength = 1048576;
+            final socket = await out.detachSocket();
+            socket.add(Uint8List(32768));
+            await socket.flush();
+            socket.destroy();
+            return;
+          }
+          out
+            ..contentLength = 3
+            ..add([1, 2, 3]);
+          await out.close();
+        });
+        final url = await relay.openForAndroidTv();
+        const deadline = Duration(seconds: 3);
+        await expectLater(
+          http.get(url).timeout(deadline),
+          throwsA(isA<http.ClientException>()),
+        );
+        expect(gets, 1);
+        expect((await http.get(url).timeout(deadline)).bodyBytes, [1, 2, 3]);
+        expect(gets, 2);
+        expect(relay.metrics!.snapshot()['transport_errors'], 1);
+      },
+    );
+
     test('worker classifies only a final small range as a tail read', () async {
       final seen = <RelayRange>[];
       final done = Completer<void>();

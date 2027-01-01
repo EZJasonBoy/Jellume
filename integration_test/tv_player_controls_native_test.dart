@@ -5,6 +5,7 @@ import 'package:jellume/core/api.dart';
 import 'package:jellume/core/apple_tv.dart';
 import 'package:jellume/core/models.dart';
 import 'package:jellume/core/state.dart';
+import 'package:jellume/player/cache_speed.dart';
 import 'package:jellume/player/player_page.dart';
 import 'package:jellume/player/session.dart';
 import 'package:jellume/player/status_overlay.dart';
@@ -30,12 +31,19 @@ const _server = Server(
 );
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  if (isAppleTv) {
+    // tvOS may request platform semantics during the first video view.
+    // Include that handle in the baseline so app leaks still fail the test.
+    setUpAll(() => binding.platformDispatcher.semanticsEnabledTestValue = true);
+    tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  }
   testWidgets('TV remote controls playback and restores the drawer trigger', (
     tester,
   ) async {
     final apple = isAppleTv;
     if (apple) {
+      expect(binding.semanticsEnabled, isTrue);
       await Glass.initialize();
     } else {
       expect(await TvMode.detectAndroidTv(), isTrue);
@@ -149,12 +157,33 @@ void main() {
       }
     }
 
-    await waitFor('playback', () => ready(1) && session().player.state.playing);
+    var receivedMedia = false;
+    await waitFor('playback and tvOS media throughput', () {
+      if (apple &&
+          page.evaluate().isNotEmpty &&
+          session().cacheSpeed.value > 0) {
+        receivedMedia = true;
+      }
+      return ready(1) &&
+          session().player.state.playing &&
+          (!apple || receivedMedia);
+    });
     expect(transport, findsNothing);
     await press(select);
     await waitFor('pause on the video', () => !session().player.state.playing);
     await press(LogicalKeyboardKey.arrowDown);
     expect(playFocused(), isTrue);
+    if (apple) {
+      final badge = tester.widget<PlaybackStatusBadge>(
+        find.byType(PlaybackStatusBadge),
+      );
+      expect(badge.cacheSpeed, same(session().cacheSpeed));
+      final label = find.byKey(const ValueKey('player-top-cache-speed'));
+      expect(
+        tester.widget<Text>(label).data,
+        formatCacheSpeed(badge.cacheSpeed.value),
+      );
+    }
     expect(button('快退 15 秒'), findsNothing);
     expect(button('快进 15 秒'), findsNothing);
     await press(LogicalKeyboardKey.goBack);

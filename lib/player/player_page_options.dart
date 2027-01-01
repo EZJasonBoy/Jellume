@@ -235,6 +235,35 @@ extension _PlayerPageOptions on _PlayerPageState {
         context.tr('媒体版本与码率'),
         (trigger) => menus.versions(trigger),
       ),
+      if (s.showDolbyDecoder) AndroidDolbyStatus(s.androidDolby),
+      if (s.showIosDolbyDecoder)
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: Text(
+            context.tr('视频解码 · {0}', [
+              s.applePlayer == null ? 'mpv' : 'AVPlayer',
+            ]),
+          ),
+          subtitle: Text(context.tr('尚未确认动态元数据 RPU')),
+        ),
+      if (s.appleTvDolby case final stream?)
+        ListTile(
+          leading: const Icon(Icons.hdr_on),
+          title: Text(
+            context.tr('视频解码 · {0}', [
+              stream.profile == 7 ? 'Dolby Vision 7 → 8.1' : 'Dolby Vision 8.1',
+            ]),
+          ),
+          subtitle: Text(
+            [
+              'AVPlayer',
+              context.tr('检测到动态元数据 RPU'),
+              if (stream.audioPath.isNotEmpty) stream.audioPath,
+              if (s.appleTvPlayer?.displayMatching == false)
+                context.tr('如需自动切换，请在 Apple TV 上开启「匹配动态范围」'),
+            ].join(' · '),
+          ),
+        ),
       if (s.dolbyVisionMode case final mode? when !state.completed)
         _dolbyVisionOption(sheet, s, mode),
       if (s.app.flag('skipSegmentButton') &&
@@ -264,7 +293,9 @@ extension _PlayerPageOptions on _PlayerPageState {
           Navigator.pop(context);
         },
       ),
-      if (!_appleTv && s.app.flag('showScreenshotButton'))
+      if (!_appleTv &&
+          s.applePlayer == null &&
+          s.app.flag('showScreenshotButton'))
         ListTile(
           leading: const Icon(CupertinoIcons.camera),
           title: Text(context.tr('视频截图')),

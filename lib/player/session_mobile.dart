@@ -24,6 +24,7 @@ extension _MobilePlayback on PlaybackSession {
       usePreset: usePreset,
     );
     _videoRecoveryTimer?.cancel();
+    _iosDolby?.native.cancelOpening();
     _openScope.cancel();
     // A remembered server subtitle can still be blocking the opening queue.
     _cancelSubtitleSelection();
@@ -109,20 +110,44 @@ extension _MobilePlayback on PlaybackSession {
         audioChoice,
       );
       if (url == null || !current()) return;
-      _listenForDecoderFailures(generation, url);
       _mobileOpened = true;
-      await _openMedia(
-        url,
-        resume,
-        play: play,
-        initial: request.position == null,
-        work: scope,
-      );
+      final initial = request.position == null;
+      final native =
+          audioChoice == null &&
+          (await _tryIosDolby(
+                scope,
+                generation,
+                url,
+                resume,
+                play: play,
+                initial: initial,
+              ) ||
+              await _tryAndroidDolby(
+                scope,
+                generation,
+                url,
+                resume,
+                play: play,
+                initial: initial,
+              ));
+      if (!current()) return;
+      if (!native) {
+        await _activateTvMpv(scope, media.source);
+        if (!current()) return;
+        _listenForDecoderFailures(generation, url);
+        await _openMedia(
+          url,
+          resume,
+          play: play,
+          initial: initial,
+          work: scope,
+        );
+      }
       await _restoreOpenTiming(current);
       if (!current()) return;
       ready = true;
       loading = false;
-      _audioPending = audioChoice == null;
+      _audioPending = audioChoice == null && _iosDolby == null;
       _subtitlePending = true;
       timing.enter(PlaybackPhase.tracks);
       await applyTrackPreferences();
@@ -163,15 +188,28 @@ extension _MobilePlayback on PlaybackSession {
     transcode = false;
     playSessionId = null;
     _cancelSubtitleSelection();
+    _tvPendingSubtitle = null;
     selectedServerSubtitle = null;
     serverSubtitleIndices.clear();
     loading = opening;
     _leavePlayback();
     error = null;
     if (opening && _sameAccount) _notifyPlaybackChanged();
-    if (_mobileOpened || started || encoded) {
-      _mobileOpened = false;
-      await _stopAndFinishReport(previous, encoded);
+    try {
+      if (_mobileOpened || started || encoded) {
+        _mobileOpened = false;
+        await _stopAndFinishReport(previous, encoded);
+      }
+    } finally {
+      if (_androidDolby != null || _iosDolby != null) {
+        final rate = player.state.rate;
+        await _releaseIosDolby();
+        await _releaseAndroidDolby();
+        if (!closed && _defaultPlayer.state.rate != rate) {
+          await _defaultPlayer.setRate(rate);
+        }
+        if (!closed) _notifyPlaybackChanged();
+      }
     }
   }
 
@@ -309,18 +347,12 @@ extension _MobilePlayback on PlaybackSession {
           ? null
           : tvSurfacePlan(selected, androidTvDisplay!);
       _diagnostic.surfaceRequested = plan != null;
-      await _tvSurface?.prepare(plan, scope);
+      await _tvSurface?.prepare(
+        plan,
+        scope,
+        deferOutput: audioChoice == null && _androidDolbyCandidate(selected),
+      );
       if (!current()) return null;
-      final output = _video?.player;
-      if (_tvOriginal(selected) &&
-          _tvSurface?.active != true &&
-          output is AndroidTvVideoOutput) {
-        final size = plan?.size ?? tvVideoSize(selected, androidTvDisplay!);
-        if (size != null) {
-          await output.prepareTexture(size);
-          if (!current()) return null;
-        }
-      }
     }
     final dolby =
         androidTvDisplay != null &&
@@ -352,6 +384,17 @@ extension _MobilePlayback on PlaybackSession {
       await _configureMobileDecoder(backend, current, audioChoice);
     }
     return url;
+  }
+
+  Future<void> _activateTvMpv(RequestScope scope, Json media) async {
+    if (!_tvOriginal(media)) return;
+    await _tvSurface?.activate(scope);
+    scope.check();
+    final output = _video?.player;
+    if (_tvSurface?.active != true && output is AndroidTvVideoOutput) {
+      final size = tvVideoSize(media, androidTvDisplay!);
+      if (size != null) await output.prepareTexture(size);
+    }
   }
 
   Future<void> _configureMobileDecoder(
@@ -511,9 +554,10 @@ extension _MobilePlayback on PlaybackSession {
     int generation,
     Uri url, {
     ({DolbyVisionMode mode, bool manual})? requested,
+    DolbyFailure? fromAndroid,
   }) async {
     bool current() => ready && _isCurrentOpen(generation);
-    final native = player.platform;
+    final native = _defaultPlayer.platform;
     if (!current() ||
         native is! NativePlayer ||
         (player.state.completed && (requested == null || requested.manual)) ||
@@ -523,25 +567,28 @@ extension _MobilePlayback on PlaybackSession {
     try {
       final surface = _tvSurface;
       if (surface != null && surface.active && !surface.attached) return;
-      final idle = await native.getProperty('idle-active') == 'yes';
-      if (!current()) return;
-      final vid = await native.getProperty('vid');
-      if (!current()) return;
-      // A selected video is still running, including when mpv recovered
-      // internally. Never reload solely because of an error log.
-      if (requested == null && !idle && vid != 'no') {
-        await _observeVideoFallback(native, current);
-        return;
+      if (fromAndroid == null && requested == null) {
+        final idle = await native.getProperty('idle-active') == 'yes';
+        if (!current()) return;
+        final vid = await native.getProperty('vid');
+        if (!current()) return;
+        // mpv may have recovered internally. Never reload solely for a log.
+        if (!idle && vid != 'no') {
+          await _observeVideoFallback(native, current);
+          return;
+        }
       }
       final dolby = _dolby?.stream;
-      final retry = VideoRetry.choose(
-        hardwareEnabled: _mobileHardwareEnabled,
-        triedSoftware: _softwareRetry,
-        directSurface: surface?.active == true,
-        outputFailure: _diagnostic.outputFailure,
-        next: dolby?.next,
-        requested: requested,
-      );
+      final retry = fromAndroid != null
+          ? VideoRetry.media3
+          : VideoRetry.choose(
+              hardwareEnabled: _mobileHardwareEnabled,
+              triedSoftware: _softwareRetry,
+              directSurface: surface?.active == true,
+              outputFailure: _diagnostic.outputFailure,
+              next: dolby?.next,
+              requested: requested,
+            );
       if (retry == null) {
         // A rejected software track can leave audio playing indefinitely.
         // Position changes from audio must not dismiss this terminal error.
@@ -579,6 +626,14 @@ extension _MobilePlayback on PlaybackSession {
       _probe?.resetDecoder();
       await player.stop();
       if (!current()) return;
+      final hadDolby = _androidDolby != null;
+      if (hadDolby) {
+        await _releaseAndroidDolby();
+        if (!current()) return;
+        if (fromAndroid != null) _resumeMpv(fromAndroid);
+        _notifyPlaybackChanged();
+        if (!current()) return;
+      }
       // Only the active file survives a reload. All mpv track IDs are local
       // to the previous load, including IDs for corrected subtitles.
       serverSubtitleIndices.clear();
@@ -593,18 +648,45 @@ extension _MobilePlayback on PlaybackSession {
         await surface!.useTexture(TextureReason.decoderRetry);
         if (!current()) return;
       }
-      await native.setProperty('vid', 'auto');
-      if (!current()) return;
+      var opened = false;
+      if (retry.dolby != null &&
+          retry.dolby != DolbyVisionMode.hdr10 &&
+          _androidDolbyCandidate(source!)) {
+        await _decoderLogs?.cancel();
+        _decoderLogs = null;
+        if (!current()) return;
+        await surface?.reserveForDolby();
+        if (!current()) return;
+        opened = await _tryAndroidDolby(
+          _openScope,
+          generation,
+          url,
+          checkpoint,
+          play: state.playing,
+          initial: false,
+          allowProfileConversion: false,
+        );
+        if (!current()) return;
+      }
       // Reuse the existing relay or HLS session. The server must not see a
       // second negotiation, a bitrate change or duplicate start reports.
-      await _tvBuffer?.restart();
-      if (!current()) return;
-      _timing.openingPlayer();
+      if (!opened) {
+        _diagnostic.backend = PlaybackBackend.mpv;
+        if (_decoderLogs == null) _listenForDecoderFailures(generation, url);
+        await _activateTvMpv(_openScope, source!);
+        if (!current()) return;
+        await native.setProperty('vid', 'auto');
+        if (!current()) return;
+        await _tvBuffer?.restart();
+        if (!current()) return;
+        _timing.openingPlayer();
+      }
       await reopenVideo(
         player,
         _playbackMedia(url, checkpoint),
         state,
         current: current,
+        alreadyOpened: opened,
         audioCurrent: () => audioRevision == _audioChoiceRevision,
         subtitleCurrent: subtitleCurrent,
         subtitleFile: cached?.activeFile,
@@ -613,7 +695,7 @@ extension _MobilePlayback on PlaybackSession {
             : (track) => _reattachSubtitle(track, cached, subtitleCurrent),
       );
       if (!current()) return;
-      _timing.openedPlayer();
+      if (!opened) _timing.openedPlayer();
       await _restoreSubtitleDelay();
       if (!current()) return;
       await _subtitleVisibility.sync();
@@ -766,10 +848,8 @@ extension _MobilePlayback on PlaybackSession {
     return _isCurrentOpen(generation);
   }
 
-  /// Hands a Dolby Vision source to an external player when the user opted
-  /// in. Returns true when external playback handled the item (the page
-  /// then exits); false keeps the built-in mpv path, including after a
-  /// failed launch so playback never dead-ends.
+  /// When enabled, gives the external player first choice of Dolby Vision
+  /// originals. If launch fails, the caller tries native playback or mpv.
   Future<bool> _tryExternalPlayback(
     MediaApi api,
     ({Json source, Uri uri}) media,

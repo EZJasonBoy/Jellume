@@ -563,8 +563,17 @@ class MediaRelay {
   ) async* {
     final bounds = _contentRange(response);
     if (!_followRedirects || response.statusCode != 206 || bounds == null) {
+      // A Matroska seek can drop the first GET while opening the Cues
+      // range. Closing that GET's upstream socket can still deliver a late
+      // body error during cancellation. Keep it out of the next request.
       yield* rejectNestedPlaylist(
-        response.timeout(const Duration(seconds: 30)),
+        response
+            .timeout(const Duration(seconds: 30))
+            .handleError(
+              (Object _) {},
+              test: (error) =>
+                  request.client.closed && isRangeInterruption(error),
+            ),
       );
       return;
     }

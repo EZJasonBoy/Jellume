@@ -85,11 +85,18 @@ void main() {
       );
       expect(player.state.width, hdrOutput && uhd ? 3840 : 640);
       expect(player.state.height, hdrOutput && uhd ? 2160 : 360);
+      final ready = records.firstWhere(
+        (line) => line.startsWith('AVPlayer ready '),
+      );
+      final active = jsonDecode(ready.substring(ready.indexOf('{'))) as Map;
+      expect(active['available'], true);
+      // An 8-bit video output attached to the AVPlayerLayer item can
+      // disable Dolby Vision even if the app removes it a moment later.
+      expect(active['videoOutputs'], 0);
+      expect(active['usesHDRMetadata'], true);
       expect(
-        records.any(
-          (line) => line.contains('ready') && line.contains('"available":true'),
-        ),
-        true,
+        tester.getSize(find.byType(UiKitView)),
+        tester.view.physicalSize / tester.view.devicePixelRatio,
       );
       await player.pause();
       final directory = await Directory.systemTemp.createTemp('timing-test');

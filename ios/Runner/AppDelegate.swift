@@ -1,6 +1,7 @@
 import Flutter
 import Network
 import UIKit
+import video_player_avfoundation
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
@@ -124,6 +125,11 @@ import UIKit
       }
     }
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let messenger = engineBridge.applicationRegistrar.messenger()
+    let video = engineBridge.pluginRegistry.valuePublished(byPlugin: "VideoPlayerPlugin") as? VideoPlayerPlugin
+    let diagnostics = PlaybackDiagnostics(plugin: video)
+    diagnostics.register(with: messenger)
+    DolbyMuxPlugin().register(with: messenger, display: diagnostics)
   }
 
   private func activePlaybackTransport() -> String? {

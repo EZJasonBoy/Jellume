@@ -21,7 +21,7 @@ import 'playback_negotiation.dart';
 import 'playback_timing.dart';
 import 'player_error_history.dart';
 
-enum PlaybackBackend { preparation, negotiation, mpv, avPlayer }
+enum PlaybackBackend { preparation, negotiation, mpv, avPlayer, media3 }
 
 /// The device query is asynchronous. Keep the phase, transfer and error
 /// evidence from the actual triggering tick, even if playback resumes.
@@ -115,6 +115,7 @@ enum DecoderMode {
 
 enum PlaybackRecovery {
   avPlayerToMpv,
+  media3ToMpv,
   texture,
   software,
   alternateAudio,

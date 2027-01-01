@@ -290,6 +290,10 @@ final class _PlaybackProbe {
         'ready': s.ready,
         'hardware_preferred': app.flag('preferHwDecode'),
         'recovering': s.recoveringVideo,
+        if (s.androidDolby case final player?) ...{
+          'output': 'surface',
+          'dv_decoder_profile': ?player.profile,
+        },
         if (tv != null) ...{
           'tv_route': ?s._diagnostic.tvStage?.name,
           'ram_forward_mib': tv.forwardCacheMiB,
@@ -303,8 +307,10 @@ final class _PlaybackProbe {
           'skia_requested': app.flag('tvSkia'),
           'direct_supported': app.supportsDirectMediaCodec,
           'direct_requested': app.flag('preferDirectMediaCodec'),
-          'output': surface?.active == true ? 'surface' : 'texture',
-          'surface_attached': surface?.attached == true,
+          if (s.androidDolby == null)
+            'output': surface?.active == true ? 'surface' : 'texture',
+          'surface_attached':
+              s.androidDolby?.profile != null || surface?.attached == true,
           'pgs_overlay': surface?.hasPgsOverlay == true,
           if (surface != null) ...{
             'texture_reason': ?surface.textureReason?.name,
@@ -325,7 +331,7 @@ final class _PlaybackProbe {
         'translated_subtitles': s.captions != null,
         'subtitle_pending': s._subtitleScope != null || s._subtitlePending,
         'server_subtitle': s.selectedServerSubtitle != null,
-        if (plan != null && timing.opened) ...{
+        if (plan != null && timing.opened && s.androidDolby == null) ...{
           'disk_cache': plan.onDisk,
           'cache_reduced': plan.totalBytes < plan.requestedBytes,
           'forward_mib': plan.forwardBytes ~/ PlayerCachePolicy.bytesPerMB,
