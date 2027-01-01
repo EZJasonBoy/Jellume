@@ -88,7 +88,7 @@ extension _PlaybackOpening on PlaybackSession {
     _errorTimer?.cancel();
     _cancelSubtitleSelection();
     _openScope.cancel();
-    appleTvPlayer?.cancelOpening();
+    applePlayer?.cancelOpening();
     return _generation;
   }
 
@@ -109,11 +109,14 @@ extension _PlaybackOpening on PlaybackSession {
         state: () => (
           playing: player.state.playing,
           buffering: player.state.buffering,
-          surface: _tvSurface?.attached == true,
+          surface:
+              _androidDolby?.profile != null || _tvSurface?.attached == true,
           startupTargetMs: _tvBuffer!.startupTargetMs,
           kibPerSecond: cacheSpeed.value ~/ 1024,
         ),
-        read: (name) => native.getProperty(name, waitForInitialization: false),
+        read: (name) => _androidDolby == null
+            ? native.getProperty(name, waitForInitialization: false)
+            : Future.value(''),
       )..start();
     }
     _probe?.dispose();

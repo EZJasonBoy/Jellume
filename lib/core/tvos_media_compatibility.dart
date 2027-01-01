@@ -45,12 +45,14 @@ class TvMediaCompatibility {
   final TvDecoderCapabilities caps;
   final int? preferredIndex;
   final String? preferredLanguage;
+  final bool allowDolbyHls;
   TvMediaCompatibility(
     this.raw,
     this.caps,
     this.preferredIndex,
-    this.preferredLanguage,
-  );
+    this.preferredLanguage, {
+    this.allowDolbyHls = false,
+  });
 
   late final streams = objects(raw['MediaStreams']);
   late final video = streams
@@ -75,6 +77,64 @@ class TvMediaCompatibility {
   bool get profile7 =>
       video?['DvProfile'] == 7 ||
       video?['DvProfile'] == null && range.startsWith('doviwithel');
+
+  // The server only identifies candidates. The native muxer must validate
+  // the unencrypted stream, the Dolby configuration and real RPUs.
+  bool get dolbyHls {
+    if (!_dolbyCandidate) return false;
+    // An unused commentary track can be external. Only the selected stream
+    // needs to map to a real index in this MKV.
+    final track = chosenAudio;
+    return track == null ||
+        track['IsExternal'] != true && (_index(track) ?? -1) >= 0;
+  }
+
+  late final bool _dolbyCandidate = _canProbeDolby();
+
+  bool _canProbeDolby() {
+    if (!allowDolbyHls ||
+        !caps.hevc ||
+        !caps.dolbyVision ||
+        caps.value['dolbyHls'] != true ||
+        !const {
+          'mkv',
+          'matroska',
+        }.contains(_field(raw, 'Container').split(',').first.trim()) ||
+        raw['LiveStreamId'] != null ||
+        raw['IsInfiniteStream'] == true ||
+        !const {
+          'hevc',
+          'h265',
+          'h.265',
+          'dvhe',
+          'dvh1',
+          'hvc1',
+          'hev1',
+        }.contains(videoCodec) ||
+        video?['IsExternal'] == true ||
+        number(video?['Rotation']) != 0 ||
+        number(video?['Width']) > 4096 ||
+        number(video?['Height']) > 2160 ||
+        streams
+                .where(
+                  (s) => s['Type'] == 'Video' && s['IsAttachedPic'] != true,
+                )
+                .length !=
+            1) {
+      return false;
+    }
+    final dv = num.tryParse('${video?['DvProfile']}') ?? 0;
+    final compat = num.tryParse('${video?['DvBlSignalCompatibilityId']}') ?? 0;
+    if (dv >= 7 && dv < 8) return compat == 0 || compat == 6;
+    if (dv >= 8 && dv < 9) return compat == 0 || compat == 1;
+    if (dv != 0) return false;
+    return videoCodec == 'dvhe' ||
+        videoCodec == 'dvh1' ||
+        ['VideoRangeType', 'VideoRange', 'ExtendedVideoType'].any((key) {
+          final label = _field(video, key).replaceAll(' ', '');
+          return label.startsWith('dovi') || label.startsWith('dolbyvision');
+        });
+  }
 
   // Jellyfin reports the Blu-ray base layer as compatibility ID 6 and the
   // single-layer 8.1/8.4 bases as IDs 1/4. Profile 5 has no HDR10 fallback.
@@ -142,6 +202,7 @@ class TvMediaCompatibility {
       if (defaultAudio != null && choices.contains(defaultAudio)) defaultAudio!,
       ...choices,
     ];
+    if (_dolbyCandidate) return ordered.firstOrNull;
     return ordered.where(tvSupportsNativeAudio).firstOrNull ??
         ordered.firstOrNull;
   }

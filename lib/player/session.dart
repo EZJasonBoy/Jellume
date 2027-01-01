@@ -10,6 +10,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../core/ai_service.dart';
 import '../core/api.dart';
+import '../core/ios_dolby_playback.dart';
 import '../core/skip_segments.dart';
 import '../core/continuation.dart';
 import '../core/diagnostic_report.dart';
@@ -25,11 +26,13 @@ import '../core/tvos_playback.dart';
 import '../core/truehd_audio.dart';
 import '../sync/trakt_coordinator.dart';
 import '../sync/trakt_progress.dart';
+import 'android_dolby_player.dart';
 import 'android_tv_buffer.dart';
 import 'android_tv_start_log.dart';
 import 'android_tv_surface.dart';
 import 'android_tv_video.dart';
 import 'apple_tv_player.dart';
+import 'tvos_dolby_hls.dart';
 import 'cache_speed.dart';
 import 'external_player.dart';
 import 'hardware_decoding.dart';
@@ -59,6 +62,8 @@ part 'session_diagnostics.dart';
 part 'session_preferences.dart';
 part 'session_opening.dart';
 part 'session_mobile.dart';
+part 'session_android_dolby.dart';
+part 'session_ios_dolby.dart';
 part 'session_tv.dart';
 part 'session_captions.dart';
 part 'session_sync.dart';
@@ -136,13 +141,35 @@ class PlaybackSession extends ChangeNotifier {
   final TraktPlan? traktPlan;
   TraktPlayback? _trakt;
   bool _unverifiedTraktResume = false;
-  late final Player player;
+  late final Player _defaultPlayer;
+  AndroidDolbyPlayer? _androidDolby;
+  AndroidDolbyPlayer? get androidDolby => _androidDolby;
+  bool get showDolbyDecoder =>
+      ready &&
+      !closed &&
+      error == null &&
+      !recoveringVideo &&
+      source != null &&
+      _androidDolbyCandidate(source!, checkHardware: false);
+  _IosDolbyOutput? _iosDolby;
+  AppleTvPlayer? get applePlayer => appleTvPlayer ?? _iosDolby?.native;
+  bool get showIosDolbyDecoder =>
+      ready &&
+      !closed &&
+      error == null &&
+      !recoveringVideo &&
+      source != null &&
+      _iosDolbyCandidate(source!) &&
+      _tvDolby == null;
+  Player get player =>
+      _iosDolby?.output ?? _androidDolby?.output ?? _defaultPlayer;
   VideoController get video => _video!;
   VideoController? _video;
   final Size? androidTvDisplay;
   AndroidTvSurface? _tvSurface;
   AndroidTvSurface? get tvSurface => _tvSurface;
   late final AppleTvPlayer? appleTvPlayer;
+  final AppleTvPlayer Function(PlayerConfiguration)? _applePlayerFactory;
   final RequestScope scope = RequestScope();
   _PlaybackScope _openScope = _PlaybackScope();
   bool _mobileOpened = false;
@@ -180,7 +207,7 @@ class PlaybackSession extends ChangeNotifier {
     return ready &&
         !state.playing &&
         !state.buffering &&
-        (state.completed || appleTvPlayer?.playbackRequested != true);
+        (state.completed || applePlayer?.playbackRequested != true);
   }
 
   bool hasReport({bool leaving = false}) =>
@@ -241,6 +268,9 @@ class PlaybackSession extends ChangeNotifier {
   int get mediaGeneration => _generation;
   bool get recoveringVideo => _diagnostic.recovering;
   TvPlaybackPlan? _tvPlan;
+  TvDolbyHls? _tvDolby;
+  TvDolbyManifest? get appleTvDolby =>
+      ready && !closed && error == null ? _tvDolby?.manifest : null;
   StrmRoute? _tvStrmRoute;
   String? _tvFailureDetail;
   String? get playbackFailureDetail => error == null ? null : _tvFailureDetail;
@@ -330,7 +360,10 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<void> _writeSubtitleDelay(int milliseconds) async {
-    final tv = appleTvPlayer;
+    if (_androidDolby case final dolby?) {
+      return dolby.setSubtitleDelay(milliseconds);
+    }
+    final tv = applePlayer;
     if (tv != null) {
       await tv.setSubtitleDelay(Duration(milliseconds: milliseconds));
       return;
@@ -380,7 +413,8 @@ class PlaybackSession extends ChangeNotifier {
     this.androidTvDisplay,
     bool appleTv = false,
     AppleTvPlayer Function(PlayerConfiguration)? appleTvPlayerFactory,
-  }) : _cacheStorage = cacheStorage ?? PlayerCacheStorage.instance {
+  }) : _cacheStorage = cacheStorage ?? PlayerCacheStorage.instance,
+       _applePlayerFactory = appleTvPlayerFactory {
     _subtitleDelayMs = _preferences?.delay ?? 0;
     _forwardCacheMB = app.value(forwardCacheSetting).round();
     _backCacheMB = app.value(backCacheSetting).round();
@@ -394,7 +428,7 @@ class PlaybackSession extends ChangeNotifier {
         ? (appleTvPlayerFactory?.call(configuration) ??
               AppleTvPlayer(configuration: configuration))
         : null;
-    player = Player(
+    _defaultPlayer = Player(
       configuration: configuration,
       platformPlayer: appleTvPlayer,
     );
@@ -460,12 +494,20 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _listenToPlayer() {
+    final owner = player;
+    final dolby = _androidDolby;
+    final ios = _iosDolby;
     void listen<T>(Stream<T> stream, void Function(T) handle) {
-      subscriptions.add(
-        stream.listen((event) {
-          if (!closed) handle(event);
-        }),
-      );
+      final sub = stream.listen((event) {
+        if (!closed &&
+            identical(owner, player) &&
+            dolby?.scope.cancelled != true &&
+            ios?.scope.cancelled != true) {
+          handle(event);
+        }
+      });
+      // One-file native players close their own streams on disposal.
+      if (dolby == null && ios == null) subscriptions.add(sub);
     }
 
     final events = player.stream;
@@ -498,7 +540,9 @@ class PlaybackSession extends ChangeNotifier {
       _updateRelayDemand();
       progress.value++;
     });
-    if (appleTvPlayer != null) listen(events.rate, (_) => progress.value++);
+    if (applePlayer != null || dolby != null) {
+      listen(events.rate, (_) => progress.value++);
+    }
     listen(events.tracks, (_) {
       if (ready) {
         unawaited(applyTrackPreferences().catchError((Object _) {}));
@@ -697,7 +741,13 @@ class PlaybackSession extends ChangeNotifier {
       uri,
       media,
       strm: strm,
-      metrics: app.reports == null && _startLog == null && !tvOriginal
+      metrics:
+          app.reports == null &&
+              _startLog == null &&
+              appleTvPlayer == null &&
+              !tvOriginal &&
+              !_iosDolbyCandidate(media) &&
+              !_androidDolbyCandidate(media)
           ? null
           : RelayMetrics(() => timing.now, onOpening: _startLog?.opening),
       cache: cache,
@@ -706,6 +756,7 @@ class PlaybackSession extends ChangeNotifier {
       dolbyVision: dolbyVision,
     );
     _startLog?.relay = relay;
+    if (appleTvPlayer != null) _startTvSpeed(relay.metrics!);
     if (tvOriginal) {
       final sourceBitrate = number(media['Bitrate']);
       _cacheSpeedMonitor.startRelay(
@@ -848,8 +899,15 @@ class PlaybackSession extends ChangeNotifier {
       );
       _audioPending = false;
       if (choice != null) {
-        if (choice.pinned) _mobileAudioChoice = choice.track.id;
-        await player.setAudioTrack(choice.track);
+        final dolby = _androidDolby;
+        if (dolby != null) {
+          final applied = await dolby.restoreAudioTrack(choice.track);
+          if (!current()) return;
+          if (applied && choice.pinned) _mobileAudioChoice = choice.track.id;
+        } else {
+          if (choice.pinned) _mobileAudioChoice = choice.track.id;
+          await player.setAudioTrack(choice.track);
+        }
       }
     }
 
@@ -872,7 +930,7 @@ class PlaybackSession extends ChangeNotifier {
         remoteOrStrm: app
             .api(server)
             .isRemoteOrStrmJellyfinSource(source ?? {}),
-        serverOnly: appleTvPlayer != null && !_usesSourceTracks,
+        serverOnly: applePlayer != null && !_usesSourceTracks,
       ),
     );
   }
@@ -940,7 +998,7 @@ class PlaybackSession extends ChangeNotifier {
   }) async {
     // Sync rollback can still restore the previous track after cancellation.
     bool valid() => current?.call() ?? !closed;
-    if ((track.uri || track.data) && appleTvPlayer == null) {
+    if ((track.uri || track.data) && applePlayer == null) {
       return _attachSubtitleFile(track, valid);
     }
     if (!await _writeSubtitleTrack(track, valid)) return null;
@@ -966,7 +1024,9 @@ class PlaybackSession extends ChangeNotifier {
   // A remux or transcode may omit tracks that exist in the original file.
   bool get _usesSourceTracks =>
       !transcode &&
-      (appleTvPlayer == null || _tvPlan?.stage == TvPlaybackStage.local);
+      (applePlayer == null ||
+          _tvPlan?.stage == TvPlaybackStage.local ||
+          _tvDolby?.subtitles?.hasTracks == true);
 
   Json? embeddedSubtitleStream(SubtitleTrack track) =>
       _trackSelection.embeddedSubtitleStream(track);
@@ -979,7 +1039,10 @@ class PlaybackSession extends ChangeNotifier {
         itemPath: string(item.data['Path']),
         rule: app.text('externalSubtitleRule'),
         includeEmbedded: !_usesSourceTracks,
-        supportedFormats: appleTvPlayer != null && !_usesSourceTracks
+        extractEmbedded: _tvDolby != null && !_usesSourceTracks,
+        supportedFormats: _tvDolby != null || _iosDolby != null
+            ? const {'srt', 'vtt', 'ass', 'ssa'}
+            : appleTvPlayer != null && !_usesSourceTracks
             ? const {'srt', 'vtt'}
             : null,
       );
@@ -1008,7 +1071,9 @@ class PlaybackSession extends ChangeNotifier {
 
   AudioTrack? _tvAudioOption(int index) {
     final plan = _tvPlan;
-    if (plan == null) return null;
+    // The local HLS rendition contains exactly one selected source track.
+    // A different track has to be bound at the saved playback position.
+    if (plan == null || plan.dolbyHls) return null;
     if (plan.stage == TvPlaybackStage.local) {
       return appleTvPlayer!.localAudioTracks[index];
     }
@@ -1054,7 +1119,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<void> selectAudio(AudioTrack track) async {
-    if (!ready || closed) return;
+    if (!ready || closed || (Platform.isIOS && recoveringVideo)) return;
     _timing.changeAudio();
     final revision = ++_audioChoiceRevision;
     final original = source?['Id'];
@@ -1063,7 +1128,14 @@ class PlaybackSession extends ChangeNotifier {
         revision == _audioChoiceRevision &&
         source?['Id'] == original &&
         _isCurrentOpen(generation);
-    if (appleTvPlayer != null && track.id.startsWith('server:')) {
+    if (_iosDolby case final ios?) {
+      if (!audioTracks.any((s) => s.id == track.id)) return;
+      if (track.id != ios.plan.audioId) {
+        await _reloadIosDolby(ios, audio: track);
+        if (!current() || !ready || error != null) return;
+      }
+      _mobileAudioChoice = track.id;
+    } else if (appleTvPlayer != null && track.id.startsWith('server:')) {
       final index = int.parse(track.id.substring(7));
       if (!await _trySwitchTvAudio(index, current)) {
         if (!current()) return;
@@ -1147,6 +1219,7 @@ class PlaybackSession extends ChangeNotifier {
     _tvPendingSubtitle = null;
     selectedServerSubtitle =
         serverSubtitleIndices[track.id] ??
+        _tvDolby?.subtitles?.index(track.id) ??
         (_tvPlan?.stage == TvPlaybackStage.local
             ? _streamIndex('Subtitle', track.id)
             : null);
@@ -1164,7 +1237,7 @@ class PlaybackSession extends ChangeNotifier {
       await _selectPlayerSubtitle(cached, current);
       if (current()) notifyListeners();
     } else {
-      if (appleTvPlayer != null) _tvPendingSubtitle = subtitle;
+      if (applePlayer != null) _tvPendingSubtitle = subtitle;
       await _loadSubtitleFile(
         subtitle.title,
         subtitle.language,
@@ -1343,6 +1416,7 @@ class PlaybackSession extends ChangeNotifier {
         : _tvAudioIndex,
     'SubtitleStreamIndex':
         selectedServerSubtitle ??
+        _tvDolby?.subtitles?.index(player.state.track.subtitle.id) ??
         (_usesSourceTracks
             ? _streamIndex('Subtitle', player.state.track.subtitle.id)
             : -1),
@@ -1464,7 +1538,7 @@ class PlaybackSession extends ChangeNotifier {
     _generation++;
     _openScope.cancel();
     _videoRecoveryTimer?.cancel();
-    appleTvPlayer?.cancelOpening();
+    applePlayer?.cancelOpening();
     _reporter?.pauseTimer();
     _errorTimer?.cancel();
     _finishHistory();
@@ -1479,7 +1553,7 @@ class PlaybackSession extends ChangeNotifier {
       await _timingChanges;
       await _syncWrite;
       await _subtitleVisibility.stop();
-      if (player.platform case final NativePlayer native
+      if (_defaultPlayer.platform case final NativePlayer native
           when _observingDecoder) {
         await native
             .unobserveProperty('hwdec-current')
@@ -1487,9 +1561,11 @@ class PlaybackSession extends ChangeNotifier {
       }
       if (appleTvPlayer != null) await _retireTvRoute();
       try {
+        await _releaseIosDolby();
+        await _releaseAndroidDolby();
         await _tvSurface?.close();
       } finally {
-        await player.dispose();
+        await _defaultPlayer.dispose();
       }
     } finally {
       for (final directory in _subtitleDirectories) {

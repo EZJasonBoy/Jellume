@@ -96,6 +96,43 @@ void main() {
   });
 
   test(
+    'a Dolby probe reserves captions but attaches no second surface',
+    () async {
+      await surface.prepare(_plan, scope, deferOutput: true);
+      final pgs = surface.pgs;
+      expect(pgs, isNotNull);
+      expect(surface.active, isFalse);
+      expect(calls, isEmpty);
+      final fallback = surface.activate(scope);
+      expect(surface.view.value, _uhd);
+      final lease = surface.attach(81);
+      await fallback;
+      expect(surface.attached, isTrue);
+      expect(surface.pgs, same(pgs));
+      await surface.reserveForDolby();
+      await lease;
+      expect(surface.active, isFalse);
+      expect(calls.last, 'wid=0');
+      final restore = surface.activate(scope);
+      final second = surface.attach(82);
+      await restore;
+      expect(surface.pgs, same(pgs));
+      expect(surface.attachments, 2);
+      expect(calls, isNot(contains('restore')));
+      await surface.close();
+      await second;
+    },
+  );
+
+  test('a retired Dolby probe cannot attach after cancellation', () async {
+    await surface.prepare(_plan, scope, deferOutput: true);
+    scope.cancel();
+    await expectLater(surface.activate(scope), throwsA(isA<Cancelled>()));
+    expect(surface.active, isFalse);
+    expect(calls, isEmpty);
+  });
+
+  test(
     'a PGS event from a rejected file keeps the 4K surface for a retry',
     () async {
       final ready = surface.prepare(_plan, scope);

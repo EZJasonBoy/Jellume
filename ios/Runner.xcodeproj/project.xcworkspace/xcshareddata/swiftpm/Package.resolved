@@ -1,0 +1,15 @@
+{
+  "originHash" : "b44b2b662bb28ebcd0f108e436ab1d2f34ab215a7624e5d4eaf3de1a96a7e798",
+  "pins" : [
+    {
+      "identity" : "mpvkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mpvkit/MPVKit.git",
+      "state" : {
+        "revision" : "288527dffbc6d3e63cce147fc7b520c64a791603",
+        "version" : "1.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}

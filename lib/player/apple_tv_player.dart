@@ -11,6 +11,8 @@ import 'package:video_player/video_player.dart' as av;
 import '../core/http_transport.dart';
 import '../core/models.dart';
 import '../core/network_policy.dart';
+import 'pgs_overlay.dart';
+import 'tvos_dolby_subtitles.dart';
 
 /// Only fixed stage names and numeric mpv errors cross the diagnostic boundary.
 class TvLocalFailure extends FormatException {
@@ -55,7 +57,7 @@ class TvLocalFailure extends FormatException {
   String get diagnostic => 'mpv $stage${code == null ? "" : " $code"}';
 }
 
-/// Lets the shared playback session use AVPlayer on tvOS.
+/// AVPlayer for Apple platforms, with a tvOS-only local mpv adapter.
 class AppleTvPlayer extends PlatformPlayer {
   AppleTvPlayer({required super.configuration});
 
@@ -69,6 +71,7 @@ class AppleTvPlayer extends PlatformPlayer {
   final localAudioTracks = <int, AudioTrack>{};
   av.VideoPlayerController? _controller;
   int _subtitleRevision = 0;
+  TvDolbySubtitles? _embedded;
   static const _channel = MethodChannel('app.altriayu.jellume/tvos_playback');
   void Function(String)? onDiagnostic;
   void Function(Map<Object?, Object?>)? onPlayerSnapshot;
@@ -82,6 +85,7 @@ class AppleTvPlayer extends PlatformPlayer {
   }
 
   bool playbackRequested = true;
+  bool? displayMatching;
   String? _decoder;
   String get decoder => _decoder ?? (preferHardware ? 'HW requested' : 'SW');
   bool _opened = false, _failed = false;
@@ -100,10 +104,13 @@ class AppleTvPlayer extends PlatformPlayer {
     av.VideoPlayerController controller,
   ) async {
     try {
-      await _channel.invokeMethod<void>(method, {
+      final matching = await _channel.invokeMethod<bool>(method, {
         // ignore: invalid_use_of_visible_for_testing_member
         'playerId': controller.playerId,
       });
+      if (method == 'matchDisplay' && identical(controller, _controller)) {
+        displayMatching = matching;
+      }
     } on MissingPluginException {
       // Playback continues using the current HDMI mode.
     } on PlatformException {
@@ -407,6 +414,7 @@ class AppleTvPlayer extends PlatformPlayer {
       width: value.size.width.round(),
       height: value.size.height.round(),
     );
+    _embedded?.position(value.position);
     _publishChanges(previous);
   }
 
@@ -502,10 +510,32 @@ class AppleTvPlayer extends PlatformPlayer {
     }
     final controller = _controller;
     if (controller == null) throw const Cancelled();
+    _embedded?.delay(delay);
     // video_player looks up position + offset. It reads the old offset
     // while constructing the new value, so refresh paused captions too.
     controller.setCaptionOffset(-delay);
     if (!controller.value.isPlaying) controller.setCaptionOffset(-delay);
+  }
+
+  // A locally packaged HLS stream exposes only the selected rendition.
+  // Keep mobile audio IDs consistent when recovering to or from mpv.
+  void bindMobileAudio(List<AudioTrack> tracks, String id) {
+    final selected = tracks.where((t) => t.id == id).firstOrNull;
+    state = state.copyWith(
+      track: state.track.copyWith(audio: selected ?? AudioTrack.no()),
+      tracks: Tracks(audio: tracks, subtitle: state.tracks.subtitle),
+    );
+    tracksController.add(state.tracks);
+    trackController.add(state.track);
+  }
+
+  void bindEmbeddedSubtitles(TvDolbySubtitles subtitles, int? defaultIndex) {
+    if (!subtitles.hasTracks) return;
+    _embedded = subtitles;
+    final choice = subtitles.preferred(defaultIndex) ?? SubtitleTrack.no();
+    subtitles.position(state.position);
+    subtitles.select(choice);
+    _publishSubtitle(choice, [SubtitleTrack.no(), ...subtitles.tracks]);
   }
 
   @override
@@ -527,6 +557,13 @@ class AppleTvPlayer extends PlatformPlayer {
     }
     final controller = _controller;
     if (controller == null) return;
+    final embedded = _embedded;
+    if (!track.uri &&
+        track.id != 'no' &&
+        track.id != 'auto' &&
+        embedded?.index(track.id) == null) {
+      throw const FormatException('字幕加载失败，请重试');
+    }
     bool current() =>
         _controller == controller && revision == _subtitleRevision;
     av.ClosedCaptionFile? captions;
@@ -536,6 +573,12 @@ class AppleTvPlayer extends PlatformPlayer {
       if (!current()) return;
       captions = content.startsWith('WEBVTT')
           ? av.WebVTTCaptionFile(content)
+          : RegExp(
+              r'^\[Events\]\s*$',
+              multiLine: true,
+              caseSensitive: false,
+            ).hasMatch(content)
+          ? TvAssCaptionFile(content)
           : av.SubRipCaptionFile(content);
       if (captions.captions.isEmpty) throw const FormatException('字幕加载失败，请重试');
     }
@@ -545,14 +588,19 @@ class AppleTvPlayer extends PlatformPlayer {
       captions == null ? null : SynchronousFuture(captions),
     );
     if (!current()) return;
+    embedded?.select(track);
     _publishSubtitle(track, [
       SubtitleTrack.no(),
+      ...?embedded?.tracks,
       ...state.tracks.subtitle.where((item) => item.uri && item != track),
       if (track.uri) track,
     ]);
   }
 
   void _publishSubtitle(SubtitleTrack track, List<SubtitleTrack> subtitles) {
+    if (_embedded?.index(track.id) case final index?) {
+      onDiagnostic?.call('JellumeDV embedded=true stream=$index');
+    }
     state = state.copyWith(
       track: state.track.copyWith(subtitle: track),
       tracks: Tracks(audio: state.tracks.audio, subtitle: subtitles),
@@ -575,38 +623,74 @@ class AppleTvPlayer extends PlatformPlayer {
     }
     final size = controller.value.size;
     if (size.isEmpty) return const SizedBox.shrink();
+    final video = av.VideoPlayer(controller, key: ObjectKey(controller));
     return Stack(
       fit: StackFit.expand,
       children: [
-        ClipRect(
-          child: FittedBox(
-            fit: fit,
-            child: SizedBox.fromSize(
-              size: size,
-              child: av.VideoPlayer(controller, key: ObjectKey(controller)),
+        // Keep the platform layer at the actual viewport size. It already
+        // implements resizeAspect, including the video's clean aperture.
+        if (fit == BoxFit.contain)
+          video
+        else
+          ClipRect(
+            child: FittedBox(
+              fit: fit,
+              child: SizedBox.fromSize(size: size, child: video),
             ),
           ),
-        ),
+        if (_embedded case final subtitles?)
+          ValueListenableBuilder(
+            valueListenable: subtitles.visible,
+            builder: (_, cue, _) {
+              if (cue.bitmap case final packet?) {
+                return ClipRect(
+                  child: FittedBox(
+                    fit: fit,
+                    child: SizedBox.fromSize(
+                      size: size,
+                      child: PgsOverlay(
+                        packet,
+                        subtitles.displaySet,
+                        () => onDiagnostic?.call('JellumeDV validPGS=false'),
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (cue.text.isEmpty) return const SizedBox.shrink();
+              return Align(
+                alignment: const Alignment(0, .75),
+                child: av.ClosedCaption(
+                  text: cue.text,
+                  textStyle: _captionStyle,
+                ),
+              );
+            },
+          ),
         Align(
           alignment: const Alignment(0, .75),
           child: ListenableBuilder(
             listenable: controller,
-            builder: (_, _) => av.ClosedCaption(
-              text: controller.value.caption.text,
-              textStyle: const TextStyle(
-                fontSize: 46,
-                color: Color(0xffffffff),
-                shadows: [Shadow(color: Color(0xff000000), blurRadius: 4)],
-              ),
-            ),
+            builder: (_, _) {
+              final text = controller.value.caption.text;
+              if (text.isEmpty) return const SizedBox.shrink();
+              return av.ClosedCaption(text: text, textStyle: _captionStyle);
+            },
           ),
         ),
       ],
     );
   }
 
+  TextStyle get _captionStyle => TextStyle(
+    fontSize: Platform.isIOS ? 20 : 46,
+    color: Color(0xffffffff),
+    shadows: const [Shadow(color: Color(0xff000000), blurRadius: 4)],
+  );
+
   @override
   Future<void> stop() async {
+    _embedded = null;
     final localId = _localId;
     if (localId != null) {
       _localId = null;
@@ -618,6 +702,7 @@ class AppleTvPlayer extends PlatformPlayer {
     final controller = _controller;
     if (controller == null) return;
     _controller = null;
+    displayMatching = null;
     controller.removeListener(_publish);
     _opened = _failed = false;
     state = PlayerState(rate: _rate, volume: _volume);

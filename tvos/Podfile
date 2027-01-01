@@ -43,9 +43,28 @@ target 'Runner' do
   end
 end
 
+# The pinned 0.0.2 player adds an 8-bit BGRA output even to AVPlayerLayer
+# players. Removing it after initialization is too late for Dolby Vision.
+# Compile a local copy so the pub cache and the texture player stay intact.
+def jellume_platform_player(project, target)
+  file = target.source_build_phase.files.find { |f| f.file_ref&.path&.end_with?('/FVPVideoPlayer.m') }
+  raise 'Missing video_player_tvos platform player' unless file
+  path = File.join(__dir__, '.symlinks/plugins/video_player_tvos/Classes/video_player_avfoundation_objc')
+  source = File.read(File.join(path, 'FVPVideoPlayer.m'))
+  attach = '[item addOutput:self.pixelBufferSource.videoOutput];'
+  raise 'Check video_player_tvos output handling' unless source.scan(attach).size == 1
+  source.sub!(attach, "if ([self isKindOfClass:FVPTextureBasedVideoPlayer.class]) { #{attach} }")
+  source.sub!('#import <GLKit/GLKit.h>', "#import <GLKit/GLKit.h>\n#import \"./include/video_player_avfoundation_objc/FVPTextureBasedVideoPlayer.h\"")
+  copy = File.join(__dir__, 'Pods/JellumePlatformPlayer.m')
+  source.gsub!('"./include/', '"../.symlinks/plugins/video_player_tvos/Classes/video_player_avfoundation_objc/include/')
+  File.write(copy, source) unless File.exist?(copy) && File.read(copy) == source
+  file.file_ref = project.main_group.new_file('JellumePlatformPlayer.m')
+end
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     if target.name == 'video_player_tvos'
+      jellume_platform_player(installer.pods_project, target)
       # Compile the typed player lookup beside the plugin's internal player registry.
       # Use a project-relative reference so checkouts and generated Pods stay portable.
       source = installer.pods_project.main_group.new_file('../PlayerPlugin/JellumePlayerLookup.swift')

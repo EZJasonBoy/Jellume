@@ -279,6 +279,29 @@ void main() {
     );
   }
 
+  test('Media3 can return from Cues to a known Cluster payload only', () async {
+    final head = _header();
+    final original = _cluster(rpu: _mel);
+    final children = ebmlFields(Uint8List.fromList(original)).single.bytes;
+    final body = [
+      ..._element(0xbf, [1, 2, 3, 4]),
+      ...children,
+    ];
+    final cluster = _element(0x1f43b675, body);
+    final start = head.length + cluster.length - body.length;
+    final dv = MatroskaDolbyVision();
+    await _read(dv, head);
+    dv.select(DolbyVisionMode.profile81);
+    final converted = await _read(dv, [...head, ...cluster], split: true);
+    await _read(dv, _index, start: head.length + cluster.length);
+    final resumed = await _read(dv, body, start: start, split: true);
+    expect(resumed, converted.sublist(start));
+    expect(resumed.first, 0xec);
+    await expectLater(_read(dv, body, start: start + 1), throwsFormatException);
+    dv.select(DolbyVisionMode.hdr10);
+    await expectLater(_read(dv, body, start: start), throwsFormatException);
+  });
+
   test(
     'bad RPU only drops dynamic metadata, unsafe blocks disable retries',
     () async {

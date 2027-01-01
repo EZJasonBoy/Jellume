@@ -31,10 +31,12 @@ const server = http.createServer(async(req,res)=>{
   const route = url.pathname.replace(/^\/proxy(?:\/emby)?/, '').replace(/^\/emby/, '');
   const json = (value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
   const page = items=>{const offset=Number(url.searchParams.get('StartIndex')||0),limit=Number(url.searchParams.get('Limit')||items.length);return {Items:items.slice(offset,offset+limit),TotalRecordCount:items.length,StartIndex:offset};};
-  const playbackFixture = route.match(/^\/fixture\/(tvos(?:-uhd)?|truehd|pgs|hls)\/([^/]+)$/);
+  const playbackFixture = route.match(/^\/fixture\/(tvos(?:-uhd)?|truehd|pgs|hls|dv)\/([^/]+)$/);
   if (playbackFixture) {
     const [, folder, name] = playbackFixture;
-    if (!/^(sample\.mkv|master\.m3u8|video\.m3u8|init\.mp4|seg[0-9]+\.(?:m4s|ts)|control\.m3u8|avc-init\.mp4|avc[0-9]+\.m4s)$/.test(name)) return json({}, 404);
+    if (folder === 'dv') {
+      if (!/^(02-DV81-Steady|03-DV81-Step4s|04-DV7-MEL-Step4s|06-DV7-MEL-L2-Step4s-TrueHD-Subs)\.mkv$/.test(name)) return json({}, 404);
+    } else if (!/^(sample\.mkv|dolby(?:-edit)?\.mkv|master\.m3u8|video\.m3u8|init\.mp4|seg[0-9]+\.(?:m4s|ts)|control\.m3u8|avc-init\.mp4|avc[0-9]+\.m4s)$/.test(name)) return json({}, 404);
     const file = path.join(root, folder, name);
     if (!fs.existsSync(file)) return json({}, 404);
     const size = fs.statSync(file).size;

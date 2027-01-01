@@ -24,6 +24,7 @@ class TvPlaybackPlan {
   final TvPlaybackStage stage;
   final String diagnostic;
   final String playMethod;
+  final bool dolbyHls;
 
   const TvPlaybackPlan._(
     this.source,
@@ -32,8 +33,9 @@ class TvPlaybackPlan {
     this.audioIndex,
     this.stage,
     this.diagnostic,
-    this.playMethod,
-  );
+    this.playMethod, {
+    this.dolbyHls = false,
+  });
 
   bool get requiresEncodingCleanup => stage == TvPlaybackStage.transcode;
   TvPlaybackStage? get nextStage =>
@@ -47,6 +49,7 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
   String? sourceId,
   int? maxBitrate,
   TvPlaybackStage minimumStage = TvPlaybackStage.direct,
+  bool preferHardware = true,
   int? preferredAudioIndex,
   String? preferredAudioLanguage,
   Json? knownSource,
@@ -61,6 +64,10 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
     caps,
     preferredAudioIndex,
     preferredAudioLanguage,
+    allowDolbyHls:
+        maxBitrate == null &&
+        preferHardware &&
+        minimumStage == TvPlaybackStage.direct,
   );
   final known = knownSource == null ? null : inspect(knownSource);
   final id = sourceId ?? string(knownSource?['Id']);
@@ -100,7 +107,9 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
   if (maxBitrate == null) {
     final media = selectMedia();
     final source = media.raw;
-    final stage = minimumStage == TvPlaybackStage.local
+    final stage = media.dolbyHls
+        ? TvPlaybackStage.direct
+        : minimumStage == TvPlaybackStage.local
         ? TvPlaybackStage.local
         : media.minimumStage;
     return TvPlaybackPlan._(
@@ -111,6 +120,7 @@ Future<TvPlaybackPlan> negotiateTvPlayback({
       stage,
       '${stage.name} ${media.description}',
       'DirectPlay',
+      dolbyHls: media.dolbyHls,
     );
   }
   // A fixed-bitrate response can allocate an encoder before cancellation or

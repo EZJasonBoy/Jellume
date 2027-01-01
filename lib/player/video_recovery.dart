@@ -12,6 +12,10 @@ final class VideoRetry {
   final PlaybackRecovery? fallback;
 
   static const texture = VideoRetry._('mpv video retry with texture');
+  static const media3 = VideoRetry._(
+    'Android Dolby Vision retry with mpv',
+    fallback: PlaybackRecovery.media3ToMpv,
+  );
   static const software = VideoRetry._(
     'mpv video retry hwdec=no',
     fallback: PlaybackRecovery.software,
@@ -51,15 +55,18 @@ Future<void> reopenVideo(
   Media media,
   PlayerState previous, {
   required bool Function() current,
+  bool alreadyOpened = false,
   bool Function()? audioCurrent,
   bool Function()? subtitleCurrent,
   File? subtitleFile,
   Future<void> Function(SubtitleTrack)? setSubtitle,
 }) async {
   if (!current()) return;
-  await player.open(media, play: previous.playing);
-  if (!current()) return;
-  if (previous.rate != 1 && player.state.rate != previous.rate) {
+  if (!alreadyOpened) {
+    await player.open(media, play: previous.playing);
+    if (!current()) return;
+  }
+  if (player.state.rate != previous.rate) {
     await player.setRate(previous.rate);
     if (!current()) return;
   }
@@ -78,7 +85,7 @@ Future<void> reopenVideo(
           title: sub.title,
           language: sub.language,
         );
-  if (subtitle.uri || subtitle.data) {
+  if (!alreadyOpened && (subtitle.uri || subtitle.data)) {
     // sub-add requires a loaded file.
     for (var i = 0; i < 50; i++) {
       if (player.state.tracks.video.any((t) => int.tryParse(t.id) != null)) {

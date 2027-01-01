@@ -12,6 +12,8 @@
 		BB0022001100000000000001 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0022001100000000000002 /* MPVKit */; };
 		7D4056E2928AA34CC442C973 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D4056E2928AA34CC442C972 /* AVKit.framework */; };
 		CDA699003AFE00110000C971 /* LocalPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDA699003AFE00110000C970 /* LocalPlayback.swift */; };
+		CDA699003AFE00110000C981 /* DolbyMuxPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDA699003AFE00110000C980 /* DolbyMuxPlugin.swift */; };
+		CDA699003AFE00110000C983 /* DolbyMux.m in Sources */ = {isa = PBXBuildFile; fileRef = CDA699003AFE00110000C982 /* DolbyMux.m */; };
 		7D4056E2928AA34CC442C971 /* PlaybackDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D4056E2928AA34CC442C970 /* PlaybackDiagnostics.swift */; };
 		14015DB72488A44A5EF1E13F /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1AA9B58F428A3ED92DDABBF /* Pods_Runner.framework */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
@@ -60,7 +62,10 @@
 		E12000000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		7D4056E2928AA34CC442C972 /* AVKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVKit.framework; path = System/Library/Frameworks/AVKit.framework; sourceTree = SDKROOT; };
 		CDA699003AFE00110000C970 /* LocalPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlayback.swift; sourceTree = "<group>"; };
-		7D4056E2928AA34CC442C970 /* PlaybackDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackDiagnostics.swift; sourceTree = "<group>"; };
+		CDA699003AFE00110000C980 /* DolbyMuxPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DolbyMuxPlugin.swift; path = ../apple/DolbyMuxPlugin.swift; sourceTree = SOURCE_ROOT; };
+		CDA699003AFE00110000C982 /* DolbyMux.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = DolbyMux.m; path = ../apple/DolbyMux/DolbyMux.m; sourceTree = SOURCE_ROOT; };
+		CDA699003AFE00110000C984 /* DolbyMux.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = DolbyMux.h; path = ../apple/DolbyMux/include/DolbyMux.h; sourceTree = SOURCE_ROOT; };
+		7D4056E2928AA34CC442C970 /* PlaybackDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PlaybackDiagnostics.swift; path = ../apple/PlaybackDiagnostics.swift; sourceTree = SOURCE_ROOT; };
 		1177849EDE8D8890BFD06D03 /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -166,6 +171,9 @@
 			children = (
 				97C146FA1CF9000082B4168C /* AppDelegate.swift */,
 				CDA699003AFE00110000C970 /* LocalPlayback.swift */,
+				CDA699003AFE00110000C980 /* DolbyMuxPlugin.swift */,
+				CDA699003AFE00110000C982 /* DolbyMux.m */,
+				CDA699003AFE00110000C984 /* DolbyMux.h */,
 				7D4056E2928AA34CC442C970 /* PlaybackDiagnostics.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				AAA000000000000000000003 /* Runner-Bridging-Header.h */,
@@ -483,6 +491,8 @@
 			files = (
 				97C146FB1CF9000082B4168C /* AppDelegate.swift in Sources */,
 				CDA699003AFE00110000C971 /* LocalPlayback.swift in Sources */,
+				CDA699003AFE00110000C981 /* DolbyMuxPlugin.swift in Sources */,
+				CDA699003AFE00110000C983 /* DolbyMux.m in Sources */,
 				7D4056E2928AA34CC442C971 /* PlaybackDiagnostics.swift in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,

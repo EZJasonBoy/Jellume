@@ -53,6 +53,18 @@ final _video = find.byWidgetPredicate(
   (w) => w is ExcludeFocus && w.key is ObjectKey,
 );
 
+PlaybackSession _activeSession(WidgetTester tester) {
+  // The page owns the session. The native view follows its current renderer,
+  // which can be replaced within the same session when switching iOS audio.
+  final page = tester.state(find.byType(PlayerPage)) as dynamic;
+  final session = page.session as PlaybackSession;
+  expect(
+    tester.widget<ExcludeFocus>(_video).key,
+    ObjectKey(session.applePlayer),
+  );
+  return session;
+}
+
 Future<PlaybackSession> _mount(
   WidgetTester tester, {
   bool tv = false,
@@ -125,8 +137,7 @@ Future<PlaybackSession> _mount(
       await tester.pumpAndSettle();
     }
   }
-  final video = tester.widget<ExcludeFocus>(_video);
-  final session = (video.key! as ObjectKey).value! as PlaybackSession;
+  final session = _activeSession(tester);
   expect(session.error, isFormatException);
   session
     ..error = null
@@ -230,8 +241,7 @@ void main() {
     await tester.runAsync(drain);
     await tester.pumpAndSettle();
     expect(session.closed, isTrue);
-    final video = tester.widget<ExcludeFocus>(_video);
-    final current = (video.key! as ObjectKey).value! as PlaybackSession;
+    final current = _activeSession(tester);
     expect(current.item.id, 'episode-2');
     expect(current.server, same(session.app.active));
   });

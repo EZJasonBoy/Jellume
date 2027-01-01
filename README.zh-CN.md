@@ -110,7 +110,9 @@ Jellume 目前免费，提供 iOS 和 Android 客户端，用 Flutter 开发，�
 
 直连会让片源服务看到你的出口 IP 地址。客户端在跳转前后使用同一个 User-Agent，不发送 Emby 鉴权头。不含 Emby 凭据的 STRM 直链可使用 HTTP 或 HTTPS。无需单独授权 HTTP 的服务器仍支持原画 302 跳转到公网 HTTP 地址。已校验的域名兼容系统 TUN 代理的 Fake IP（`198.18.0.0/15`，如 Surge、Clash 等）。需要其他请求头，或指向回环地址、链路本地地址及其他内网 IP 的链接仍无法直连。如果只有服务器能访问片源，可以选择「仅服务器中转」。播放进度和字幕仍由 Emby 管理。该设置不影响普通本地文件、固定码率、Jellyfin 和 DLNA 投屏。
 
-Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD 音轨可以解码为 PCM。自动选轨时，如果 TrueHD 解码失败，播放器会尝试同语言的兼容音轨。如果手动选择的音轨无法解码，播放器会提示更换音轨，或手动选择固定码率。PCM 输出的声道数取决于设备，Atmos 对象渲染和原始码流直通需要单独验证。
+Android 的「设置 → 播放 → 外部播放器 → 使用外部播放器」默认关闭。开启后，只有原画播放杜比视界片源时才会优先调用外部播放器（如 DV Player）。Jellume 会传递标题、续播位置、请求头和外挂文本字幕，返回后把进度上报服务器。外部播放时没有弹幕。如果外部播放器无法启动，Jellume 会尝试用内置播放器播放。
+
+Android、Android TV 和 iPhone/iPad 通常使用 mpv 在本地解码原片，TrueHD 音轨可以解码为 PCM。自动选轨时，如果 TrueHD 解码失败，播放器会尝试同语言的兼容音轨。如果手动选择的音轨无法解码，播放器会提示更换音轨，或手动选择固定码率。PCM 输出的声道数取决于设备，Atmos 对象渲染和原始码流直通需要单独验证。
 
 这些设备开启「优先硬件加速」时，mpv 会先尝试在播放中切换到软解。如果解码报错后视频轨仍被停用或播放器已空闲，客户端会用软解重新打开同一播放地址一次，恢复进度、暂停状态、音轨和字幕。重试沿用当前码率和服务端会话，不修改硬件加速偏好。单独的网络或音频错误不会触发视频重试。
 
@@ -119,6 +121,42 @@ Android、Android TV 和 iPhone/iPad 使用 mpv 在本地解码原片，TrueHD �
 固定码率播放时，客户端通过本机回环地址中转 HLS 转码流。中转逐层检查清单中的地址，把子清单和分片改写为本次播放专用的本地路径。跨域请求不附带媒体服务器凭据。中转不支持内容引导（`EXT-X-CONTENT-STEERING`）和变量定义（`EXT-X-DEFINE`），遇到包含任一标签的清单会拒绝播放。
 
 服务器返回有效的 HTTP 206 字节范围后，如果连续 8 秒没有数据或服务器提前断开连接，中转会从第一个未收到的字节开始续传，先读取最多 512 KiB，再恢复连续传输。每个请求最多重试两次。拖动进度条时，如果播放器已断开旧连接，中转会停止重试原来的片段。服务器忽略范围请求、返回的范围不符或文件标识发生变化时，无法保证续传成功。
+
+### 在 Android 手机、平板和电视上确认杜比视界
+
+测试内置播放器时，关闭「使用外部播放器」，开启「优先硬件加速」。Android TV 真机还要在「设置 → 视频」中开启「优先使用 MediaCodec 直接解码」。选择原画播放，打开「播放设置 → 视频解码」。当 MKV、MP4、M4V 或 MOV 只有一条无需旋转的 HEVC 视频轨，且服务器将它标为杜比视界时，Jellume 会检查显示设备的能力，再尝试使用 Media3。专用硬件解码器必须接受从文件中实际解析出的 Profile 5、7 或 8 配置，并通过独立的 `SurfaceView` 显示首帧。
+
+「视频解码」会显示实际使用的 Profile 和解码器名称。播放器会在最初送入解码器的几帧压缩数据中查找杜比动态元数据的 RPU 标头。只有解码器明确报告 BT.2020 PQ 时才会显示该项。屏幕是否应用了动态元数据，还要看实际画面。播放合成样片 `03-DV81-Step4s` 时，观察第 4、8 秒的亮暗变化。对应的 HDR10 和恒定杜比视界对照片应保持不变。播放时可运行 `sh tool/check_android_dolby.sh -s DEVICE_ID`，核对最近的解码记录和系统允许读取的显示图层信息。
+
+在支持杜比视界的电视上，查看系统的杜比视界提示或画面模式，并对照本次播放的解码器、`firstFrame=true` 和 `rpu=true`。部分电视的 `showDoViToast` 记录涵盖所有信号源。单看历史提示或 BT.2020 PQ 图层无法区分杜比视界和 HDR10。原生 8.1 和由 Profile 7 转换的 8.1 都可能显示 Profile 8。若新解码器启动前出现 `tvProfile=7 retry=8.1`，说明播放器进行了自动转换。
+
+如果显示「mpv」，表示当前没有使用杜比视界专用解码器。解码器或所选轨道不兼容时，播放器可沿用原片地址、播放位置和服务端会话切回 mpv。网络或鉴权错误仍会直接提示。Media3 的内存预读目标上限为 128 MiB，内嵌字幕由 Media3 渲染。外挂 UTF-8 文本字幕以纯文本显示，外挂 SUP 字幕使用位图叠加。完整 ASS 样式和 Profile 7 增强层的处理效果尚未验证。
+
+从 Direct 1.33.1 起，Android 8 及以上可通过 [Media3 FFmpeg 音频扩展](https://github.com/putdotio/media3-ffmpeg-decoder) 将 TrueHD 解码为 PCM，同时保留杜比视界视频硬解。音视频共用一个播放时钟。恢复音轨时按原片顺序匹配两种解码器的音轨。首选音轨不可用时，会保留当前能播放的音轨，并在播放设置中提示。手动选择不支持的音轨仍可能切回 mpv。Android 7 继续使用系统音频解码。Atmos 对象渲染和音频码流直通尚未验证。
+
+在一台 Android 17 手机上，Direct 1.31.1 播放 4K Profile 8.1 合成 MKV 时使用普通 HEVC 解码，画面为 SDR。Direct 1.33.0（165）播放同一文件时，以 `video/dolby-vision` 调用 `c2.qti.dv.decoder`。Jellume 检出了 RPU 标头并显示首帧。系统在 sRGB 界面层之外还显示了独立的 10 位 BT.2020 PQ 视频层，HDR 已激活。基础图像保持不变，灰阶图每 4 秒出现一次明显的明暗变化。
+
+同一台手机使用 Direct 1.33.0 播放带 AAC 音轨的 4K Profile 7 MEL 样片 `04-DV7-MEL-Step4s` 时，专用解码器报告 Profile 7，播放器检出了 RPU 标头。采样时 10 位 BT.2020 PQ 视频层持续存在，灰阶图每 4 秒出现一次明显的明暗变化。FEL 完整增强层重建、Profile 5 和其他显示设备仍需单独验证。
+
+另一个多音轨 Profile 7 片源在 1.33.0 上显示首帧后因音轨问题切回了 mpv。同一台手机升级到 Direct 1.33.1（166）后，FFmpeg 能解码 DTS-HD 和 TrueHD，切换时杜比视界解码器和 10 位 HDR 图层保持激活。退出再打开同一片源，起播时直接恢复了 TrueHD。实测画面、声音和音画同步正常。诊断脚本会显示音频格式及 `audio=rendered`、`audio=advancing`。核对首帧记录时，还要看后续是否出现 `backend=mpv`。
+
+Android API 34 模拟器已验证 MKV 和 MP4 格式识别、切回 mpv 后继续播放，以及 HTTP 403 错误处理。在专用 SDR 模拟器上运行 `python3 tool/run_android_test.py DEVICE_ID --mode debug --target integration_test/android_dolby_native_test.dart`。在支持杜比视界的专用测试手机上加 `--define EXPECT_DOLBY_VISION=true`，检查原生首帧和 RPU。测试自带合成片源。
+
+如需加测 TrueHD 和 FLAC，先安装 Python 3 和 FFmpeg，运行 `bash tool/generate_truehd_fixture.sh`，启动 `node tool/fixture_server.cjs`，再运行 `adb -s DEVICE_ID reverse tcp:5277 tcp:5277`。在上面的 Android 测试命令中加 `--define DV_MULTIAUDIO=true`。同时启用 `EXPECT_DOLBY_VISION=true` 时，测试会核对恢复 TrueHD、切到 FLAC、再切回 TrueHD 后的音频输出。结束后运行 `adb -s DEVICE_ID reverse --remove tcp:5277` 移除转发。
+
+### 在 iPhone 和 iPad 上确认杜比视界
+
+从 1.36.0 起，开启「优先硬件加速」并选择「原画」。iOS 播放器会在打开文件时检查系统的杜比视界模式和 HEVC 硬解能力。对于兼容且带索引的 MKV，Jellume 会检查杜比元数据，保留 Profile 8.1 或将 Profile 7 转成 8.1。播放器在本机按需重封装为分段 MP4，将原始基础层画面交给 AVPlayerLayer，同时丢弃 Profile 7 的增强层画面，包括 FEL 提供的额外细节。服务器只需提供原片。播放器开启[逐帧 HDR 元数据](https://developer.apple.com/documentation/avfoundation/avplayeritem/appliesperframehdrdisplaymetadata)，不附加第二路 8 位视频输出。
+
+本机重封装 MKV 时，「播放设置 → 视频解码」会显示 AVPlayer、杜比视界 Profile和 RPU 检测结果。先用 `02-DV81-Steady.mkv` 确认灰阶保持不变，再在同一屏幕上观察 `03-DV81-Step4s.mkv` 和 `04-DV7-MEL-Step4s.mkv` 在第 4、8、12 秒的明暗变化。[系统能力](https://developer.apple.com/documentation/avfoundation/avplayer/availablehdrmodes)和 RPU 检测结果不能单独证明屏幕已逐帧应用元数据，实际显示效果仍需真机验证。
+
+选择 TrueHD 后会优先在本机无损转为 FLAC，必要时用 AAC 重试一次。这条路径不支持 TrueHD 直通和 Atmos 对象渲染。内嵌字幕支持 PGS、SubRip、WebVTT 和 ASS/SSA 的纯文本对白。切换音轨时可能短暂中断。网速显示最近约 3 秒的平均下载速度，缓存充足时可以回到零。
+
+兼容的杜比视界 MP4、M4V 和 MOV 如果最多只有一条音轨且没有内嵌字幕，可以直接交给 AVPlayer 播放。这种方式不逐帧检查 RPU。使用苹果原生播放器时，应用内的视频截图功能不可用。其他文件、固定码率视频和原生解码失败的片源使用 mpv，源站鉴权或网络错误仍会提示。
+
+在运行 iOS 26.2 的独立 iPhone 16 Pro 和 iPad Pro 模拟器上，原生重封装保留了每段 4K 测试文件的 576 个 RPU。02 的元数据保持不变，03、04 和 06 每 4 秒交替变化。AVPlayer 实际播放了 FLAC 和 AAC 两条音频流，并跨过首个分段。播放控件和字幕测试使用了 SDR 视频作为对照。
+
+iOS 目标链接 `apple/Package.swift` 中的本地 Swift 包，将 MPVKit 1.0.0 的 FFmpeg 和 libdovi 放进独立的 `JellumeDolbyMux.framework`，与移动端 mpv 的库分开。要复验，在开发机运行 `python3 tool/generate_tvos_fixture.py` 和 `bash tool/generate_truehd_fixture.sh`，用 `JELLUME_FIXTURE_PORT=5279 node tool/fixture_server.cjs` 启动本地服务，再在独立的 iOS 模拟器运行 `integration_test/ios_dolby_native_test.dart` 和 `integration_test/tvos_dolby_native_test.dart`。如需加测 4K，将 1.36.0 测试包中的四段 MKV 复制到 `.tmp/fixture/dv/`，在第二项测试加上 `--dart-define=JELLUME_DV_STEP_SAMPLES=true`。
 
 ### 追剧与续播
 
@@ -307,7 +345,7 @@ Android TV 和 Apple TV 共用同一套播放器界面。左上角的关闭按�
 
 控制栏右侧可以打开字幕和更多播放设置，音轨和剧集列表在播放设置里。Android TV 继续使用 mpv 解码，Apple TV 的原生视频层使用系统模糊。两个平台共用控件布局和玻璃描边。
 
-1.20.1 在 Android TV 和 Apple TV 模拟器上用合成片验证了方向键导航、确认、进度跳转、选集、返回和焦点恢复。在小米 MiTV-MFZP0 上，独立测试包用 1080p、24 fps 的 H.264 合成片检查了播放控制、侧栏和菜单返回，Direct ARMv7 正式包也验证了覆盖安装和启动。这台电视的系统截屏只显示左半幅画面，不能用来核对整个界面。4K、HDR 和长时间播放时的流畅度还需要单独验证。
+1.20.1 在 Android TV 和 Apple TV 模拟器上用合成片验证了方向键导航、确认、进度跳转、选集、返回和焦点恢复。在小米 MiTV-MFZP0 上，独立测试包用 1080p、24 fps 的 H.264 合成片检查了播放控制、侧栏和菜单返回，Direct ARMv7 正式包也验证了覆盖安装和启动。这台电视的系统截屏只显示左半幅画面，不能用来核对整个界面。后续的 4K 和杜比视界实测见下文，长时间播放的流畅度仍需单独验证。
 
 ### Android TV 预览
 
@@ -327,11 +365,15 @@ Android TV 点播原画视频时，本机中继在独立的 Dart isolate 中运�
 
 文字字幕和常见的蓝光 PGS 字幕可以叠加在视频上，保留原始视频分辨率。PGS 支持 MKV 内嵌轨道和不超过 16 MiB 的外挂 SUP 文件。从电视本机导入需要系统文件选择器，从服务器加载外挂 SUP 需要可访问的字幕下载地址。遇到复杂的 PGS 组合、其他图形字幕或直出失败时，播放器可能短暂中断，随后改用纹理渲染，直到本次播放结束。直播和转码视频也使用纹理渲染，画面按界面尺寸等比缩放，在测试电视上最高为 1080p。
 
-开启硬件加速后，Android TV 真机会先播放杜比视界 Profile 7 原片。若解码失败且视频轨已停止，播放器会依次尝试 Profile 8.1 和 HDR10。也可打开「播放设置 → 尝试 Dolby Vision 8.1 兼容播放」手动切换，选择「恢复 Dolby Vision 7 原片」即可切回。切换会短暂中断播放，仅对当前媒体源生效。
+从 Direct 1.34.0 起，Android TV 和移动端都可以使用杜比视界专用解码器。播放器先尝试原片，并检查电视解码器声明支持的 Profile 和级别。如果电视无法打开 Profile 7，且 MKV 通过兼容性检查，播放器会在同一会话内按 Profile 8.1 重试一次。专用解码不可用时，可以切回 mpv。若视频解码失败，mpv 还可尝试 HDR10。也可打开「播放设置 → 尝试 Dolby Vision 8.1 兼容播放」手动切换，选择「恢复 Dolby Vision 7 原片」即可切回。切换会短暂中断播放，仅对当前媒体源生效。
 
-此功能适用于可直接播放的 MKV，要求单条未加密的 HEVC 视频轨同时包含基础层和增强层，且 Profile 7 的 HDR10 兼容标识为 6。电视会移除增强层，通过 Dart FFI 调用 [libdovi 3.4.0](https://crates.io/crates/dolby_vision/3.4.0) 将动态元数据（RPU）转换为 8.1 格式，保留原始 4K 基础层、音轨和字幕。回退到 HDR10 时还会移除 RPU。服务器只提供原片，两次回退均不请求转码、不修改源文件，也不降低网络码率。完整增强层（FEL）提供的额外画面细节会丢失。原生 Profile 8、直播和固定码率播放仍按原有流程处理。
+Profile 7 转换适用于可直接播放的 MKV，要求单条未加密的 HEVC 视频轨同时包含基础层和增强层，且 Profile 7 的 HDR10 兼容标识为 6。电视会移除增强层，通过 Dart FFI 调用 [libdovi 3.4.0](https://crates.io/crates/dolby_vision/3.4.0) 将动态元数据（RPU）转换为 8.1 格式，保留原始 4K 基础层、音轨和字幕。回退到 HDR10 时还会移除 RPU。服务器只提供原片，两次回退均不请求转码、不修改源文件，也不降低网络码率。完整增强层（FEL）提供的额外画面细节会丢失。原生 Profile 8 无需转换。直播和固定码率播放不走这条杜比视界解码路径。
 
-在小米 MiTV-MFZP0 上，独立的 ARMv7 release 测试包通过本地服务器播放合成样片。SurfaceFlinger 显示视频层为 3840×2160，界面层为 1920×1080。下表使用 mpv 的视频输出丢帧计数，包含起播阶段。
+在搭载 Android 9 的小米 MiTV-MFZP0 上，Direct 1.30.2 播放 `03-DV81-Step4s.mkv` 时输出 HDR10，升级到 Direct 1.34.0（167）后输出杜比视界。系统找不到匹配的 Profile 7 解码器，`04-DV7-MEL-Step4s.mkv` 通过 8.1 兼容模式播放。两段样片都触发了电视的杜比视界提示，灰阶图每 4 秒出现一次明暗变化。Jellume 检出了 RPU 标头，使用 `OMX.dolby.vision.dvhe.st.decoder` 和 3840×2160 的 BT.2020 PQ 视频层。同一台电视还以 8.1 兼容模式播放了多音轨 Profile 7 正片，FFmpeg 负责解码 TrueHD，实测画面和声音正常。
+
+首次打开 `04` 时，已取消的读取中断了后续的 MKV 索引请求，当时还未开始解码。Direct 1.34.1 将旧连接迟到的错误限定在已取消的请求内。实际传输或鉴权失败仍会报错。 升级后，同一台电视播放 TrueHD 正片和 `04` 都一次成功，均触发了杜比视界。样片从起播到首帧用时 1.35 秒。另用同一段样片在本机回环环境连续测试了 120 次从起始位置跳转到索引的过程，全部通过。
+
+此前在这台电视上测试 mpv 时，独立的 ARMv7 release 测试包通过本地服务器播放合成样片。SurfaceFlinger 显示视频层为 3840×2160，界面层为 1920×1080。下表使用 mpv 的视频输出丢帧计数，包含起播阶段。
 
 | 视频编码 | 视频码率 | 帧率 | 字幕 | 时长 | 丢帧数 / 总帧数 |
 | --- | ---: | ---: | --- | ---: | ---: |
@@ -356,7 +398,7 @@ HEVC Main 10 样片使用 BT.2020/PQ 和单声道 DTS。表中的双层杜比视
 
 人为触发两次解码器初始化失败后，播放器依次完成了两次本地回退。该会话只协商播放一次，所有视频请求都读取静态原片。应用播放原片和转换后的码流时都使用了 `OMX.MTK.VIDEO.DECODER.HEVC` 解码器。
 
-另用 MediaCodec 单独测试时，Android 没有找到匹配的杜比视界 Profile 7 解码器。电视上的 `OMX.dolby.vision.dvhe.st.decoder` 成功解码了电视客户端转换出的 8.1 样片，36 帧全部输出为 4K。普通 HEVC 解码器也能解码这两个版本。能播原片并不能证明电视处理了原始增强层，也无法确认面板是否启用杜比视界或 HDR。无损音频输出、商业蓝光 FEL 片源及其他电视的表现仍待验证。
+此前用 MediaCodec 单独测试时，Android 没有找到匹配的杜比视界 Profile 7 解码器。电视上的 `OMX.dolby.vision.dvhe.st.decoder` 成功解码了电视客户端转换出的 8.1 样片，36 帧全部输出为 4K。普通 HEVC 解码器也能解码这两个版本。这项独立解码测试没有检查面板的显示模式。这条电视播放路径的原生 Profile 7、商业蓝光 FEL 重建、无损音频直通和其他电视型号仍待验证。
 
 服务器页、媒体页、设置和应用内弹窗共用同一套电视端纵向滚动方式。按上下方向键时，焦点会移到附近可选的控件，遇到长简介、图片或列表的空档时会分段滚动。如果滚动区域里暂时没有可见控件，就用区域边框标出焦点。
 
@@ -378,15 +420,35 @@ Apple TV 沿用电视版的方向键、确认和返回操作，保留玻璃材�
 
 原画模式只请求所选媒体版本的静态原片。电视端只有手动选择 80、40、20、10、5 或 2 Mbps 时，才会请求服务器转码；手机和平板还可以使用「默认码率」。切回原画时，客户端会结束之前的编码会话。手机 DLNA 投屏始终中转原片。
 
-Apple TV 使用 AVPlayer 播放兼容的 MP4、M4V 和 MOV。遇到 MKV、不兼容的音轨，或 AVPlayer 无法解码的原片时，客户端会改用内置的 MPVKit 1.0.0 解封装和解码。启用硬件加速时，libmpv 会优先使用 VideoToolbox。切换后端时，会恢复媒体版本、播放进度、音轨和已加载的文本字幕。网络和鉴权错误会直接提示。4K 高码率、HDR10 的实际 HDMI 输出、Dolby Vision Profile 7 以及持续播放性能，仍需在真机上验证。[MPVKit 项目](https://github.com/mpvkit/MPVKit/tree/1.0.0)
+Apple TV 使用 AVPlayer 播放兼容的 MP4、M4V 和 MOV。普通 MKV 或 AVPlayer 无法解码的原片由内置的 [MPVKit 1.0.0](https://github.com/mpvkit/MPVKit/tree/1.0.0) 播放。启用硬件加速时，libmpv 会优先使用 VideoToolbox。切换后端时，会恢复媒体版本、播放进度、音轨和已加载的文本字幕。AVPlayer 自行管理播放缓冲。
 
-Apple TV 原画播放时，libmpv 会先尝试在当前会话内从硬解切到软解。如果视频解码或视频输出仍然失败，且尚未切到软解，客户端会用软件解码重新打开同一版本一次，沿用播放位置、音轨、字幕和暂停状态。这个过程不会修改硬件加速偏好，也不会请求服务器转码。网络、鉴权、封装和音频错误不会触发这次重试。
+#### Apple TV 的杜比视界与 TrueHD
+
+使用 1.35.7 时，开启「优先硬件加速」并选择原画。要让 HDMI 输出自动切换，在 Apple TV 的「设置 → 视频和音频 → 匹配内容」中开启「匹配动态范围」。验证切换时，可先将菜单格式设为「4K SDR」，再查看播放时电视自身的画面模式。若系统固定输出杜比视界，浏览界面也可能一直处于该模式。参见[苹果的匹配内容说明](https://support.apple.com/zh-cn/102277)。
+
+在 tvOS 17 及以上，若设备支持 HEVC 硬解和杜比视界，Jellume 可以通过 AVPlayer 播放服务器标为杜比视界且带有效索引的 MKV。播放器检查单条 HEVC 视频轨和 RPU，再在本机按需重封装为分段 MP4。[HLS 播放列表](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html) 同时声明 HDR10 基础层和杜比视界 8.1。确认首段含有 RPU 后，Jellume 会先请求 tvOS [匹配显示模式](https://developer.apple.com/documentation/avfoundation/avdisplaycriteria)，再让 AVPlayer 打开播放列表，避免菜单是 SDR 时出现 `-11868` 错误。HDMI 切换时可能短暂黑屏。原生 8.1 保留原有 RPU。对于符合条件的 Profile 7，libdovi 将 RPU 转成 8.1，播放器移除增强层，完整增强层（FEL）提供的额外画面细节会丢失。视频不重新编码，服务器只提供原片。
+
+照常选择 TrueHD 音轨即可。Jellume 在本机解码，再用无损 FLAC 交给 AVPlayer。支持的音轨可保留原采样率和声道布局，最多 8 声道。音频转换失败或系统无法播放无损音频时，可以自动用 AAC 重试一次，最多 5.1 声道。这也涵盖了画面开始播放后 AVPlayer 明确报告所有音频选项均无法播放的情况。兼容的 AAC-LC 直接复制。这条路径不支持 TrueHD 码流直通和 Atmos 对象渲染。切换音轨时播放可能短暂中断。这条 MKV 路径直接从原片读取 PGS、SRT、WebVTT、ASS 和 SSA 字幕，菜单保留内嵌轨道的顺序，无需服务器提供字幕下载地址。PGS 显示原始图形，ASS 和 SSA 显示对白文本并保留时间轴。完整 ASS 样式仍需使用 mpv。
+
+「播放设置 → 视频解码」会显示 RPU 检测结果和音频处理方式，例如 `TrueHD → FLAC`。这些信息反映 Jellume 交给 AVPlayer 的内容。要确认面板的实际效果，还需结合电视的杜比视界提示，以及 `03-DV81-Step4s.mkv` 和 `04-DV7-MEL-Step4s.mkv` 每 4 秒的明暗变化。也可以用 `05-DV81-L2-Step4s.mkv` 和 `06-DV7-MEL-L2-Step4s.mkv` 检查 Level 2 调整参数的效果。索引不适用、码流不兼容或播放失败时可以回退到 mpv。服务器鉴权和网络连接失败仍会报错。
+
+Apple TV 右上角和加载提示显示相同的下载速度。播放器每半秒统计一次从网络收到的媒体数据，显示最近约 3 秒的平均速度。本机 HLS 传输和从磁盘缓存读取的数据不计入网速。缓存充足、暂停下载时，即使画面仍在播放，网速也可以显示为 `0 KB/s`。
+
+本机测试中，两段 4K 样片各自保留了全部 576 帧基础层画面，输出的 8.1 RPU 数据一致。在 48 和 96 kHz 的两段 24 秒 TrueHD 5.1 合成音轨上，FLAC 与原音轨解码后的 PCM 逐样本一致。在第三代 Apple TV 4K 真机和模拟器上，AVAssetReader 直接读取分段 MP4 中的 TrueHD 时均返回 0 个 PCM 采样。48 kHz FLAC 每声道的 1,152,000 个采样全部解码成功，6 声道 AAC 也能解码。另一段两小时的 Profile 7 MKV 暴露了拼接点的时间戳问题。现在播放器使用原片的画面时间戳，并保留解码音频中的短暂间隔。本机重封装测试完成了全部 3,600 个分段，FLAC 和 AAC 的音频时间戳均连续。另一次跳转测试覆盖了文件中超过 2 GiB 的位置。另一段 Profile 7 压力测试中，已丢弃的增强层数据会使队列计数超过 96 MiB。1.35.6 改为只统计仍在队列里的数据包。修复后所有分段和跳转均通过，输出基础层视频和解码后的音频与对照一致。
+
+在搭载 tvOS 27.4 的第三代 Apple TV 4K 上，最初电视已经从 4K SDR 切入杜比视界，灰阶却没有变化。同一条 HLS 视频流交给原生 AVPlayerLayer 后，恢复了每 4 秒一次的明暗变化。从 1.35.4 开始，Jellume 在适应画面模式下让原生视频层与可视区域等大，并阻止播放器插件给原生视频层的播放器挂上闲置的 8 位 BGRA 输出。tvOS 的 Podfile 只调整本次构建使用的本地副本，保留插件公共缓存和纹理播放功能。
+
+开启「匹配动态范围」后，03、04 和 06 每段播放时，电视都在 HDMI 1 上切入杜比视界，并在结束后恢复 SDR。观看者确认三段灰阶均每 4 秒出现明显变化。06 使用合成的 TrueHD 5.1 音轨，在本机转为 FLAC。这些测试全程静音。
+
+另一次用 1.35.6 播放媒体库中的 4K Profile 7 MKV，音轨为 AC-3 5.1，识别出 33 条内嵌字幕，其中 7 条为 PGS。3 分钟观察期包含暂停，实际播放推进了 92 秒。电视持续处于杜比视界，AVPlayer 未报告卡顿或丢帧，观看者确认播放和字幕正常。升级到 1.35.7 后，播放器恢复了同一条字幕，观看者确认下载时网速显示正常。这些验证没有覆盖整部影片，也没有核实 TrueHD 实际听感和音画同步。
+
+#### Apple TV 播放回退与缓存
+
+Apple TV 使用 libmpv 播放原画时，播放器 会先尝试在当前会话内从硬解切到软解。如果视频解码或视频输出仍然失败，且尚未切到软解，客户端会用软件解码重新打开同一版本一次，沿用播放位置、音轨、字幕和暂停状态。这个过程不会修改硬件加速偏好，也不会请求服务器转码。网络、鉴权、封装和音频错误不会触发这次重试。
 
 本地播放失败时，错误卡片会显示可用的 libmpv 阶段、错误码、解码方式和媒体请求状态。例如 `mpv load -13 · HW requested · HTTP-403` 表示原片请求被拒绝，播放器申请了硬解，但尚未确认实际解码方式。诊断不包含媒体地址、请求头或原始日志。第三代 Apple TV 4K 的合成测试已验证注入视频故障后能切到软解并继续播放，也验证了服务器返回 403 时不会重试。测试没有复现特定蓝光原片的故障。
 
 在 Apple TV 的「设置 → 播放 → 缓存」中，可以分别设置预读和回退上限，范围都是 1–8192 MiB，默认值分别为 128 MiB 和 32 MiB。设置会在下次使用 libmpv 播放原片时生效，AVPlayer 仍由系统管理。如果预读超过 192 MiB 或回退超过 64 MiB，客户端在本地转发原片时会使用循环写入的临时磁盘缓存。开始播放时会预留 1 GiB 可用空间，空间不足时缩小缓存。如果无法使用磁盘，或者服务器不支持按字节范围读取，就只使用受限的内存缓存。切换片源或退出播放时会清理临时文件。
-
-Android 上可在「设置 → 播放 → 外部播放器 → 使用外部播放器」开启（默认关闭）：仅杜比视界片源以原画直连交给外部播放器（如 DV Player），并传递标题、续播位置、请求头与外挂文本字幕，返回后把进度上报服务器。其他片子仍用内置播放器，保留字幕与弹幕；外部播放时没有弹幕，未安装外部播放器时自动改用内置播放器。
 
 手机和 Android TV 也可以在「设置 → 播放 → 缓存」中分别设置预读和回退上限。两项范围均为 1–8192 MiB，新安装默认分别是 128 MiB 和 32 MiB，下次播放生效。升级时会按旧版分配规则拆分原有的总额度，取整后每项至少 1 MiB。两项合计超过 256 MiB 时使用临时磁盘缓存，并预留 1 GiB 空间。空间不足时按比例缩小，磁盘不可用时改用最多 256 MiB 的内存缓存。
 
@@ -398,7 +460,7 @@ Android 上可在「设置 → 播放 → 外部播放器 → 使用外部播放
 
 **如何复核 tvOS 播放**
 
-运行 `flutter test test/tvos_playback_test.dart test/tvos_playback_session_test.dart` 可以检查原画与固定码率协商、音轨选择、字幕恢复、会话清理和取消。原生测试使用 FFmpeg、ffprobe、Node.js 和专用的 tvOS 模拟器。先在一个终端里运行以下命令：
+运行 `flutter test test/tvos_playback_test.dart test/tvos_playback_session_test.dart test/tvos_dolby_hls_test.dart` 可以检查原画与固定码率协商、音轨选择、字幕恢复、会话清理和取消。原生测试使用 FFmpeg、ffprobe、Node.js 和专用的 tvOS 模拟器。先在一个终端里运行以下命令：
 
 ```sh
 python3 tool/generate_tvos_fixture.py
@@ -407,6 +469,10 @@ JELLUME_FIXTURE_PORT=5279 node tool/fixture_server.cjs
 ```
 
 在另一个终端运行 `flutter-tvos drive --driver=test_driver/integration_test.dart --target=integration_test/tvos_avplayer_native_test.dart -d <模拟器ID>`。这项测试会先触发一次 404 来检查原生错误传递，再打开当前设备支持的 fMP4 HLS，检查视频尺寸和续播后的进度。生成器会用 ffprobe 检查 PQ、BT.2020、Mastering Display 和 Content Light Level。加上 `--uhd` 可以额外生成 3840×2160、23.976 fps 的高码率 HDR10 测试片。真机测试时，使用合成媒体库所在的 Jellyfin 地址。
+
+将同一条命令的测试目标换成 `--target=integration_test/tvos_dolby_native_test.dart`，可检查实际生成的 HEVC 和杜比配置记录、RPU 数据、6 声道 FLAC 和 AAC，以及原片中继的片段请求。请重新生成测试文件以包含 `dolby-edit.mkv`。测试会检查跨越 35 毫秒拼接间隔和跳转后的音视频时间戳，读取 SubRip、ASS 字幕并解码内嵌 PGS 图像。SDR 模拟器能验证生成的片段。显示模式匹配需要连接兼容电视的 Apple TV 真机验证。
+
+在装有 FFmpeg 8 开发库和 `pkg-config` 的 macOS 上，等 Xcode 解析完 MPVKit 依赖后，运行 `bash tool/test_tvos_dolby_queue.sh`。若 macOS 版 `Libdovi.framework` 位于默认 DerivedData 目录之外，可将 `LIBDOVI_FRAMEWORK_DIR` 指向该框架所在的文件夹。测试会从 576 个数据包中丢弃共 144 MiB 合成增强层数据，并检查队列仍对存留的数据包执行 96 MiB 限制。
 
 这次在 tvOS 模拟器上，用同一份包含 H.264、TrueHD 和 AC-3 的合成 MKV 分别连接 Jellyfin 10.11.10 和 Emby 4.9.3.0，验证了从原画切到 5 Mbps 再切回原画。两端的播放报告依次是 `DirectPlay`、`Transcode`、`DirectPlay`，服务端编码日志出现在固定码率的 HLS 请求中。在独立的本地解码测试中，也验证了按流索引选轨、暂停和跳转。下面的服务端重封装和基础层数据来自旧版播放策略。
 
@@ -442,7 +508,7 @@ Apple TV 真机第一次查询 CloudKit 时，服务端拒绝了 tvOS 应用标�
 
 项目使用 Flutter 3.50.1 和 Dart 3.14.0。iOS 最低支持 15，开发需要 macOS、Xcode 和 CocoaPods。Android 使用 SDK 36、JDK 21 和仓库内的 Gradle Wrapper。
 
-构建 Android 应用和运行 `flutter test` 需要 [rustup](https://rustup.rs/) 和 Rust 1.88 或更高版本的稳定版。Flutter 构建钩子会按 `native/dovi/Cargo.lock` 锁定的版本编译 libdovi。首次构建需要访问 crates.io。iOS 和 tvOS 构建会跳过此库。
+构建 Android 应用和运行 `flutter test` 需要 [rustup](https://rustup.rs/) 和 Rust 1.88 或更高版本的稳定版。Flutter 构建钩子会按 `native/dovi/Cargo.lock` 锁定的版本编译 libdovi。首次构建需要访问 crates.io。iOS 和 tvOS 会跳过这一步 Rust 构建。tvOS 直接链接 MPVKit 附带的 FFmpeg 和 Libdovi 框架。
 
 ```sh
 rustup toolchain install stable --profile minimal

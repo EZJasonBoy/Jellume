@@ -18,6 +18,7 @@ typedef DolbyVisionTrack = ({int id, int nalWidth});
 /// so an old index read cannot corrupt a later playback attempt.
 class MatroskaDolbyVision {
   DolbyVisionTrack? _track;
+  int? _firstClusterPayload;
   int _revision = 0;
   int get revision => _revision;
   bool _invalid = false;
@@ -52,6 +53,7 @@ class MatroskaDolbyVision {
       throw StateError('Missing Profile 7 track');
     }
     _revision++;
+    _firstClusterPayload = null;
     // If even the base layer cannot be extracted safely, leave the original
     // bytes to the normal texture/software recovery. Never cycle indefinitely.
     if (_invalid && mode == DolbyVisionMode.original) _disabled = true;
@@ -88,7 +90,15 @@ class MatroskaDolbyVision {
         return chunk;
       });
     }
-    final range = _Range(mode, offset, _track);
+    // Media3 reads the Cues index, then resumes *after* the first Cluster
+    // header. Only accept the exact boundary parsed in this revision. A
+    // random offset that happens to start with a CRC or block is unsafe.
+    final range = _Range(
+      mode,
+      offset,
+      _track,
+      clusterPayload: offset == _firstClusterPayload,
+    );
     var interrupted = false;
     return input.transform(
       StreamTransformer.fromHandlers(
@@ -99,6 +109,9 @@ class MatroskaDolbyVision {
           }
           try {
             range.add(chunk, sink);
+            if (offset == 0 && revision == _revision) {
+              _firstClusterPayload ??= range.firstClusterPayload;
+            }
           } on FormatException {
             _fail(sink);
           }
@@ -240,13 +253,16 @@ bool _addition(Uint8List parent, EbmlField field, DolbyVisionMode mode) {
 }
 
 class _Range {
-  _Range(this.mode, this.offset, this.track);
+  _Range(this.mode, this.offset, this.track, {bool clusterPayload = false})
+    : _first = !clusterPayload,
+      _cluster = clusterPayload;
   final DolbyVisionMode mode;
   final int offset;
   DolbyVisionTrack? track;
   bool done = false;
-  bool _first = true;
-  bool _cluster = false;
+  bool _first, _cluster;
+  int? firstClusterPayload;
+  int _consumed = 0;
   final _header = Uint8List(12);
   int _used = 0, _remaining = 0, _tag = 0;
   Uint8List? _body;
@@ -255,6 +271,8 @@ class _Range {
 
   void add(List<int> bytes, EventSink<List<int>>? sink) {
     final input = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    final base = _consumed;
+    _consumed += input.length;
     var i = 0;
     while (i < input.length && !done) {
       if (_remaining == 0) {
@@ -267,7 +285,7 @@ class _Range {
         _tag = readUint(_header, 0, idSize);
         _remaining = readUint(_header, idSize, width, vint: true);
         if (_first) {
-          // mpv seeks to complete clusters and reads the index separately.
+          // Normal seeks begin at an entire element, usually a Cluster.
           if (offset == 0 && _tag != 0x1a45dfa3) throw const FormatException();
           if (offset != 0 &&
               !const {
@@ -291,6 +309,7 @@ class _Range {
               done = true;
               return;
             }
+            if (offset == 0) firstClusterPayload ??= base + i;
             _cluster = true;
           }
           _remaining = 0; // walk children of Segment, Cluster, BlockGroup

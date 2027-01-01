@@ -26,18 +26,20 @@ int? _milliseconds(String value) {
       int.parse(match[4]!.padRight(3, '0'));
 }
 
+String plainCaptionText(String raw) => raw
+    .replaceAll(RegExp(r'\{\\[^}]*\}|<[^>\n]*>'), '')
+    .replaceAll(RegExp(r'\\[nN]'), '\n')
+    .replaceAll(r'\h', ' ')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+    .trim();
+
 List<CaptionLine> parseCaptions(String source) {
   final lines = <CaptionLine>[];
   void add(String from, String to, String raw) {
     final start = _milliseconds(from), end = _milliseconds(to);
-    final text = raw
-        .replaceAll(RegExp(r'\{\\[^}]*\}|<[^>\n]*>'), '')
-        .replaceAll(RegExp(r'\\[nN]'), '\n')
-        .replaceAll(r'\h', ' ')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&amp;', '&')
-        .trim();
+    final text = plainCaptionText(raw);
     if (start != null && end != null && end > start && text.isNotEmpty) {
       if (lines.length >= 50000 || text.length > 4096) {
         throw const FormatException();
@@ -348,10 +350,11 @@ class CaptionTranslation extends ChangeNotifier {
           break;
         } catch (error) {
           if (scope.cancelled) return;
-          final permanent = error is Cancelled ||
+          final permanent =
+              error is Cancelled ||
               error is ApiException &&
-              error.status < 500 &&
-              error.status != 408;
+                  error.status < 500 &&
+                  error.status != 408;
           if (attempt == 1 || permanent) {
             _failed.add(batch);
             if (permanent || ++failures >= 2) {

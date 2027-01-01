@@ -111,6 +111,21 @@ void main() {
     expect(player.calls, [(media, false), 1.5, audio, sub]);
   });
 
+  test(
+    'a native compatibility switch restores tracks without a second open',
+    () async {
+      final player = _Player();
+      await reopenVideo(
+        player,
+        media,
+        paused,
+        current: () => true,
+        alreadyOpened: true,
+      );
+      expect(player.calls, [1.5, audio, sub]);
+    },
+  );
+
   test('changing one choice leaves the other restore independent', () async {
     for (final changeAudio in [false, true]) {
       final player = _Player();
@@ -132,6 +147,20 @@ void main() {
     await reopenVideo(player, media, playing, current: () => true);
     expect(player.calls, [(media, true)]);
   });
+
+  test(
+    'switching back to a previously faster mpv restores normal speed',
+    () async {
+      final player = _Player()..state = const PlayerState(rate: 1.5);
+      await reopenVideo(
+        player,
+        media,
+        const PlayerState(),
+        current: () => true,
+      );
+      expect(player.calls, [(media, false), 1.0]);
+    },
+  );
 
   test('explicitly disabled tracks stay disabled after reopening', () async {
     final player = _Player();

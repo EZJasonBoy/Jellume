@@ -9,6 +9,7 @@ typedef _TvOpen = ({
   Duration resume,
   bool initial,
   bool play,
+  bool retryAac,
   SubtitleTrack? subtitle,
   int? subtitleIndex,
   ServerSubtitle? pendingSubtitle,
@@ -17,9 +18,46 @@ typedef _TvOpen = ({
 typedef _TvSelection = ({String? id, Json? source, int? audioIndex});
 
 extension _TvPlayback on PlaybackSession {
+  void _startTvSpeed(RelayStats stats) {
+    // AVPlayer requests short bursts. Count only upstream media, excluding
+    // local Dolby HLS responses and reads served from the mpv disk cache.
+    final trace = Platform.environment['JELLUME_TV_ROUTE_TRACE'] == '1';
+    var samples = 0;
+    _cacheSpeedMonitor.startRelay(
+      () => (bytes: stats.bytes.input, atMs: stats.sampledAtMs),
+      window: const Duration(seconds: 3),
+      onSample: (speed) {
+        if (trace && speed > 0 && samples < 3) {
+          samples++;
+          debugPrint('JellumeDV cacheKiBs=${speed ~/ 1024}');
+        }
+      },
+    );
+  }
+
   void _tvDiagnostic(String message) {
     if (closed) return;
-    debugPrint('Jellume tvOS: ${_recordDiagnostic(message)}');
+    final platform = appleTvPlayer == null ? 'iOS' : 'tvOS';
+    debugPrint('Jellume $platform: ${_recordDiagnostic(message)}');
+  }
+
+  // Opt-in on a tethered development launch. Project only known media
+  // fields, never the PlaybackInfo response or an arbitrary player message.
+  void _traceTvRoute(TvPlaybackPlan plan, bool hardware) {
+    if (Platform.environment['JELLUME_TV_ROUTE_TRACE'] != '1') return;
+    final info = playbackSourceFields(plan.source, 'server:${plan.audioIndex}');
+    try {
+      stdout.writeln(
+        'JellumeDV route=${plan.stage.index} hls=${plan.dolbyHls} '
+        'hw=$hardware container=${info.tags['container'] ?? 'other'} '
+        'video=${info.tags['video'] ?? 'other'} '
+        'profile=${info.fields['dv_profile'] ?? 0} '
+        'audio=${info.tags['audio'] ?? 'other'} '
+        'tracks=${info.fields['audio_tracks'] ?? 0}',
+      );
+    } on IOException {
+      // A detached console must not interrupt playback.
+    }
   }
 
   // Snapshot the relay before teardown. Never attach a URL or raw native log.
@@ -34,6 +72,9 @@ extension _TvPlayback on PlaybackSession {
       _tvStrmRoute ??= relay.pinnedStrmRoute;
       _diagnostic.observeRelay(relay);
       if (relay.strmError case final error?) {
+        return (retry: false, cause: error);
+      }
+      if (relay.upstreamFailure case final Object error when plan.dolbyHls) {
         return (retry: false, cause: error);
       }
     }
@@ -71,9 +112,12 @@ extension _TvPlayback on PlaybackSession {
     int? audioIndex,
     Object? terminalCause,
     bool softwareOnly = false,
+    bool retryAac = false,
   }) {
     if (closed) return Future.value();
-    if (minimumStage == TvPlaybackStage.direct) _tvStrmRoute = null;
+    if (minimumStage == TvPlaybackStage.direct && !retryAac) {
+      _tvStrmRoute = null;
+    }
     if (terminalCause == null) _tvFailureDetail = null;
     resetCaptions();
     importedCaptions.clear();
@@ -107,6 +151,7 @@ extension _TvPlayback on PlaybackSession {
       resume: resume,
       initial: position == null && !sameSource,
       play: play ?? (source == null || appleTvPlayer!.playbackRequested),
+      retryAac: retryAac,
       subtitle: sameSource ? _tvSubtitle : null,
       subtitleIndex: sameSource ? selectedServerSubtitle : null,
       pendingSubtitle: sameSource ? _tvPendingSubtitle : null,
@@ -178,6 +223,7 @@ extension _TvPlayback on PlaybackSession {
             preferredAudioIndex: selection.audioIndex,
             preferredAudioLanguage: app.text('preferredAudioLanguage'),
             minimumStage: minimum,
+            preferHardware: !softwareOnly && app.flag('preferHwDecode'),
             onPlaybackInfo: app.reports == null
                 ? null
                 : _diagnostic.negotiationResponse,
@@ -298,7 +344,11 @@ extension _TvPlayback on PlaybackSession {
     tv.onTerminalError = (cause) {
       if (!active()) return;
       final decision = _tvFailure(cause, plan);
-      if (decision.cause == null && plan.nextStage != null) {
+      final retryAac =
+          plan.dolbyHls &&
+          decision.cause == null &&
+          _tvDolby?.canRetryAudio == true;
+      if (decision.cause == null && plan.nextStage != null && !retryAac) {
         _diagnostic.recordFallback(PlaybackRecovery.avPlayerToMpv);
       }
       unawaited(
@@ -306,7 +356,10 @@ extension _TvPlayback on PlaybackSession {
           sourceId: pinned,
           maxBitrate: request.maxBitrate,
           position: lastPosition,
-          minimumStage: decision.retry
+          retryAac: retryAac,
+          minimumStage: retryAac
+              ? TvPlaybackStage.direct
+              : decision.retry
               ? TvPlaybackStage.local
               : (decision.cause == null ? plan.nextStage : null),
           softwareOnly: decision.retry,
@@ -316,6 +369,7 @@ extension _TvPlayback on PlaybackSession {
       );
     };
     _tvDiagnostic(plan.diagnostic);
+    _traceTvRoute(plan, preferHardware);
     return (id: pinned, source: plan.source, audioIndex: plan.audioIndex);
   }
 
@@ -353,6 +407,20 @@ extension _TvPlayback on PlaybackSession {
         : null;
     final url = await _serveMedia(plan.uri, plan.source, cache: cache);
     if (!current()) return;
+    if (plan.dolbyHls) {
+      return _openAppleDolby(
+        appleTvPlayer!,
+        plan.source,
+        url,
+        audioIndex: plan.audioIndex,
+        scope: request.scope,
+        current: current,
+        resume: request.resume,
+        play: request.play,
+        initial: request.initial,
+        retryAac: request.retryAac,
+      );
+    }
     await _openMedia(
       url,
       request.resume,
@@ -395,6 +463,80 @@ extension _TvPlayback on PlaybackSession {
     if (request.play && current()) await player.play();
   }
 
+  Future<void> _openAppleDolby(
+    AppleTvPlayer native,
+    Json media,
+    Uri relay, {
+    required int? audioIndex,
+    required RequestScope scope,
+    required bool Function() current,
+    required Duration resume,
+    required bool play,
+    required bool initial,
+    required bool retryAac,
+  }) async {
+    for (final aac in [if (!retryAac) false, true]) {
+      scope.check();
+      if (!current()) throw const Cancelled();
+      final hls = _tvDolby = TvDolbyHls(aac: aac);
+      try {
+        final url = await hls.open(
+          relay,
+          audioIndex: audioIndex,
+          bitrate: number(media['Bitrate']).toInt(),
+          scope: scope,
+        );
+        scope.check();
+        if (!current()) throw const Cancelled();
+        final config = hls.manifest!;
+        _tvDiagnostic(
+          'JellumeDV source=${config.profile} output=8.1 rpu=true audio=${config.audio} channels=${config.channels} rate=${config.audioRate}',
+        );
+        await _openMedia(
+          url,
+          resume,
+          play: play,
+          initial: initial,
+          work: scope,
+        );
+        if (current()) {
+          final subtitles = hls.subtitles;
+          if (subtitles != null && subtitles.hasTracks) {
+            final index = media['DefaultSubtitleStreamIndex'];
+            native.bindEmbeddedSubtitles(
+              subtitles,
+              index is int ? index : null,
+            );
+          }
+          _tvDiagnostic('JellumeDV avplayer=ready audio=${config.audio}');
+        }
+        return;
+      } catch (e) {
+        final retry = hls.canRetryAudio;
+        final network =
+            _originalRelay?.strmError ?? _originalRelay?.upstreamFailure;
+        if (identical(_tvDolby, hls)) _tvDolby = null;
+        await hls.close();
+        if (!current() || scope.cancelled || e is Cancelled) {
+          throw const Cancelled();
+        }
+        _tvDiagnostic(
+          'JellumeDV failed=${hls.failure ?? 0} aac=$aac '
+          'source=${_originalRelay?.upstreamStatus ?? 'none'}',
+        );
+        if (network != null) throw network;
+        if (e is SocketException ||
+            e is TimeoutException ||
+            e is ApiException) {
+          rethrow;
+        }
+        if (!retry) rethrow;
+        await native.stop();
+      }
+    }
+    throw const _DecoderFailure();
+  }
+
   Future<void> _restoreTvSubtitle(
     SubtitleTrack? cached,
     int? index,
@@ -410,7 +552,7 @@ extension _TvPlayback on PlaybackSession {
       final selected = _subtitleGuard();
       try {
         await player.setSubtitleTrack(cached);
-        if (selected() && index != null) {
+        if (selected() && index != null && (cached.uri || cached.data)) {
           serverSubtitleIndices[cached.id] = index;
         }
         return;
@@ -484,12 +626,18 @@ extension _TvPlayback on PlaybackSession {
   Future<void> _retireTvRoute() {
     final plan = _tvPlan;
     if (plan == null) return Future.value();
+    _cacheSpeedMonitor.reset();
     final body = reportBody();
+    final hls = _tvDolby;
+    _tvDolby = null;
     _originalRelay?.close();
     _originalRelay = null;
     _tvPlan = null;
     appleTvPlayer!.onTerminalError = null;
     appleTvPlayer!.onDecoder = null;
-    return _stopAndFinishReport(body, plan.requiresEncodingCleanup);
+    return Future.wait<void>([
+      if (hls != null) hls.close(),
+      _stopAndFinishReport(body, plan.requiresEncodingCleanup),
+    ]).then((_) {});
   }
 }

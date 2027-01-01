@@ -68,7 +68,8 @@ extension _PlayerPageView on _PlayerPageState {
             fit: fit,
           ),
         _video(s, fit),
-        if (casting == null && s.captions != null)
+        if (casting == null &&
+            (s.captions != null || s.androidDolby?.externalCaptions != null))
           CaptionOverlay(
             session: s,
             controls: localControls && controls && !menuOpen,
@@ -106,8 +107,15 @@ extension _PlayerPageView on _PlayerPageState {
   }
 
   Widget _video(PlaybackSession s, BoxFit fit) {
-    if (s.appleTvPlayer case final player?) {
-      return ExcludeFocus(key: ObjectKey(s), child: player.video(fit));
+    if (s.androidDolby case final player?) {
+      return AndroidDolbyVideoView(
+        key: ObjectKey(player),
+        player: player,
+        fit: fit,
+      );
+    }
+    if (s.applePlayer case final player?) {
+      return ExcludeFocus(key: ObjectKey(player), child: player.video(fit));
     }
     return Video(
       key: ObjectKey(s),
@@ -132,7 +140,7 @@ extension _PlayerPageView on _PlayerPageState {
     builder: (_, _) {
       final state = s.player.state;
       final interpolate =
-          s.appleTvPlayer != null &&
+          (s.applePlayer != null || s.androidDolby != null) &&
           s.ready &&
           !switching &&
           !exiting &&
